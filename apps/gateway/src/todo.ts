@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { membership, privateWorkspace } from './db.js';
+import { nativeError, nativeOwnerResponse } from './native-errors.js';
 import { boundedBody, hash } from './security.js';
 import type { AppBindings } from './types.js';
 import type { WorkspaceStore } from './workspace-store.js';
@@ -12,6 +14,9 @@ import { validateSharedTodoEmail } from './email.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptReferencesOrInvalid, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
 import { todoTaskCapacityReached, visitTodoRecords } from './todo-records.js';
 import { todoChecklist } from './todo-checklist.js';
+import { nativeTodoSourceDetail } from './native-todo-source-detail.js';
+import { nativeTodoAssistant } from './native-todo-assistant.js';
+import { nativeTodoLaunch } from './native-todo-launch.js';
 
 const identifier = z.string().min(1).max(512);
 const status = z.enum(['todo', 'in_progress', 'waiting', 'done']);
@@ -67,6 +72,17 @@ function requireLiveReceipt(raw: string): void {
   const state = todoReceiptState(raw, TODO_RECEIPT_RETENTION);
   if (state === 'expired') throw new TodoError(409, 'request_expired', 'This request is too old to retry. Refresh and start a new action.');
   if (state !== 'live') throw new TodoError(409, 'request_receipt_invalid', 'This request cannot be retried. Refresh and review the task.');
+}
+
+function replayTodoCreation(records: TodoRecords, requestId: string, fingerprint: string): Response | undefined {
+  const raw = records.get(`receipt:${requestId}`);
+  if (!raw) return undefined;
+  requireLiveReceipt(raw);
+  const receipt = JSON.parse(raw) as { fingerprint: string; taskId: string };
+  if (receipt.fingerprint !== fingerprint) throw new TodoError(409, 'request_conflict', 'This request ID was already used for different task details.');
+  const task = records.get(key(receipt.taskId));
+  if (!task) throw new TodoError(409, 'task_deleted', 'This task was deleted.');
+  return reply({ task: JSON.parse(task) as Task, boardRevision: Number(records.get('boardRevision') ?? '0') });
 }
 
 // Ownership checks can await other services. Recheck local messages inside
@@ -198,25 +214,24 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
     }
     if (path === '/tasks' && request.method === 'POST') {
       const input = createFields.parse(await readBody(request));
-      if (input.sources.length) {
-        if (!validateSources) throw new TodoError(503, 'source_validation_unavailable', 'Source linking is temporarily unavailable.');
-        await validateSources(input.sources);
-      }
       const requestId = request.headers.get('idempotency-key');
       if (requestId !== null && !z.uuid().safeParse(requestId).success) throw new TodoError(400, 'invalid_request_id', 'The request ID is invalid.');
       const fingerprint = requestId ? await hash(JSON.stringify(input)) : undefined;
+      if (input.sources.length) {
+        // A committed task can outlive the source. Confirm the existing
+        // receipt before asking an external owner to revalidate a new write.
+        if (requestId && fingerprint) {
+          const replay = store.todoTransaction(records => replayTodoCreation(records, requestId, fingerprint));
+          if (replay) return replay;
+        }
+        if (!validateSources) throw new TodoError(503, 'source_validation_unavailable', 'Source linking is temporarily unavailable.');
+        await validateSources(input.sources);
+      }
       return store.todoTransaction(records => {
         pruneExpiredTodoReceipts(records, requestId ? `receipt:${requestId}` : undefined);
-        if (requestId) {
-          const rawReceipt = records.get(`receipt:${requestId}`);
-          if (rawReceipt) {
-            requireLiveReceipt(rawReceipt);
-            const receipt = JSON.parse(rawReceipt) as { fingerprint: string; taskId: string };
-            if (receipt.fingerprint !== fingerprint) throw new TodoError(409, 'request_conflict', 'This request ID was already used for different task details.');
-            const saved = records.get(key(receipt.taskId));
-            if (!saved) throw new TodoError(409, 'task_deleted', 'This task was deleted.');
-            return reply({ task: JSON.parse(saved) as Task, boardRevision: Number(records.get('boardRevision') ?? '0') });
-          }
+        if (requestId && fingerprint) {
+          const replay = replayTodoCreation(records, requestId, fingerprint);
+          if (replay) return replay;
           reserveReceipt(records);
         }
         requireTodoMessageSources(input.sources, store);
@@ -300,13 +315,14 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
   }
 }
 
-export const todo = new Hono<AppBindings>();
-todo.all('*', async c => {
+async function accountTodo(c: Context<AppBindings>, detail = false, creation: 'ordinary' | 'message' | undefined = undefined): Promise<Response> {
   const principal = c.get('principal');
   await membership(c.env, principal);
   const workspace = await privateWorkspace(c.env, principal);
   const url = new URL(c.req.url);
-  url.pathname = `/todo${url.pathname.replace(/^\/api\/todo/u, '')}`;
+  url.pathname = url.pathname.replace(/^\/api(?:\/mobile\/v1)?\/todo(?=\/|$)/u, '/todo');
+  if (detail) url.pathname = url.pathname.replace(/\/detail$/u, '');
+  if (creation === 'message') url.pathname = '/todo/tasks';
   const stub = c.env.WORKSPACES.getByName(workspace.id);
   let candidates: unknown = [];
   if (['POST', 'PATCH'].includes(c.req.method) && /^\/todo\/tasks(?:\/[0-9a-f-]+)?$/iu.test(url.pathname)) {
@@ -326,10 +342,47 @@ todo.all('*', async c => {
   }
   const verifiedSources: TodoSource[] = [];
   const parsed = z.array(todoSourceSchema).max(20).safeParse(candidates);
+  if (creation) {
+    const workspaceIDs = url.searchParams.getAll('expectedWorkspaceId');
+    if (creation === 'message' || workspaceIDs.length || parsed.data?.some(candidate => candidate.type === 'message')) {
+      const [expected] = workspaceIDs;
+      if (workspaceIDs.length !== 1 || !expected || !/^[a-f0-9]{32}$/u.test(expected)) {
+        return reply({ error: { code: 'invalid_request', message: 'A valid private workspace ID is required.' } }, 400);
+      }
+      if (expected !== workspace.id) return reply({ error: { code: 'workspace_changed', message: 'Your private workspace changed.' } }, 409);
+    }
+    if (creation === 'message' && (!parsed.success || parsed.data.length !== 1 || parsed.data[0]?.type !== 'message')) {
+      return reply({ error: { code: 'invalid_request', message: 'Choose one conversation message to capture.' } }, 400);
+    }
+  }
   if (parsed.success) for (const source of parsed.data) {
     if (source.type !== 'email' || !source.parentId?.startsWith('shared:')) continue;
     await validateSharedTodoEmail(c, source.parentId.slice('shared:'.length), source.id);
     verifiedSources.push(source);
   }
   return stub.todoRequest(new Request(url, c.req.raw), undefined, undefined, verifiedSources);
-});
+}
+
+export const todo = new Hono<AppBindings>();
+todo.all('*', c => accountTodo(c));
+
+const nativeTodoRequest = async (c: Context<AppBindings>) => nativeOwnerResponse(await accountTodo(c));
+const nativeTaskMutation = async (c: Context<AppBindings>, creation?: 'ordinary' | 'message') => {
+  if (!z.uuid().safeParse(c.req.header('Idempotency-Key')).success) return nativeError(400, 'A valid idempotency key is required');
+  return nativeOwnerResponse(await accountTodo(c, false, creation));
+};
+
+export const nativeTodo = new Hono<AppBindings>();
+nativeTodo.get('/tasks', nativeTodoRequest);
+nativeTodo.get('/tasks/due-summary', nativeTodoRequest);
+nativeTodo.get('/tasks/:id', nativeTodoRequest);
+nativeTodo.get('/tasks/:id/conversations', nativeTodoRequest);
+nativeTodo.get('/tasks/:id/sources/:index', nativeTodoRequest);
+nativeTodo.route('/', nativeTodoSourceDetail(c => accountTodo(c, true)));
+nativeTodo.post('/tasks', c => nativeTaskMutation(c, 'ordinary'));
+nativeTodo.post('/tasks/from-message', c => nativeTaskMutation(c, 'message'));
+nativeTodo.post('/tasks/:id/move', c => nativeTaskMutation(c));
+nativeTodo.on(['PATCH', 'DELETE'], '/tasks/:id', c => nativeTaskMutation(c));
+nativeTodo.on(['GET', 'PATCH'], '/preferences', nativeTodoRequest);
+nativeTodo.route('/assistant-changes', nativeTodoAssistant);
+nativeTodo.route('/', nativeTodoLaunch);

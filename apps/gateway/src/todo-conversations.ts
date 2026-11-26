@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { readNativeWorkSummary } from './native-conversation-summary.js';
 import { boundedBody } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptReferencesOrInvalid, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
@@ -13,6 +14,33 @@ const storedReceiptSchema = z.object({
   state: z.enum(['reserved', 'linked']).optional(),
 }).strict();
 const response = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'private, no-store' } });
+
+const linkedConversationQuery = z.strictObject({
+  expectedWorkspaceId: z.string().regex(/^[a-f0-9]{32}$/u),
+  expectedRevision: z.string().regex(/^[1-9]\d{0,15}$/u).transform(Number).pipe(z.number().int().positive()),
+});
+
+export function readTodoConversations(request: Request, store: WorkspaceStore, taskId: string, workspaceId: string): Response {
+  const parameters = new URL(request.url).searchParams;
+  const query = linkedConversationQuery.safeParse(Object.fromEntries(parameters));
+  if (!query.success || parameters.size !== 2) return response({ error: { code: 'invalid_request', message: 'Invalid linked conversation request.' } }, 400);
+  if (query.data.expectedWorkspaceId !== workspaceId) {
+    return response({ error: { code: 'workspace_changed', message: 'Your private workspace changed.' } }, 409);
+  }
+  return store.todoTransaction(records => {
+    const raw = records.get(`task:${taskId}`);
+    if (!raw) return response({ error: { code: 'not_found', message: 'Task not found.' } }, 404);
+    const task = JSON.parse(raw) as TodoLinkTask;
+    if (task.revision !== query.data.expectedRevision) {
+      return response({ error: { code: 'revision_conflict', message: 'The task changed. Reopen the task to see its current conversations.' } }, 409);
+    }
+    const items = [...new Set(task.conversations)].flatMap(id => {
+      const session = readNativeWorkSummary(store, id);
+      return session ? [session] : [];
+    });
+    return response({ items });
+  });
+}
 
 function unavailableTask(task: TodoLinkTask, expectedRevision: number): Response | undefined {
   if (task.revision !== expectedRevision) return response({ error: { code: 'revision_conflict', message: 'The task changed. Refresh and try again.', current: task } }, 409);

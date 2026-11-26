@@ -4,14 +4,43 @@ import {
   liveVoiceTaskDraft, liveVoiceTodoDraft, liveVoiceWorkflow, liveVoiceWorkflows, type LiveVoiceHandoff,
 } from './live-voice-workflows.js';
 
-// These tools perform reads without requiring a browser approval or saving
-// conversation evidence. A tool becomes eligible only after an explicit review.
+export interface LiveVoiceQuestionOption { label: string; }
+export interface LiveVoiceQuestion {
+  id: string;
+  question: string;
+  options?: LiveVoiceQuestionOption[];
+}
+
+const questionId = /^[a-z][a-z0-9_]{0,63}$/u;
+
+function normaliseVoiceQuestions(value: readonly LiveVoiceQuestion[]): LiveVoiceQuestion[] {
+  if (value.length < 1 || value.length > 3) throw new Error('Ask one to three questions at a time.');
+  const ids = new Set<string>();
+  return value.map(item => {
+    const id = item.id.trim();
+    const question = item.question.trim();
+    if (!questionId.test(id) || ids.has(id)) throw new Error('Each voice question needs a unique stable id.');
+    if (!question || question.length > 400) throw new Error('Keep each voice question concise.');
+    ids.add(id);
+    const labels = item.options?.map(option => option.label.trim());
+    if (labels && (labels.length < 1 || labels.length > 4 || labels.some(label => !label || label.length > 80)
+      || new Set(labels).size !== labels.length)) {
+      throw new Error('Voice question options must contain one to four distinct short labels.');
+    }
+    return { id, question, ...(labels ? { options: labels.map(label => ({ label })) } : {}) };
+  });
+}
+
+// The scoped skill loader exposes every model-invocable skill enabled for the
+// current tenant. Its instructions do not widen this separate read-only tool
+// surface; skills that need other capabilities must create a reviewed handoff.
 export const liveVoiceReadTools = [
+  'skill',
   'calendar_sources', 'calendar_events', 'calendar_event',
   'crm_property_work_get', 'crm_property_work_list', 'crm_record_get', 'crm_record_list',
   'crm_party_search', 'crm_person_search', 'crm_role_badges', 'crm_instruction_overlaps', 'crm_match_explain',
   'crm_document_search', 'crm_brochure_get', 'crm_brochure_list', 'crm_calendar_availability', 'crm_calendar_status',
-  'estate_valuation_check_price_register', 'estate_valuation_search_price_register', 'lookup_eircode',
+  'estate_valuation_property_search', 'estate_valuation_check_price_register', 'estate_valuation_search_price_register', 'lookup_eircode',
   'office_help', 'schedule_list', 'schedule_view', 'todo_list', 'todo_preferences', 'todo_get',
 ] as const;
 
@@ -20,8 +49,31 @@ const output = {
   render: (_args: unknown, text: string) => [{ type: 'text' as const, text }],
 };
 
-export function installLiveVoiceTools(ctx: Pick<Context, 'tools'>, emitHandoff: (handoff: LiveVoiceHandoff) => void): void {
-  ctx.tools.restrict({ allow: liveVoiceReadTools.filter(name => ctx.tools.get(name) !== undefined) });
+export function installLiveVoiceTools(
+  ctx: Pick<Context, 'tools'>,
+  emitHandoff: (handoff: LiveVoiceHandoff) => void,
+  scope?: Parameters<Context['tools']['get']>[1],
+  emitQuestions: (questions: readonly LiveVoiceQuestion[]) => void = () => {},
+): void {
+  ctx.tools.restrict({ allow: liveVoiceReadTools.filter(name => ctx.tools.get(name, scope) !== undefined) });
+  ctx.tools.register(defineTool({
+    name: 'ask_voice_question',
+    description: 'Ask the caller one to three concise unresolved questions aloud. Use this in temporary live voice where a loaded skill says to use ask_user_question. Keep the same question order and meaning. Do not use this when the answer is already known.',
+    parameters: {
+      questions: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
+        id: { type: 'string', required: true, description: 'Stable lowercase question id.' },
+        question: { type: 'string', required: true, description: 'One concise spoken question.' },
+        options: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+          label: { type: 'string', required: true, description: 'Short spoken choice.' },
+        } } },
+      } } },
+    }, output,
+    async execute(args) {
+      const questions = normaliseVoiceQuestions(args.questions);
+      emitQuestions(questions);
+      return `Ask these questions aloud now: ${questions.map(item => item.question).join(' ')}`;
+    },
+  }));
   ctx.tools.register(defineTool({
     name: 'open_voice_workflow',
     description: 'Offer an on-screen link to the existing Reagent workflow. Use it when an action needs the user to review, save or approve it in Reagent. This creates no record and opens no screen automatically.',
@@ -52,9 +104,9 @@ export function installLiveVoiceTools(ctx: Pick<Context, 'tools'>, emitHandoff: 
   }));
   ctx.tools.register(defineTool({
     name: 'prepare_voice_task',
-    description: 'Prepare a reviewable native chat task for requested work needing the standard assistant, such as creating a file or scheduling work. The user must choose to put this in the typed composer and send it. This does not submit a message or start any task.',
+    description: 'Prepare a reviewable chat task when a skill needs tools outside the call, such as a valuation report, creating a file or scheduling work. The user reviews and sends the message. This does not start the task.',
     parameters: {
-      task: { type: 'string', required: true, description: 'State the concrete requested task in one paragraph, up to 1,000 characters. Include only necessary details, without quoting or summarising the voice conversation.' },
+      task: { type: 'string', required: true, description: 'State the requested task in one paragraph, up to 1,000 characters. Include the exact skill name when applicable and only the details needed to start the work.' },
     }, output,
     async execute(args) {
       const taskPrompt = liveVoiceTaskDraft(args.task);

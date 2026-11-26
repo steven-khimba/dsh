@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
+import { issueNativeSession } from '../apps/gateway/src/native-sessions.js';
 import { googleConsentMarker } from '../apps/gateway/src/providers.js';
 import { now, seal } from '../apps/gateway/src/security.js';
 import { accountRequest, environment } from './helpers.js';
@@ -188,6 +189,32 @@ describe('read-only inbox API', () => {
     connection(db, 'microsoft', ['Mail.Read.Shared']);
     expect((await app.fetch(accountRequest('/api/email/microsoft/shared/maynooth/inbox'), env)).status).toBe(404);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('serves shared mail to the scoped native device using the same users own grant', async () => {
+    const { env, db, grants } = await environment();
+    env.NATIVE_IOS_ORGANISATIONS = 'org-a';
+    connection(db, 'microsoft', ['Mail.Read.Shared']);
+    sharedMailboxes(db);
+    const pair = await issueNativeSession(env, 'alice');
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toContain('/v1.0/users/info%40coonan.example/messages/');
+      return Response.json({ id: 'AAMk-shared=', subject: 'Message', body: { content: 'Plain text body' } });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const call = (path: string, organisation = 'org-a', method = 'GET') => app.fetch(new Request(
+      `${env.APP_ORIGIN}/api/mobile/v1/email${path}`, { method, headers: {
+        Authorization: `Bearer ${pair.accessToken}`, 'X-Office-Organisation': organisation,
+      } },
+    ), env);
+    expect((await call('/microsoft/shared/info/messages/AAMk-shared=', 'org-b')).status).toBe(409);
+    expect((await call('/microsoft/shared/info/messages/AAMk-shared=', 'org-a', 'POST')).status).toBe(404);
+    expect(fetch).not.toHaveBeenCalled();
+    const response = await call('/microsoft/shared/info/messages/AAMk-shared=');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('X-Office-Organisation')).toBe('org-a');
+    expect(await response.json()).toMatchObject({ message: { id: 'AAMk-shared=', text: 'Plain text body' } });
+    expect(grants.access).toHaveBeenCalledExactlyOnceWith('microsoft-connection', 1);
   });
 
   it('validates shared email task links with the current account grant before forwarding them', async () => {

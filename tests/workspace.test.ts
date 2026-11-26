@@ -639,6 +639,10 @@ describe('workspace lifecycle races', () => {
         bytes: file.bytes, digest: file.digest, artifactVersion: file.version,
       }],
     });
+    const replacement = await workspace.putArtifact(
+      'output/report.pdf', new TextEncoder().encode('another report'), 'application/pdf', 'generated', 'current',
+    );
+    expect(replacement.id).not.toBe(file.id);
     const launch = vi.spyOn(workspace, 'launch');
     expect(await workspace.todayWork()).toEqual([
       { id: 'first', title: 'Prepare report', updatedAt: 4000, files: [{ id: file.id, filename: 'output/report.pdf' }] },

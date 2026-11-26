@@ -109,8 +109,10 @@ const priceRegisterCsv = [
   '"12/09/2025","7 THE PADDOCKS, TIPPER RD, NAAS","Kildare","W91F5PE","€656,000.00","No","No","Second-Hand Dwelling house /Apartment",""',
 ].join('\r\n');
 const priceRegisterShard = Buffer.from(priceRegisterCsv, 'utf8');
+const priceRegisterEircodeKey = `property-price-register/snapshots/${priceRegisterSnapshotId}/eircodes/W91.csv`;
+const priceRegisterEircodes = Buffer.from('Eircode,Year,County,Record\nW91F5PE,2025,Kildare,1\n', 'utf8');
 const priceRegisterManifest = {
-  version: 1,
+  version: 2,
   snapshotId: priceRegisterSnapshotId,
   sourceUrl: 'https://www.propertypriceregister.ie/website/npsra/ppr/npsra-ppr.nsf/Downloads/PPR-ALL.zip/$FILE/PPR-ALL.zip',
   sourceLastModified: 'Wed, 18 Nov 2026 17:49:10 GMT',
@@ -125,10 +127,15 @@ const priceRegisterManifest = {
       sha256: createHash('sha256').update(priceRegisterShard).digest('hex'),
     },
   },
+  eircodeShards: {
+    W91: { key: priceRegisterEircodeKey, records: 1, bytes: priceRegisterEircodes.length,
+      sha256: createHash('sha256').update(priceRegisterEircodes).digest('hex') },
+  },
 };
 const priceRegisterObjects = new Map([
   ['property-price-register/current.json', Buffer.from(JSON.stringify(priceRegisterManifest), 'utf8')],
   [priceRegisterShardKey, priceRegisterShard],
+  [priceRegisterEircodeKey, priceRegisterEircodes],
 ]);
 const priceRegisterFiles = {
   async get(key) {
@@ -317,10 +324,24 @@ const handleFixtureRequest = async (req, res) => {
     }
     else if (url.pathname === '/estate-agents/valuations/properties' && req.method === 'GET') {
       const query = url.searchParams.get('q');
-      if (query !== 'W91 X0T2' && query !== 'Example Register Property') {
+      if (process.env.OFFICE_SMOKE_LIVE_VOICE === '1' && query === 'W91 Y04D') {
+        result = { candidates: [{
+          id: 'crm.property:w91-y04d', address: 'Synthetic Valuation Subject, W91 Y04D',
+          category: 'residential', marketingType: 'sale', factsStatus: 'confirmed', revision: 4, sourceRevision: 7,
+        }], truncated: false };
+      }
+      else if (query !== 'W91 X0T2' && query !== 'Example Register Property') {
         throw new Error('Valuation fixture received an unexpected CRM search.');
       }
-      result = { candidates: [] };
+      else result = { candidates: [] };
+    }
+    else if (url.pathname === '/estate-agents/valuations/properties/crm.property%3Aw91-y04d'
+      && req.method === 'GET' && process.env.OFFICE_SMOKE_LIVE_VOICE === '1') {
+      result = { source: 'crm', property: {
+        id: 'crm.property:w91-y04d', address: 'Synthetic Valuation Subject, W91 Y04D',
+        category: 'residential', marketingType: 'sale', factsStatus: 'confirmed',
+        revision: 4, sourceRevision: 7, facts: { bedrooms: 3 },
+      } };
     }
     else if (url.pathname === '/estate-agents/valuations/property-price-register/search' && req.method === 'POST') {
       result = await searchPropertyPriceRegister(body, priceRegisterFiles, AbortSignal.timeout(5_000));
@@ -345,16 +366,23 @@ const handleFixtureRequest = async (req, res) => {
       if (process.env.OFFICE_SMOKE_LIVE_VOICE === '1' && messages.includes('VOICE_TEMPORARY_PROOF')) {
         const tools = body?.tools?.map(tool => tool.name) ?? [];
         if (!body || typeof modelSession !== 'string' || !modelSession.startsWith('voice-')
+          || !['skill', 'lookup_eircode', 'estate_valuation_property_search'].every(name => tools.includes(name))
           || tools.some(name => name !== undefined && ['bash', 'write', 'present', 'todo_create', 'schedule_create'].includes(name))) {
-          throw new Error('Temporary voice did not use the isolated agent tool surface.');
+          throw new Error(`Temporary voice used an unexpected agent tool surface: ${tools.join(', ')}`);
         }
         if (!messages.includes('TYPED_BEFORE_VOICE') || JSON.stringify(body.system ?? '').includes('TYPED_BEFORE_VOICE')) {
           throw new Error('Saved chat context was missing or elevated to system instructions.');
         }
         if (Object.hasOwn(body, 'dsh_session_log')) throw new Error('The reasoning provider received an archived voice journal.');
         res.writeHead(200, { 'content-type': 'text/event-stream' });
-        if (lastToolResult) textResponse(res, 'Your to-do is ready to review.');
-        else toolUseResponse(res, 'prepare_voice_todo', { title: 'Call the synthetic seller' });
+        if (!lastToolResult) toolUseResponse(res, 'skill', { name: 'property-valuation' });
+        else if (lastToolResultText.includes('Prepare an evidence-led working report')) {
+          toolUseResponse(res, 'estate_valuation_property_search', { query: 'W91 Y04D' });
+        } else if (lastToolResultText.includes('Synthetic Valuation Subject')
+          && lastToolResultText.includes('exact_eircode') && lastToolResultText.includes('sourceRevision')) {
+          toolUseResponse(res, 'prepare_voice_todo', { title: 'Call the synthetic seller' });
+        } else if (lastToolResultText.includes('The to-do is ready to review')) textResponse(res, 'Your to-do is ready to review.');
+        else textResponse(res, `Unexpected synthetic skill or lookup result: ${lastToolResultText.slice(0, 500)}`);
         return;
       }
       if (process.env.OFFICE_SMOKE_VALUATION_INPUT && typeof modelSession === 'string'

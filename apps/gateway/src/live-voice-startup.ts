@@ -1,0 +1,84 @@
+import { z } from 'zod';
+import { boundedBody } from './security.js';
+
+const upstreamError = z.object({ error: z.object({ code: z.string().optional(), type: z.string().optional() }) });
+const providerCodes = new Set([
+  'authentication_error', 'credit_balance_exhausted', 'insufficient_quota', 'invalid_api_key',
+  'invalid_request_error', 'invalid_value', 'model_not_found', 'organization_spend_limit_exceeded',
+  'organization_usage_limit_exceeded', 'permission_denied', 'project_spend_limit_exceeded',
+  'rate_limit_exceeded', 'server_error', 'server_is_overloaded', 'unknown_parameter', 'unsupported_value',
+]);
+
+const startupFailureCodes = new Map([
+  ['The selected conversation is unavailable', 'source_unavailable'],
+  ['This voice session belongs to another workspace', 'workspace_mismatch'],
+  ['Live voice authority expired', 'authority_expired'],
+  ['Live voice runtime expired', 'runtime_expired'],
+  ['Live voice runtime request failed', 'runtime_request_failed'],
+  ['Live voice provider handshake timed out', 'handshake_timeout'],
+  ['Live voice disconnected during setup', 'caller_disconnected'],
+  ['Live voice provider did not become ready', 'configuration_timeout'],
+  ['Live voice provider rejected session settings', 'configuration_rejected'],
+  ['Live voice provider disconnected', 'provider_disconnected'],
+  ['Workspace is stopping', 'workspace_stopping'],
+]);
+
+type StartupPhase = 'scope' | 'workspace' | 'provider_upgrade' | 'provider_configure';
+
+class LiveVoiceProviderUpgradeError extends Error {
+  constructor(readonly status: number, readonly code: string) {
+    super('Live voice provider connection failed');
+  }
+}
+
+export function providerFailureCode(value: string | undefined): string {
+  return value && providerCodes.has(value) ? value : 'unknown';
+}
+
+export async function rejectedVoiceUpgrade(response: Response): Promise<Error> {
+  let code = `http_${response.status}`;
+  try {
+    const bytes = await boundedBody(response, 8192);
+    const body = upstreamError.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
+    if (body.success) {
+      const specific = providerFailureCode(body.data.error.code ?? body.data.error.type);
+      if (specific !== 'unknown') code = specific;
+    }
+  } catch {
+    // Keep the HTTP classification for incomplete or unrecognised error bodies.
+  }
+  return new LiveVoiceProviderUpgradeError(response.status, code);
+}
+
+export async function openProviderSocket(url: string, apiKey: string, lifetime?: AbortSignal): Promise<WebSocket> {
+  lifetime?.throwIfAborted();
+  const controller = new AbortController();
+  const cancel = () => controller.abort(new Error('Live voice disconnected during setup'));
+  lifetime?.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(() => controller.abort(new Error('Live voice provider handshake timed out')), 15_000);
+  try {
+    const response = await fetch(url, {
+      headers: { authorization: `Bearer ${apiKey}`, upgrade: 'websocket' }, redirect: 'manual',
+      signal: controller.signal,
+    });
+    if (response.status !== 101 || !response.webSocket) throw await rejectedVoiceUpgrade(response);
+    response.webSocket.accept();
+    return response.webSocket;
+  } finally {
+    // The Workers runtime keeps the fetch signal attached to the upgraded socket.
+    clearTimeout(timer);
+    lifetime?.removeEventListener('abort', cancel);
+  }
+}
+
+export async function voiceStartup<T>(
+  phase: StartupPhase, client: 'ios' | 'web', run: () => Promise<T>,
+): Promise<T> {
+  try { return await run(); }
+  catch (error) {
+    const provider = error instanceof LiveVoiceProviderUpgradeError ? error : undefined;
+    const code = provider?.code ?? (error instanceof Error ? startupFailureCodes.get(error.message) : undefined);
+    console.warn('live_voice_start_status', { phase, client, code: code ?? 'failed', ...(provider ? { status: provider.status } : {}) });
+    throw error;
+  }
+}

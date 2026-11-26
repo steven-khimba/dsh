@@ -1,4 +1,5 @@
 import { estateDemoMail } from './email-mock.js';
+import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import type { TodoSource } from './todo-sources.js';
 import type { WorkspaceStore } from './workspace-store.js';
 
@@ -16,19 +17,47 @@ export function todoCaptureMessage(event: unknown): { sequence: number; label: s
   let text = '';
   for (const block of blocks) {
     if (!block || typeof block !== 'object' || (block as { type?: unknown }).type !== 'text' || typeof (block as { text?: unknown }).text !== 'string') continue;
-    text += ` ${(block as { text: string }).text.slice(0, 140)}`;
-    if (text.length >= 280) break;
+    const part = (block as { text: string }).text.trim().replace(/\s+/gu, ' ');
+    if (!part) continue;
+    text = text ? `${text} ${part}` : part;
+    if (text.length >= 140) break;
   }
-  text = text.replace(/\s+/gu, ' ').trim().slice(0, 140);
+  const limit = (text.codePointAt(139) ?? 0) > 0xffff ? 139 : 140;
+  text = text.slice(0, limit).trimEnd().replace(/[\uD800-\uDFFF]/gu, '\ufffd');
   return text ? { sequence: value.seq as number, label: `${value.type === 'user/message' ? 'You' : 'Assistant'}: ${text}` } : undefined;
+}
+
+export function todoMessagePageResponse(store: WorkspaceStore, sessionId: string, before?: number): Response {
+  try {
+    if (!isTodoMessageSession(store, sessionId)) throw new Error('Session is unavailable');
+    const page = store.todoMessageEvents(sessionId, before);
+    const messages = page.events.flatMap(event => {
+      const item = todoCaptureMessage(event);
+      return item ? [item] : [];
+    });
+    const replaced = store.replacedMessageSequences(sessionId, messages.map(item => item.sequence));
+    return Response.json({ messages: messages.filter(item => !replaced.has(item.sequence)), nextBefore: page.nextBefore },
+      { headers: { 'cache-control': 'private, no-store' } });
+  } catch {
+    return Response.json({ error: 'Conversation is unavailable.' }, { status: 404, headers: { 'cache-control': 'private, no-store' } });
+  }
+}
+
+function isTodoMessageSession(store: WorkspaceStore, id: string): boolean {
+  if (isLiveVoiceIdentity(id)) return false;
+  const session = store.session(id);
+  return !!session && session.header.origin !== 'subagent' && !session.header.parentSession
+    && session.header.blank !== true;
 }
 
 export function todoMessageSourceExists(source: TodoSource, store: WorkspaceStore): boolean {
   if (!source.parentId || !/^(0|[1-9][0-9]{0,8})$/u.test(source.id)) return false;
   const sequence = Number(source.id);
   try {
-    const events = store.readEvents(source.parentId, sequence, 1);
-    return todoCaptureMessage(events[0])?.sequence === sequence;
+    if (!isTodoMessageSession(store, source.parentId)) return false;
+    const [event] = store.readEvents(source.parentId, sequence, 1);
+    return todoCaptureMessage(event)?.sequence === sequence
+      && !store.replacedMessageSequences(source.parentId, [sequence]).has(sequence);
   } catch { return false; }
 }
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LaunchContext } from '../packages/hosted-office/src/client/launch-intent.js';
-import type { DraftSnapshot } from '../apps/frontend/src/adapters/private-drafts.js';
+import type { DraftSnapshot, DraftStatus } from '../apps/frontend/src/adapters/private-drafts.js';
 import type { DocumentPreviewChat } from '../apps/frontend/src/shared/document-preview.js';
 // Keep DOM-dependent browser modules out of the Worker's TypeScript programme.
 const browserModule = ['../packages/hosted-office/src/client', 'native-drafts.js'].join('/');
@@ -148,6 +148,23 @@ function fixture() {
 }
 
 describe('native composer draft lifecycle', () => {
+  it('clears deleted text only while the composer still represents that conversation', () => {
+    const test = fixture();
+    test.authenticate();
+    const dispose = test.install();
+    try {
+      const config = doubles.factory.mock.calls[0]?.[0] as { onStatus(status: DraftStatus): void };
+      config.onStatus({ state: 'deleted' });
+      expect(test.setDraft).toHaveBeenCalledWith('');
+      vi.stubGlobal('document', { querySelector: () => null });
+      config.onStatus({ state: 'deleted' });
+      expect(test.setDraft).toHaveBeenCalledOnce();
+    } finally {
+      dispose();
+      test.finish();
+    }
+  });
+
   it('attaches when account context arrives after an existing composer mounted', async () => {
     const test = fixture();
     const dispose = test.install();

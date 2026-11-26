@@ -20,6 +20,9 @@ it('enforces the 1,000-line limit on tracked and new files', () => {
     writeFileSync(join(root, '.gitignore'), 'ignored.ts\n');
     writeFileSync(join(root, 'ignored.ts'), oversized);
     writeFileSync(join(root, 'package-lock.json'), oversized);
+    const generatedProject = join(root, 'apps/ios/DSHOffice.xcodeproj');
+    mkdirSync(generatedProject, { recursive: true });
+    writeFileSync(join(generatedProject, 'project.pbxproj'), oversized);
     writeFileSync(join(root, 'binary.asset'), Buffer.from('\0\n'.repeat(1001)));
     writeFileSync(source, '// source\r\n'.repeat(999) + '// final line');
     expect(run()).toMatchObject({ status: 0, stderr: '' });

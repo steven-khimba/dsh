@@ -1,0 +1,71 @@
+# Reagent for iPhone
+
+This directory contains the native SwiftUI client for DSH Office. The checked-in
+deployment target is iOS 26.0 and the supported toolchain is Xcode 26.6.
+
+Generate the shared Xcode project:
+
+```sh
+cd apps/ios
+xcodegen generate
+```
+
+## Lint
+
+Install [SwiftLint 0.63.1](https://github.com/realm/SwiftLint/releases/tag/0.63.1)
+on your PATH and run `npm run lint:swift` from the repository root. The same
+check runs in `npm run check` and CI. It covers application, unit-test and
+UI-test code. Lint and Swift compiler warnings fail their respective checks.
+Inline lint suppressions are prohibited.
+The rules reject forced unwraps and casts, implicitly unwrapped optionals,
+unhandled throwing tasks and excessive complexity. They also limit source
+lines to 120 characters and function bodies to 60 lines.
+
+## Local tests
+
+Run the app and its test suite with the shared scheme on an installed iOS 26.5
+iPhone simulator. Use the device ID from `xcrun simctl list devices available`.
+
+```sh
+xcodebuild -project DSHOffice.xcodeproj -scheme DSHOffice \
+  -destination "platform=iOS Simulator,id=$REAGENT_IOS_SIMULATOR" test
+```
+
+The Swift source can also be checked with an older installed simulator SDK. This
+checks Swift concurrency and API use on that SDK. Record simulator and physical
+iPhone acceptance against the iOS 26.0 deployment target.
+
+```sh
+xcrun --sdk iphonesimulator swiftc -typecheck -swift-version 6 -warnings-as-errors \
+  -strict-concurrency=complete -target "$(uname -m)-apple-ios26.0-simulator" \
+  -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+  $(find DSHOffice -name '*.swift' -print)
+```
+
+## Pilot gateway and TestFlight
+
+Backend data stays with the existing Reagent, CRM, Marketing and private
+workspace services. The [native API contract](../../docs/NATIVE-IOS-API.yaml)
+documents the versioned endpoints.
+
+1. Rehearse and verify the three additive and rebuild operations under
+   `db/operations/` on a copy of the existing account schema before deployment.
+   They cover device sessions, the Apple identity migration and native AI
+   disclosure acceptance. Retain a D1 recovery bookmark before the production
+   schema change.
+2. Use team `Q7B779J9VA` and bundle identifier `ai.khimba.reagent` for the
+   [Reagent App Store Connect record](https://appstoreconnect.apple.com/apps/6839100453/distribution).
+   Set the gateway's `nativeIOS.appIdentifier` to `Q7B779J9VA.ai.khimba.reagent`.
+   Verify the HTTPS sign-in callback and invitation universal links on a
+   physical device. [Apple Associated Domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains)
+3. Keep `nativeIOS.organisations` empty while deploying and verifying the shared
+   backend. Verify that the invited Google account can sign in to the intended
+   agency from the iPhone.
+4. Run `npm run check`, the iOS unit/UI suite and physical-device qualification
+   with a gated test agency. Archive the Release scheme against the verified
+   HTTPS gateway with the registered signing identity. Verify the archived team,
+   bundle ID, entitlements, privacy manifest, version and build number.
+5. Upload the signed archive to the matching App Store Connect app record,
+   wait for processing and confirm the build appears for the intended internal
+   TestFlight group. Verify installation and sign-in from TestFlight before
+   treating the release as complete. [Apple build upload](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)

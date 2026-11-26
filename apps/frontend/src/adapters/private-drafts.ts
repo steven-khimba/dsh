@@ -15,7 +15,7 @@ export interface DraftSnapshot extends Omit<RemoteDraft, 'revision'> {
   dirty: boolean;
 }
 export type DraftStatus = {
-  state: 'editing' | 'local' | 'saved' | 'unavailable' | 'conflict' | 'empty';
+  state: 'editing' | 'local' | 'saved' | 'unavailable' | 'conflict' | 'deleted' | 'empty';
   current?: RemoteDraft | null;
 };
 export interface DraftRequestOptions {
@@ -353,13 +353,16 @@ export function createDraftController({
   let conflicted = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+  let retired = false;
   let forgotten = false;
   let locallySavedWriteId: string | null = null;
   let storageWrites: Promise<boolean> = Promise.resolve(true);
   let remoteWrites: Promise<void> = Promise.resolve();
   let restoreTask: Promise<DraftSnapshot | null> | undefined;
-  const isDisposed = (): boolean => disposed;
+  const isDisposed = (): boolean => disposed || retired;
   const currentEntry = (): DraftEntry | null => entry;
+  const isDeletedConversation = (error: unknown): boolean => kind === 'chat'
+    && errorField(error, 'status') === 410 && errorField(error, 'code') === 'conversation_deleted';
 
   const status = (state: DraftStatus['state'], current?: RemoteDraft | null): void => {
     if (!disposed) onStatus(current === undefined ? { state } : { state, current });
@@ -398,8 +401,25 @@ export function createDraftController({
   };
   const schedule = (): void => {
     clearTimer();
-    if (!disposed && !conflicted) timer = setTimeout(() => { flush().catch(() => {}); }, 1000);
+    if (!isDisposed() && !conflicted) timer = setTimeout(() => { flush().catch(() => {}); }, 1000);
   };
+
+  async function retireDeletedConversation(): Promise<void> {
+    retired = true;
+    clearTimer();
+    entry = null;
+    pending = null;
+    pendingRemoval = null;
+    revision = null;
+    // Queue removal after every already captured local write. Keep the
+    // sign-out listener registered until the queued storage work finishes.
+    const removal = saveLocal();
+    try { status('deleted'); }
+    finally {
+      await removal;
+      dispose();
+    }
+  }
 
   function restore(): Promise<DraftSnapshot | null> {
     if (restoreTask !== undefined) return restoreTask;
@@ -414,7 +434,7 @@ export function createDraftController({
       } catch {
         // The server copy may still be available.
       }
-      if (disposed) return null;
+      if (isDisposed()) return null;
       if (stored?.entry?.writeId !== undefined) locallySavedWriteId = stored.entry.writeId;
       // A change made before restore completed always takes precedence.
       const enteredWhileLoading = entry !== null;
@@ -466,6 +486,10 @@ export function createDraftController({
         }
         return enteredWhileLoading ? null : view();
       } catch (error) {
+        if (isDeletedConversation(error)) {
+          await retireDeletedConversation();
+          return null;
+        }
         if (isDisposed()) return null;
         if (isDenied(error)) {
           entry = null;
@@ -483,7 +507,7 @@ export function createDraftController({
   }
 
   function change(data: Record<string, unknown>, nextBaseRevision: DraftBase = baseRevision): void {
-    if (disposed) return;
+    if (isDisposed()) return;
     if (entry !== null && entry.baseRevision === nextBaseRevision && JSON.stringify(entry.data) === JSON.stringify(data)) return;
     entry = { data, baseRevision: nextBaseRevision, writeId: crypto.randomUUID(), dirty: true };
     if (!conflicted) status('editing');
@@ -499,7 +523,7 @@ export function createDraftController({
     clearTimer();
     const work = remoteWrites.then(async () => {
       await restore();
-      if (disposed || conflicted) return view();
+      if (isDisposed() || conflicted) return view();
       if (pendingRemoval !== null && !await retryRemoval()) return view();
       while (entry?.dirty === true) {
         const sent = pending ?? entry;
@@ -521,7 +545,9 @@ export function createDraftController({
           const savedEntry = currentEntry();
           if (savedEntry !== null && !savedEntry.dirty) status('saved');
         } catch (error) {
-          if (isConflict(error)) {
+          if (isDeletedConversation(error)) {
+            await retireDeletedConversation();
+          } else if (isConflict(error)) {
             conflicted = true;
             status('conflict', conflictCurrent(error));
           } else if (isDenied(error)) {
@@ -547,7 +573,7 @@ export function createDraftController({
     data: Record<string, unknown>,
     nextBaseRevision: DraftBase = baseRevision,
   ): void {
-    if (disposed) return;
+    if (isDisposed()) return;
     conflicted = false;
     revision = current?.revision ?? null;
     pending = null;
@@ -578,7 +604,11 @@ export function createDraftController({
           break;
         }
       }
-    } catch {
+    } catch (error) {
+      if (isDeletedConversation(error)) {
+        await retireDeletedConversation();
+        return false;
+      }
       status(entry?.writeId !== undefined && entry.writeId === locallySavedWriteId ? 'local' : 'unavailable');
       return false;
     }

@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { vi } from 'vitest';
+import { savePrivateDraft, type PrivateDraftInput } from '../apps/gateway/src/drafts.js';
 import { hash, now } from '../apps/gateway/src/security.js';
 import type { Env } from '../apps/gateway/src/types.js';
 
@@ -39,6 +40,12 @@ export async function environment() {
   const db = database(); db.raw.exec(readFileSync('db/schema.sql', 'utf8'));
   const stub = {
     initialise: vi.fn(), hasSession: vi.fn(async (_sessionId: string) => false),
+    deletedChatDraftResources: vi.fn(async (_ids: readonly string[]): Promise<string[]> => []),
+    saveChatDraft: vi.fn(async (workspaceId: string, draftId: string, input: PrivateDraftInput) => {
+      const identity = db.raw.prepare('SELECT organisation_id AS organisationId,user_id AS userId FROM workspaces WHERE id=?')
+        .get(workspaceId) as { organisationId: string; userId: string };
+      return savePrivateDraft(env, identity, draftId, input);
+    }),
     propertySessionContext: vi.fn(async (_sessionId: string) => null),
     valuationDraftSession: vi.fn(async (_valuationId: string, _subjectKey: string): Promise<string | null> => null),
     bindValuationDraftSession: vi.fn(async (_valuationId: string, _subjectKey: string, sessionId: string, _property?: unknown) => sessionId),
@@ -55,6 +62,7 @@ export async function environment() {
     launch: vi.fn(), prewarm: vi.fn(), warm: vi.fn(),
     fetch: vi.fn(async (_request: Request) => new Response('native ui')), artifact: vi.fn(async () => new Response('private file')),
     putArtifact: vi.fn(async (filename: string) => ({ id: 'artifact', filename })), stopWorkspace: vi.fn(), revokeBrowserSessions: vi.fn(),
+    revokeNativeLiveVoice: vi.fn((_sessionHash: string) => {}),
     deleteHistory: vi.fn(), deleteWorkspace: vi.fn(), deleteArtifact: vi.fn(async () => true), resumeWorkspaceDeletion: vi.fn(async () => false), purgeDeleted: vi.fn(),
   };
   const grants = {
@@ -67,7 +75,7 @@ export async function environment() {
   for (const [user, org] of [['alice','org-a'],['bob','org-b']]) {
     db.raw.prepare('INSERT INTO users VALUES(?,?,?,?)').run(user!,`${user}@example.com`,user!,now());
     db.raw.prepare('INSERT INTO memberships VALUES(?,?,?,?)').run(org!,user!,'owner','active');
-    db.raw.prepare('INSERT INTO sessions VALUES(?,?,?,?,?)').run(await hash(user!),user!,org!,now()+3600,now());
+    db.raw.prepare('INSERT INTO sessions(token_hash,user_id,organisation_id,expires_at,created_at) VALUES(?,?,?,?,?)').run(await hash(user!),user!,org!,now()+3600,now());
   }
   return { env, db, stub, grants };
 }

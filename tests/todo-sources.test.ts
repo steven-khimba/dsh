@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../apps/gateway/src/types.js';
-import type { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
+import { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
+import { database } from './helpers.js';
 
 vi.mock('../apps/gateway/src/crm-access.js', () => ({ getCrmAccess: vi.fn() }));
 vi.mock('../apps/gateway/src/crm-property-store.js', () => ({ crmPropertyGet: vi.fn() }));
@@ -12,6 +13,13 @@ const actor = { userId: 'user-1', organisationId: 'agency-1' };
 const access = vi.mocked(getCrmAccess);
 const env = (fetch: (request: Request) => Promise<Response>) => ({ CRM: { fetch } }) as unknown as Env;
 const denyWorkspace = async () => false;
+
+function messageStore(events: unknown[]) {
+  const store = new WorkspaceStore(database().storage as unknown as ConstructorParameters<typeof WorkspaceStore>[0]);
+  store.createSession({ header: { id: 'session-1' } });
+  store.append('session-1', events);
+  return store;
+}
 
 beforeEach(() => { vi.clearAllMocks(); access.mockResolvedValue({ crmScope: 'full', crmPeopleEnabled: true }); });
 
@@ -33,15 +41,20 @@ describe('To-Do source ownership', () => {
     await expect(validateTodoSources(env(fetch), actor, [{ type: 'email', id: 'unsupported' }], denyWorkspace)).rejects.toThrow();
   });
   it('checks calendar owner, and exact sequence within an existing private conversation', async () => {
+    const store = messageStore(Array.from({ length: 4 }, (_, seq) => ({
+      seq, type: seq === 3 ? 'tool/result' : 'user/message', surfaceOp: 'append',
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] },
+    })));
     const owner = {
       calendarRequest: async () => Response.json({ event: { id: 'event-1', calendarId: 'calendar-1' } }),
       artifact: async () => new Response(null, { status: 404 }),
-      store: { readEvents: (_id: string, offset: number) => [{ seq: offset, type: offset === 3 ? 'tool/result' : 'user/message', surfaceOp: 'append', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] } }] } as unknown as WorkspaceStore,
+      store,
     };
     await expect(resolveTodoWorkspaceSource({ type: 'calendar', id: 'event-1', parentId: 'calendar-1' }, owner)).resolves.toBe(true);
     await expect(resolveTodoWorkspaceSource({ type: 'calendar', id: 'event-1', parentId: 'other' }, owner)).resolves.toBe(false);
     await expect(resolveTodoWorkspaceSource({ type: 'message', id: '2', parentId: 'session-1' }, owner)).resolves.toBe(true);
     await expect(resolveTodoWorkspaceSource({ type: 'message', id: '3', parentId: 'session-1' }, owner)).resolves.toBe(false);
+    await expect(resolveTodoWorkspaceSource({ type: 'message', id: '2', parentId: 'missing-session' }, owner)).resolves.toBe(false);
     await expect(resolveTodoWorkspaceSource({ type: 'message', id: '-1', parentId: 'session-1' }, owner)).resolves.toBe(false);
   });
   it('only accepts append-surface human and assistant text messages', async () => {
@@ -55,9 +68,9 @@ describe('To-Do source ownership', () => {
     ];
     const owner = {
       calendarRequest: async () => new Response(null, { status: 404 }), artifact: async () => new Response(null, { status: 404 }),
-      store: { readEvents: (_id: string, offset: number) => [cases[offset]] } as unknown as WorkspaceStore,
+      store: messageStore(cases),
     };
-    for (const seq of [0, 1]) await expect(resolveTodoWorkspaceSource({ type: 'message', id: String(seq), parentId: 'session-1' }, owner)).resolves.toBe(true);
-    for (const seq of [2, 3, 4, 5]) await expect(resolveTodoWorkspaceSource({ type: 'message', id: String(seq), parentId: 'session-1' }, owner)).resolves.toBe(false);
+    await expect(resolveTodoWorkspaceSource({ type: 'message', id: '1', parentId: 'session-1' }, owner)).resolves.toBe(true);
+    for (const seq of [0, 2, 3, 4, 5]) await expect(resolveTodoWorkspaceSource({ type: 'message', id: String(seq), parentId: 'session-1' }, owner)).resolves.toBe(false);
   });
 });

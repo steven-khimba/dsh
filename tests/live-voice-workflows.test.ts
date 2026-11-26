@@ -32,15 +32,25 @@ describe('temporary voice workflow handoffs', () => {
   });
 
   it('restricts voice to reviewed reads and emits a reviewable draft without saving', async () => {
-    const available = new Set(['todo_list', 'todo_create', 'crm_record_update', 'bash', 'schedule_create']);
+    const scope = { tenant: 'agency-one' };
+    const available = new Set([
+      'skill', 'estate_valuation_property_search', 'lookup_eircode', 'todo_list',
+      'todo_create', 'crm_record_update', 'bash', 'schedule_create',
+    ]);
     const tools = {
-      get: vi.fn((name: string) => available.has(name) ? {} : undefined),
+      get: vi.fn((name: string, receivedScope?: unknown) => {
+        expect(receivedScope).toBe(scope);
+        return available.has(name) ? {} : undefined;
+      }),
       restrict: vi.fn(),
       register: vi.fn<(tool: ToolDefinition) => void>(),
     };
     const emit = vi.fn();
-    installLiveVoiceTools({ tools } as unknown as Pick<Context, 'tools'>, emit);
-    expect(tools.restrict).toHaveBeenCalledExactlyOnceWith({ allow: ['todo_list'] });
+    installLiveVoiceTools({ tools } as unknown as Pick<Context, 'tools'>, emit, scope as never);
+    expect(tools.restrict).toHaveBeenCalledExactlyOnceWith({
+      allow: ['skill', 'estate_valuation_property_search', 'lookup_eircode', 'todo_list'],
+    });
+    expect(tools.get).toHaveBeenCalledWith('skill', scope);
     const prepare = tools.register.mock.calls.find(([tool]) => tool.name === 'prepare_voice_todo')?.[0];
     if (!prepare) throw new Error('Missing native To-Do handoff');
     const execution = { signal: new AbortController().signal } as ToolRunContext;
@@ -49,5 +59,30 @@ describe('temporary voice workflow handoffs', () => {
     expect(emit).toHaveBeenCalledExactlyOnceWith({
       destination: '#todo', label: 'Review to-do', todoTitle: 'Call the seller',
     });
+  });
+
+  it('captures a bounded spoken question batch without opening a native question wait', async () => {
+    const tools = {
+      get: vi.fn(), restrict: vi.fn(), register: vi.fn<(tool: ToolDefinition) => void>(),
+    };
+    const questions = vi.fn();
+    installLiveVoiceTools(
+      { tools } as unknown as Pick<Context, 'tools'>,
+      vi.fn(), undefined, questions,
+    );
+    const ask = tools.register.mock.calls.find(([tool]) => tool.name === 'ask_voice_question')?.[0];
+    if (!ask) throw new Error('Missing voice question tool');
+    const execution = { signal: new AbortController().signal } as ToolRunContext;
+    await expect(ask.execute({ questions: [
+      { id: 'valuation_purpose', question: '  What is the valuation for?  ', options: [{ label: ' Probate ' }, { label: 'Sale' }] },
+      { id: 'inspection_scope', question: 'Will this be a desktop or physical inspection?' },
+    ] }, execution)).resolves.toContain('What is the valuation for?');
+    expect(questions).toHaveBeenCalledExactlyOnceWith([
+      { id: 'valuation_purpose', question: 'What is the valuation for?', options: [{ label: 'Probate' }, { label: 'Sale' }] },
+      { id: 'inspection_scope', question: 'Will this be a desktop or physical inspection?' },
+    ]);
+    await expect(ask.execute({ questions: [
+      { id: 'duplicate', question: 'First?' }, { id: 'duplicate', question: 'Second?' },
+    ] }, execution)).rejects.toThrow('unique stable id');
   });
 });

@@ -169,7 +169,7 @@ export async function apply(ctx: Context): Promise<void> {
   const valuationCapabilities = new Set([
     ...valuation.map(tool => tool.name),
     research.start.name, research.collect.name,
-    'ask_user_question', 'skill', 'load_workspace_dependencies',
+    'ask_user_question', 'ask_voice_question', 'skill', 'load_workspace_dependencies', 'prepare_voice_task',
     'read', 'read_image', 'write', 'edit', 'bash',
     'job_output', 'job_list', 'job_kill', 'office_render', 'office_convert', 'present',
   ]);

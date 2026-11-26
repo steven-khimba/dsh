@@ -8,8 +8,6 @@ type VoicePhase = 'idle' | 'connecting' | 'listening' | 'working' | 'speaking' |
 interface VoiceView {
   phase: VoicePhase;
   status: string;
-  caption?: string;
-  reply?: string;
   handoffs: readonly LiveVoiceHandoff[];
 }
 
@@ -17,6 +15,8 @@ interface LiveVoiceServerEvent {
   type: 'ready' | 'transcript' | 'thinking' | 'reply' | 'speaking' | 'idle' | 'draining' | 'done' | 'error';
   text?: string;
   final?: boolean;
+  playbackTiming?: boolean;
+  playbackSegment?: string;
   handoffs?: readonly LiveVoiceHandoff[];
 }
 
@@ -25,14 +25,20 @@ const SERVER_EVENTS = new Set<LiveVoiceServerEvent['type']>([
 ]);
 
 const initialView = (): VoiceView => ({ phase: 'idle', status: '', handoffs: [] });
-const VOICE_DISCLOSURE = 'AI voice. Reagent keeps voice turns temporary. Actions you review and save are kept in Reagent. Speech and model providers process audio and context.';
+const TEMPORARY_VOICE_DISCLOSURE = 'AI voice. Reagent keeps voice turns temporary. Actions you review and save are kept in Reagent. Speech and model providers process audio and context.';
+const TRANSCRIBED_VOICE_DISCLOSURE = 'AI voice. A transcript of this spoken exchange will be saved privately as a Reagent conversation and can be reviewed or deleted. Raw audio remains temporary. Speech and model providers process audio and context.';
 
 /** Parse the narrow server event protocol and discard unrecognised navigation. */
 export function parseLiveVoiceServerEvent(value: unknown): LiveVoiceServerEvent | undefined {
   if (typeof value !== 'object' || value === null || !('type' in value)
     || typeof value.type !== 'string' || !SERVER_EVENTS.has(value.type as LiveVoiceServerEvent['type'])) return undefined;
-  const input = value as { type: LiveVoiceServerEvent['type']; text?: unknown; final?: unknown; handoffs?: unknown };
+  const input = value as {
+    type: LiveVoiceServerEvent['type']; text?: unknown; final?: unknown; playbackTiming?: unknown;
+    playbackSegment?: unknown; handoffs?: unknown;
+  };
   if (input.text !== undefined && (typeof input.text !== 'string' || input.text.length > 24_000)) return undefined;
+  if (input.playbackSegment !== undefined
+    && (typeof input.playbackSegment !== 'string' || !input.playbackSegment || input.playbackSegment.length > 128)) return undefined;
   const handoffs = Array.isArray(input.handoffs)
     ? input.handoffs.map(normaliseLiveVoiceHandoff).filter((item): item is LiveVoiceHandoff => item !== undefined).slice(0, 4)
     : undefined;
@@ -40,6 +46,8 @@ export function parseLiveVoiceServerEvent(value: unknown): LiveVoiceServerEvent 
     type: input.type,
     ...(input.text === undefined ? {} : { text: input.text }),
     ...(typeof input.final === 'boolean' ? { final: input.final } : {}),
+    ...(typeof input.playbackTiming === 'boolean' ? { playbackTiming: input.playbackTiming } : {}),
+    ...(typeof input.playbackSegment === 'string' ? { playbackSegment: input.playbackSegment } : {}),
     ...(handoffs === undefined ? {} : { handoffs }),
   };
 }
@@ -53,11 +61,49 @@ div:has(>div>.dsh-live-voice){flex:1;min-width:0;margin-left:0}div:has(>.dsh-liv
 .dsh-live-voice__top{display:flex;align-items:center;gap:8px;min-width:0}.dsh-live-voice__pulse{flex:none;width:8px;height:8px;border-radius:50%;background:var(--office-accent,var(--dsw-alias-state-business-primary));box-shadow:0 0 0 4px var(--office-tint,transparent)}
 .dsh-live-voice__status{overflow:hidden;min-width:0;text-overflow:ellipsis;white-space:nowrap;font-weight:650}.dsh-live-voice__temporary{margin-left:auto;color:var(--dsw-alias-label-secondary);font-size:11px;white-space:nowrap}
 .dsh-live-voice__status[role=alert]{white-space:normal;overflow-wrap:anywhere}
-.dsh-live-voice__text{display:-webkit-box;overflow:hidden;margin:0;color:var(--dsw-alias-label-secondary);-webkit-box-orient:vertical;-webkit-line-clamp:2}.dsh-live-voice__reply{display:block;max-height:108px;overflow:auto;color:var(--dsw-alias-label-primary);-webkit-line-clamp:unset}
 .dsh-live-voice__handoffs{display:flex;flex-wrap:wrap;gap:6px}.dsh-live-voice__handoffs a{min-height:30px;padding:5px 9px;border:.5px solid var(--dsw-alias-border-l3);border-radius:7px;color:var(--office-accent,var(--dsw-alias-state-business-primary));font-weight:600;text-decoration:none}.dsh-live-voice__handoffs a:hover{background:var(--office-tint,var(--dsw-alias-interactive-bg-hover))}
 .dsh-live-voice__footer{display:flex;align-items:center;gap:8px}.dsh-live-voice__disclosure{margin:0 auto 0 0;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:15px}.dsh-live-voice__footer button{min-height:34px;padding:0 10px;border:0;border-radius:7px;background:transparent;color:inherit;font:600 12px/16px var(--dsh-font-family-text,system-ui);cursor:pointer;white-space:nowrap}.dsh-live-voice__footer button:hover{background:var(--dsw-alias-interactive-bg-hover)}.dsh-live-voice__footer .dsh-live-voice__stop{color:var(--dsw-alias-state-error-primary,#b42318)}
 .dsh-live-voice__sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-@media(max-width:767px){.dsh-live-voice-start{min-height:44px}.dsh-live-voice{width:100%;padding:12px}.dsh-live-voice__top{flex-wrap:wrap}.dsh-live-voice__temporary{margin-left:0}.dsh-live-voice__footer{align-items:flex-end;flex-wrap:wrap}.dsh-live-voice__disclosure{flex-basis:100%}.dsh-live-voice__footer button{min-height:44px}}
+@media (max-width:820px), (pointer:coarse) {
+  .dsh-live-voice-start,.dsh-live-voice__footer button,.dsh-live-voice__handoffs a {
+    min-width:44px;
+    min-height:44px;
+  }
+  .dsh-live-voice__handoffs a {display:inline-flex;align-items:center}
+}
+@media (max-width:820px) {
+  /* Let the expanded activity take a full row below the native toolbar. */
+  [data-composer-card] div:has(> div > div > [data-slot="conversation.input.activity"] > .dsh-live-voice) {
+    flex-wrap:wrap;
+  }
+  [data-composer-card] div:has(> div > [data-slot="conversation.input.activity"] > .dsh-live-voice) {
+    display:contents;
+  }
+  [data-composer-card] div:has(> [data-slot="conversation.input.activity"] > .dsh-live-voice) {
+    flex:0 0 100%;
+    order:1;
+  }
+  [data-composer-card] div:has(> div > [data-slot="conversation.input.activity"] > .dsh-live-voice)
+    > [data-slot="conversation.input.voice"] > .dsh-composer-mic {margin-inline-start:auto}
+  .dsh-live-voice {
+    width:100%;
+    grid-template-columns:minmax(0,1fr);
+    padding:12px;
+    box-shadow:none;
+    scroll-margin-block:8px;
+  }
+  .dsh-live-voice__top {
+    display:grid;
+    grid-template-columns:8px minmax(0,1fr);
+    align-items:start;
+    gap:4px 8px;
+  }
+  .dsh-live-voice__pulse {margin-top:6px}
+  .dsh-live-voice__status {white-space:normal;overflow-wrap:anywhere;font-size:14px;line-height:20px}
+  .dsh-live-voice__temporary {grid-column:2;margin-inline-start:0}
+  .dsh-live-voice__footer {flex-wrap:wrap;justify-content:flex-end}
+  .dsh-live-voice__disclosure {flex-basis:100%;font-size:12px;line-height:17px}
+}
 `;
 
 function socketUrl(): string {
@@ -84,6 +130,8 @@ export function createComposerLiveVoice(
   function LiveVoice(props: Record<string, unknown>): unknown {
     const context = React.useSyncExternalStore(contextStore.subscribe, contextStore.getSnapshot, contextStore.getSnapshot);
     const enabled = context?.capabilities?.liveVoice === true;
+    const transcription = context?.capabilities?.liveVoiceTranscription === true;
+    const disclosure = transcription ? TRANSCRIBED_VOICE_DISCLOSURE : TEMPORARY_VOICE_DISCLOSURE;
     const locked = props['locked'] !== false;
     const sourceSessionId = typeof props['composerSessionId'] === 'string' ? props['composerSessionId'] : undefined;
     const disclosureId = React.useId();
@@ -91,6 +139,7 @@ export function createComposerLiveVoice(
       ? props['onActiveChange'] as (active: boolean) => void : () => undefined;
     const [view, setViewState] = React.useState<VoiceView>(initialView);
     const viewRef = React.useRef(view);
+    const voicePanel = React.useRef<HTMLElement | null>(null);
     const socket = React.useRef<WebSocket | undefined>(undefined);
     const audio = React.useRef<LiveVoiceAudio | undefined>(undefined);
     const generation = React.useRef(0);
@@ -99,6 +148,7 @@ export function createComposerLiveVoice(
     const acceptAudio = React.useRef(false);
     const resultPolicy = React.useRef<'auto' | 'preserve' | 'discard'>('auto');
     const stopRequested = React.useRef(false);
+    const playbackTiming = React.useRef(false);
 
     const setView = (next: VoiceView | ((current: VoiceView) => VoiceView)) => {
       const value = typeof next === 'function' ? next(viewRef.current) : next;
@@ -136,7 +186,7 @@ export function createComposerLiveVoice(
     };
     const complete = () => {
       const current = viewRef.current;
-      if (stopRequested.current || resultPolicy.current !== 'preserve' || (!current.reply?.trim() && current.handoffs.length === 0)) {
+      if (stopRequested.current || resultPolicy.current !== 'preserve' || current.handoffs.length === 0) {
         finish();
         return;
       }
@@ -148,8 +198,7 @@ export function createComposerLiveVoice(
       socket.current = undefined;
       onActiveChange(false);
       resultPolicy.current = 'discard';
-      setView({ phase: 'completed', status: 'Voice complete',
-        ...(current.reply ? { reply: current.reply } : {}), handoffs: current.handoffs });
+      setView({ phase: 'completed', status: 'Voice complete', handoffs: current.handoffs });
     };
     const endVoice = (stop = false, keepResult = false) => {
       if (viewRef.current.phase === 'idle') return;
@@ -185,7 +234,6 @@ export function createComposerLiveVoice(
       send({ type: stop ? 'stop' : 'end' });
       const current = viewRef.current;
       setView({ phase: 'draining', status: stop ? 'Stopping work…' : 'Voice ended. Finishing accepted work…',
-        ...(keepResult && current.reply ? { reply: current.reply } : {}),
         handoffs: keepResult ? current.handoffs : [] });
     };
 
@@ -209,27 +257,27 @@ export function createComposerLiveVoice(
       const handoffs = mergeHandoffs(current.handoffs, event.handoffs);
       if (event.type === 'ready') {
         serverError.current = undefined;
+        playbackTiming.current = event.playbackTiming === true;
         acceptAudio.current = false;
         setView({ ...current, phase: 'listening', status: 'Listening', handoffs });
       } else if (event.type === 'transcript') {
-        const caption = event.final ? event.text ?? ''
-          : `${current.caption ?? ''}${event.text ?? ''}`.slice(0, 24_000);
-        const { reply: _reply, ...withoutReply } = current;
-        setView({ ...withoutReply, phase: event.final ? 'working' : current.phase, status: event.final ? 'Working…' : 'Listening',
-          caption, handoffs: event.final ? [] : handoffs });
+        // Older servers may still stream transcript text during a staggered release.
+        // Keep it out of visual state while retaining the final-turn status.
+        if (event.final) setView({ ...current, phase: 'working', status: 'Working…', handoffs: [] });
       } else if (event.type === 'thinking') {
-        setView({ ...current, phase: 'working', status: event.text || 'Working…', handoffs });
+        setView({ ...current, phase: 'working', status: 'Working…', handoffs });
       } else if (event.type === 'reply') {
+        // Reply text is spoken. Only reviewable handoffs belong in the UI.
         setView({ ...current, phase: current.phase === 'draining' ? 'draining' : 'working',
-          status: current.phase === 'draining' ? current.status : 'Reply ready', reply: event.text ?? '', handoffs });
+          status: current.phase === 'draining' ? current.status : 'Working…', handoffs });
       } else if (event.type === 'speaking') {
+        audio.current?.beginPlaybackSegment(event.playbackSegment);
         acceptAudio.current = true;
         setView({ ...current, phase: 'speaking', status: 'Reagent is speaking', handoffs });
       } else if (event.type === 'idle') {
         serverError.current = undefined;
         acceptAudio.current = false;
-        const { caption: _caption, ...withoutCaption } = current;
-        setView({ ...withoutCaption, phase: 'listening', status: 'Listening', handoffs });
+        setView({ ...current, phase: 'listening', status: 'Listening', handoffs });
       } else if (event.type === 'draining') {
         if (resultPolicy.current === 'auto') resultPolicy.current = 'preserve';
         acceptAudio.current = false;
@@ -247,6 +295,7 @@ export function createComposerLiveVoice(
       serverError.current = undefined;
       resultPolicy.current = 'auto';
       stopRequested.current = false;
+      playbackTiming.current = false;
       onActiveChange(true);
       setView({ phase: 'connecting', status: 'Connecting live voice…', handoffs: [] });
       let connection: WebSocket;
@@ -266,14 +315,19 @@ export function createComposerLiveVoice(
         },
         speechStarted: () => {
           if (!serverReady || generation.current !== activeGeneration) return;
+          const phase = viewRef.current.phase;
           if (viewRef.current.phase !== 'draining') {
-            const { caption: _caption, reply: _reply, ...withoutPriorTurn } = viewRef.current;
-            setView({ ...withoutPriorTurn, handoffs: [] });
+            setView({ ...viewRef.current, handoffs: [] });
           }
-          if (media.playing || viewRef.current.phase === 'speaking') {
+          const beforePlayback = playbackTiming.current && phase === 'working';
+          if (beforePlayback || media.playing || phase === 'speaking') {
             acceptAudio.current = false;
-            media.stopPlayback();
-            if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify({ type: 'interrupt' }));
+            const interrupted = media.stopPlayback();
+            if (connection.readyState === WebSocket.OPEN) {
+              connection.send(JSON.stringify(playbackTiming.current
+                ? { type: 'interrupt', ...interrupted, ...(beforePlayback ? { beforePlayback: true } : {}) }
+                : { type: 'interrupt' }));
+            }
           }
         },
         speechEnded: () => {
@@ -289,7 +343,6 @@ export function createComposerLiveVoice(
           const current = viewRef.current;
           const keepResult = resultPolicy.current === 'preserve';
           setView({ phase: 'draining', status: 'The microphone disconnected. Finishing accepted work…',
-            ...(keepResult && current.reply ? { reply: current.reply } : {}),
             handoffs: keepResult ? current.handoffs : [] });
         },
       });
@@ -303,7 +356,9 @@ export function createComposerLiveVoice(
       connection.addEventListener('open', () => {
         if (generation.current !== activeGeneration || socket.current !== connection) return;
         connection.send(JSON.stringify({
-          type: 'start', ...(sourceSessionId ? { sourceSessionId } : {}), workspaceId: context.workspaceId, organisationId: context.organisationId,
+          type: 'start', ...(sourceSessionId ? { sourceSessionId } : {}),
+          ...(transcription ? { transcription: true } : {}),
+          workspaceId: context.workspaceId, organisationId: context.organisationId,
         }));
       });
       connection.addEventListener('message', message => {
@@ -367,14 +422,22 @@ export function createComposerLiveVoice(
       if (viewRef.current.phase !== 'idle') finish();
     }, [context?.workspaceId, context?.organisationId, context?.userId]);
 
+    const expanded = enabled && view.phase !== 'idle';
+    const settled = view.phase === 'error' || view.phase === 'completed';
+    React.useLayoutEffect(() => {
+      if (expanded && window.matchMedia('(max-width:820px)').matches) {
+        voicePanel.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    }, [expanded, settled]);
+
     if (!enabled) return null;
     if (view.phase === 'idle') {
       return h(React.Fragment, null,
         h('button', { type: 'button', className: 'dsh-live-voice-start', disabled: locked,
           onClick: () => { start().catch(() => setView({ phase: 'error', status: 'Live voice could not start.', handoffs: [] })); },
           'aria-label': 'Start live voice', 'aria-describedby': disclosureId },
-        h('span', { 'aria-hidden': true }, '●'), 'Live voice'),
-        h('span', { id: disclosureId, className: 'dsh-live-voice__sr' }, VOICE_DISCLOSURE));
+        h('span', { 'aria-hidden': true }, '●'), transcription ? 'Live voice (saves transcript)' : 'Live voice'),
+        h('span', { id: disclosureId, className: 'dsh-live-voice__sr' }, disclosure));
     }
     const navigateHandoff = (event: Event, handoff: LiveVoiceHandoff) => {
       event.preventDefault();
@@ -403,18 +466,17 @@ export function createComposerLiveVoice(
         setView({ phase: 'error', status: 'That Reagent screen is unavailable.', handoffs: [] });
       });
     };
-    return h('section', { className: 'dsh-live-voice', 'aria-label': 'Live voice' },
+    return h('section', { ref: voicePanel, className: 'dsh-live-voice', 'aria-label': 'Live voice' },
       h('div', { className: 'dsh-live-voice__top' },
         h('span', { className: 'dsh-live-voice__pulse', 'aria-hidden': true }),
         h('span', { className: 'dsh-live-voice__status', role: view.phase === 'error' ? 'alert' : 'status' }, view.status),
-        h('span', { className: 'dsh-live-voice__temporary' }, 'Temporary conversation')),
-      view.caption ? h('p', { className: 'dsh-live-voice__text' }, `You: ${view.caption}`) : null,
-      view.reply ? h('p', { className: 'dsh-live-voice__text dsh-live-voice__reply' }, view.reply) : null,
+        view.phase === 'error' ? null : h('span', { className: 'dsh-live-voice__temporary' },
+          transcription ? 'Saved transcript' : 'Temporary conversation')),
       view.handoffs.length ? h('nav', { className: 'dsh-live-voice__handoffs', 'aria-label': 'Continue in Reagent' },
         ...view.handoffs.filter(handoff => !('taskPrompt' in handoff) || sourceSessionId).map(handoff => h('a', { key: `${handoff.destination}-${handoff.label}`, href: handoff.destination,
           onClick: (event: Event) => navigateHandoff(event, handoff) }, handoff.label))) : null,
       h('div', { className: 'dsh-live-voice__footer' },
-        h('p', { className: 'dsh-live-voice__disclosure' }, VOICE_DISCLOSURE),
+        h('p', { className: 'dsh-live-voice__disclosure' }, disclosure),
         view.phase === 'error' || view.phase === 'completed'
           ? h('button', { type: 'button', onClick: finish }, 'Close')
           : h(React.Fragment, null,

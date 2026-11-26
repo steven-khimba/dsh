@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet } from './crm-property-store.js';
+import { privateWorkspace } from './db.js';
 import { boundedBody, now } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
@@ -51,6 +52,7 @@ const draftInput = z.object({
   writeId: z.uuid(),
   data: draftDataSchema,
 }).strict();
+export type PrivateDraftInput = z.infer<typeof draftInput>;
 
 type DraftRow = {
   id: string;
@@ -64,6 +66,10 @@ type DraftRow = {
 
 const privateHeaders = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: privateHeaders });
+
+export function deletedChatDraftResponse(): Response {
+  return json({ code: 'conversation_deleted', error: 'This conversation was deleted.' }, 410);
+}
 
 // D1 statements enforce current membership and local brand access. Property drafts
 // are additionally authorised against the canonical CRM record before they are
@@ -91,6 +97,14 @@ const metadata = (row: Omit<DraftRow, 'data_json'>) => ({
 });
 const draftView = (row: DraftRow) => ({ ...metadata(row), data: draftInput.shape.data.parse(JSON.parse(row.data_json)) });
 
+async function deletedDraftResources(env: Env, identity: DraftIdentity, rows: readonly Pick<DraftRow, 'kind' | 'resource_id'>[]): Promise<Set<string>> {
+  const ids = [...new Set(rows.flatMap(row => row.kind === 'chat' && row.resource_id ? [row.resource_id] : []))];
+  if (!ids.length) return new Set();
+  const workspace = await env.DB.prepare('SELECT id FROM workspaces WHERE organisation_id=? AND user_id=? AND deleted_at IS NULL')
+    .bind(identity.organisationId, identity.userId).first<{ id: string }>();
+  return new Set(workspace ? await env.WORKSPACES.getByName(workspace.id).deletedChatDraftResources(ids) : []);
+}
+
 export async function listPrivateDrafts(env: Env, identity: DraftIdentity, limit = 100) {
   // Fetch a candidate pool at least as large as the requested visible limit:
   // property-availability filtering below can drop rows, so the pool must be
@@ -101,11 +115,13 @@ export async function listPrivateDrafts(env: Env, identity: DraftIdentity, limit
       AND (d.kind<>'chat' OR COALESCE(length(trim(json_extract(d.data_json,'$.text'))),0)>0)
     ORDER BY updated_at DESC,id LIMIT ?`)
     .bind(identity.organisationId, identity.userId, now() - ttlSeconds, candidateLimit).all<Omit<DraftRow, 'data_json'>>();
+  const deleted = await deletedDraftResources(env, identity, result.results);
   let propertyDraftsUnavailable = false;
   const visible: Omit<DraftRow, 'data_json'>[] = [];
   const checks = new Map<string, Promise<boolean>>();
   for (let offset = 0; offset < result.results.length && visible.length < limit; offset += 8) {
     const batch = await Promise.all(result.results.slice(offset, offset + 8).map(async row => {
+      if (row.kind === 'chat' && row.resource_id && deleted.has(row.resource_id)) return undefined;
       if (!propertyDraftKinds.has(row.kind) || !row.resource_id) return row;
       if (propertyDraftsUnavailable) return undefined;
       let check = checks.get(row.resource_id);
@@ -139,6 +155,12 @@ async function getDraft(env: Env, identity: DraftIdentity, id: string) {
   return await propertyAvailable(env, identity, row.resource_id) ? row : null;
 }
 
+async function visibleDraft(env: Env, identity: DraftIdentity, id: string) {
+  const row = await getDraft(env, identity, id);
+  if (!row?.resource_id) return row;
+  return (await deletedDraftResources(env, identity, [row])).has(row.resource_id) ? null : row;
+}
+
 async function propertyAvailable(env: Env, identity: DraftIdentity, propertyId: string): Promise<boolean> {
   if (!identity.organisationId) return false;
   try {
@@ -170,6 +192,10 @@ async function handle(request: Request, env: Env, identity: DraftIdentity, id?: 
   const key = [identity.organisationId, identity.userId, draftId];
   if (request.method === 'GET') {
     const row = await getDraft(env, identity, draftId);
+    const chat = row ?? (draftId.startsWith('chat:') ? { kind: 'chat' as const, resource_id: draftId.slice(5) } : null);
+    if (chat?.resource_id && (await deletedDraftResources(env, identity, [chat])).has(chat.resource_id)) {
+      return deletedChatDraftResponse();
+    }
     return row ? json({ draft: draftView(row) }) : json({ error: 'Private draft not found' }, 404);
   }
   if (request.method === 'DELETE') {
@@ -177,12 +203,21 @@ async function handle(request: Request, env: Env, identity: DraftIdentity, id?: 
     const row = await env.DB.prepare(`DELETE FROM office_drafts AS d WHERE organisation_id=? AND user_id=? AND id=? AND revision=? AND ${accessible} RETURNING id`)
       .bind(...key, revision).first();
     if (row) return new Response(null, { status: 204, headers: privateHeaders });
-    const current = await getDraft(env, identity, draftId);
+    const current = await visibleDraft(env, identity, draftId);
     return current ? json({ code: 'draft_conflict', error: 'The private draft changed on another device.', current: draftView(current) }, 409)
       : new Response(null, { status: 204, headers: privateHeaders });
   }
   if (request.method !== 'PUT') return json({ error: 'Invalid draft operation' }, 405);
   const input = draftInput.parse(await inputBody(request));
+  if (input.kind === 'chat' && input.resourceId) {
+    const workspace = await privateWorkspace(env, identity);
+    return env.WORKSPACES.getByName(workspace.id).saveChatDraft(workspace.id, draftId, input);
+  }
+  return savePrivateDraft(env, identity, draftId, input);
+}
+
+export async function savePrivateDraft(env: Env, identity: DraftIdentity, draftId: string, input: PrivateDraftInput): Promise<Response> {
+  const key = [identity.organisationId, identity.userId, draftId];
   const data = JSON.stringify(input.data);
   const base = JSON.stringify(input.baseRevision);
   const resource = input.resourceId ?? null;

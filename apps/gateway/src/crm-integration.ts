@@ -12,6 +12,7 @@ import type { PropertyWorkAuthorisation } from './crm-runtime-scope.js';
 import { boundedBody, boundedJson, requireSameOrigin, sha256Hex } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 import { getCrmAccess, getCrmScope } from './crm-access.js';
+import { nativeError, nativeOwnerResponse } from './native-errors.js';
 import { safeCrmServerTiming, ServerTiming } from './server-timing.js';
 import { websiteEditorAreas, websitePublicOrigin } from './website-editor-config.js';
 export { CrmOfficeBridge } from './crm-bridge.js';
@@ -138,7 +139,7 @@ crmAccountRoutes.get('/openapi.json', async c => {
   const current = actor(c.get('principal'), true);
   return accountResponse(await crmFetch(c.env, crmRequest(c.req.raw, current, false, '/crm/v1/openapi.json')), current.agencyId);
 });
-crmAccountRoutes.get('/staff', async c => {
+async function staffDirectory(c: Context<AppBindings>): Promise<Response> {
   const principal = c.get('principal');
   const agencyId = principal.organisationId;
   const unavailable = () => c.json({ error: 'The staff directory requires People access.' }, 403);
@@ -160,7 +161,8 @@ crmAccountRoutes.get('/staff', async c => {
   return staff.results.length ? accountResponse(json({ staff: staff.results.map(member => ({
     id: member.id, name: member.name, email: member.email, phone: null, roles: [member.role],
   })) }), agencyId) : unavailable();
-});
+}
+crmAccountRoutes.get('/staff', staffDirectory);
 crmAccountRoutes.get('/provider-connections', async c => {
   const principal = c.get('principal');
   await membership(c.env, principal, ['owner', 'admin']);
@@ -896,10 +898,8 @@ crmAccountRoutes.get('/website-intake-privacy/:operationId/documents/:documentId
     '/crm/v1/operations/website.intake.privacy.content')), current.agencyId);
 });
 
-crmAccountRoutes.post('/operations/:operation', async c => {
-  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+async function crmAccountOperation(c: Context<AppBindings>, name: string): Promise<Response> {
   const current = actor(c.get('principal'), true);
-  const name = c.req.param('operation');
   if (!/^[A-Za-z][A-Za-z0-9._]{1,127}$/u.test(name)) return c.notFound();
   if (name.startsWith('property.marketing.') || name === 'property.catalogue.review'
     || name === 'property.catalogue.ber.review' || name === 'property.catalogue.instruction.marketing.approve'
@@ -931,6 +931,24 @@ crmAccountRoutes.post('/operations/:operation', async c => {
   const crmTiming = safeCrmServerTiming(upstream.headers.get('server-timing'));
   response.headers.set('server-timing', [timing.header(), crmTiming].filter(Boolean).join(', '));
   return response;
+}
+crmAccountRoutes.post('/operations/:operation', c => {
+  requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
+  return crmAccountOperation(c, c.req.param('operation'));
+});
+
+const nativeCrmReadOperations = new Set([
+  'property.catalogue.list', 'property.catalogue.get', 'property.work.get', 'property.work.list', 'instruction.get',
+  'person.directory.list', 'party.directory.list', 'party.detail.get', 'party.search', 'person.search',
+  'person.consentEvidence.list', 'party.activity.list', 'relationship.listFor', 'role.badges', 'record.history',
+]);
+
+export const nativeCrm = new Hono<AppBindings>();
+nativeCrm.get('/staff', async c => nativeOwnerResponse(await staffDirectory(c)));
+nativeCrm.post('/operations/:operation', async c => {
+  const operation = c.req.param('operation');
+  if (!nativeCrmReadOperations.has(operation)) return nativeError(404, 'This operation is unavailable in the native API');
+  return nativeOwnerResponse(await crmAccountOperation(c, operation));
 });
 function actor(principal: Principal, requireActiveMembership = false) {
   if (!principal.organisationId) throw new HTTPException(409, { message: 'Choose an organisation first' });

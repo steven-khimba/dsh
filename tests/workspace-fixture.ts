@@ -38,9 +38,7 @@ export async function createWorkspaceFixture({
     storage,
     ...(runtimeMocks ? { container } : {}),
   } as any, fixture.env);
-  const row = await privateWorkspace(fixture.env, {
-    userId: 'alice', organisationId: 'org-a', email: 'alice@example.com', name: 'Alice', sessionHash: 'unused',
-  });
+  const row = await privateWorkspace(fixture.env, { userId: 'alice', organisationId: 'org-a' });
   if (initialise) await workspace.initialise(row.id);
   return { ...fixture, workspace, values, files, row, container };
 }

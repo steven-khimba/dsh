@@ -1,0 +1,61 @@
+capability:
+  get:
+    operationId: getNativeLiveVoiceCapability
+    description: Check whether the selected private workspace and agency have live voice and whether AI consent is required.
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+      - { $ref: '#/expectedWorkspace' }
+    responses:
+      '200':
+        description: Live voice capability for this workspace
+        headers:
+          X-Office-Organisation: { $ref: './NATIVE-IOS-API.yaml#/components/headers/Organisation' }
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled, consentRequired]
+              properties:
+                enabled: { type: boolean }
+                consentRequired: { type: boolean }
+                supportsGreeting: { type: boolean, description: Native sessions can request a spoken opening greeting. }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+session:
+  get:
+    operationId: openNativeLiveVoice
+    description: |
+      Upgrade at the configured application origin using WSS. Send the
+      native bearer and organisation scope in headers. The existing private
+      workspace owns the session. The first text frame is a JSON start
+      command with workspaceId and organisationId, and an optional authorised
+      sourceSessionId. If the capability advertises supportsGreeting, the start
+      command can include greet set to true. In this mode, wait for the ready
+      event, the speaking event and greeting audio, then idle and the end of
+      local playback before streaming microphone input. The opening greeting
+      contains no workspace context and is kept out of conversation history.
+      Without a greeting, wait for ready before streaming input. Use signed
+      16-bit little-endian PCM at 24 kHz mono for input and replies. Commit an
+      utterance with a commit command. Send interrupt with playback timing to
+      barge in.
+      Send end to stop the microphone and request completion. Accepted work
+      can finish under the existing workspace authority after voice ends.
+      Routine voice turns do not create persistent chat history.
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+      - { $ref: '#/expectedWorkspace' }
+      - { name: Upgrade, in: header, required: true, schema: { const: websocket } }
+    responses:
+      '101': { description: Opened a temporary live voice connection }
+      '403': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      '404': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      '409': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      '426': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+expectedWorkspace:
+  name: expectedWorkspaceId
+  in: query
+  required: true
+  schema: { type: string, pattern: '^[a-f0-9]{32}$' }

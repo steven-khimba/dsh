@@ -180,7 +180,7 @@ export function accountHost() {
       ready();
       return () => { window.removeEventListener('message', receive); };
     },
-    async launch(client: OfficeClient, input: WorkspaceLaunch) {
+    async launch(client: OfficeClient, input: WorkspaceLaunch, signal?: AbortSignal, replace = false) {
       if (input.intent === 'account') throw new Error('Account destinations must be opened from the signed-in entry.');
       const requestVersion = ++launchVersion;
       const activityVersion = panelActivityVersion();
@@ -197,7 +197,12 @@ export function accountHost() {
       }
       const result = await client.request<{ url: string }>('/api/workspace/launch', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+        ...(signal ? { signal } : {}),
       });
+      signal?.throwIfAborted();
+      if (signal && currentAccountDestination() !== destination) {
+        throw new DOMException('The conversation destination changed before the workspace opened.', 'AbortError');
+      }
       if (embedded && (!isPanelActive() || panelActivityVersion() !== activityVersion
         || requestVersion !== launchVersion || currentAccountDestination() !== destination)) {
         // The server may have opened the runtime and issued a short-lived entry
@@ -206,7 +211,7 @@ export function accountHost() {
         throw new DOMException('The selected screen changed before the workspace opened. Open the conversation again when you are ready.', 'AbortError');
       }
       if (typeof result.url !== 'string') throw new Error('The workspace did not return a destination.');
-      redirect(result.url);
+      redirect(result.url, replace);
     },
     async enterWorkspace(client: OfficeClient, input: WorkspaceLaunch & { readonly intent: 'account'; readonly section: NonNullable<WorkspaceLaunch['section']>; readonly destination: string }, signal?: AbortSignal) {
       if (embedded) throw new Error('The workspace entry cannot run inside an account panel.');

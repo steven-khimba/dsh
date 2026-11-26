@@ -81,6 +81,23 @@ site-scoped uniqueness. Preserve page IDs, version history, publication
 pointers, ownership and relationships. Remove the helper in the same migration
 and retain no data in it. This adds no durable entity or additional table name.
 
+### 2026-11-17 — Native iOS login identity migration
+
+Exact user approval: **“Approve this exact table (Recommended)”**, responding
+to the question: **“May the spec include the temporary table
+`login_identities_ios_rebuild`, solely to rebuild `login_identities` so it
+accepts verified Google and Apple identities, with the temporary name removed
+when the migration completes?”**
+
+The account-authentication service may use `login_identities_ios_rebuild` only
+within one atomic migration of the existing `login_identities` table. The helper
+temporarily holds the existing identity keys, user relationships and creation
+timestamps while the provider constraint changes from Google-only to the closed
+Google/Apple union and the canonical table gains one nullable encrypted provider
+credential for Apple revocation. Preserve all existing rows and uniqueness,
+recreate the user index, and remove the helper name before the migration commits.
+The helper has no independent retention and establishes no new identity owner.
+
 ### 2026-11-16 — Consumer website News media
 
 Exact user approval: **“Approve this table”**, responding to the explicit

@@ -35,6 +35,23 @@ async function fixture() {
     expect(r.status).toBe(302);const location=new URL(r.headers.get('location')!);const cookie=r.headers.get('set-cookie')!.split(';')[0]!;
     return { location, cookie };
   }
+  async function startNative(invitation?: string) {
+    f.env.NATIVE_IOS_ORGANISATIONS = 'org-a';
+    const state = randomToken();
+    const codeVerifier = randomToken();
+    const url = new URL('/auth/native/google', f.env.APP_ORIGIN);
+    url.searchParams.set('state', state);
+    url.searchParams.set('code_challenge', await hash(codeVerifier));
+    if (invitation) url.searchParams.set('invite', invitation);
+    const response = await app.fetch(new Request(url), f.env);
+    expect(response.status).toBe(302);
+    return {
+      location: new URL(response.headers.get('location')!),
+      cookie: response.headers.get('set-cookie')!.split(';')[0]!,
+      state,
+      codeVerifier,
+    };
+  }
   async function finish(flow: Awaited<ReturnType<typeof start>>, claims: JWTPayload={}, options:{ badSignature?:boolean; kid?:string; cookie?:string }={}) {
     const id=crypto.randomUUID();
     const token=await new SignJWT({ sub:'new-subject',email:'new@example.com',name:'New colleague',email_verified:true,nonce:flow.location.searchParams.get('nonce'),
@@ -47,16 +64,97 @@ async function fixture() {
     return {response:await app.fetch(request,f.env),request,token};
   }
   async function redeemAlice(setupMembership: () => void) {
-    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)').run('google','https://accounts.google.com','alice-subject','alice',now());
+    f.db.raw.prepare(`INSERT INTO login_identities(provider,issuer,subject,user_id,created_at)
+      VALUES(?,?,?,?,?)`).run('google','https://accounts.google.com','alice-subject','alice',now());
     f.db.raw.prepare("INSERT INTO memberships VALUES('org-a','bob','owner','active')").run();
     setupMembership();
     const invitation=await invite('alice@example.com','member','bob');
     return finish(await start(invitation),{sub:'alice-subject',email:'alice@example.com'});
   }
-  return {...f,fetch,posts,invite,start,finish,redeemAlice};
+  return {...f,fetch,posts,invite,start,startNative,finish,redeemAlice};
 }
 
 describe('Reagent Google sign-in',()=>{
+  it('exchanges a browser-bound Google login for a single-use native device session', async () => {
+    const f = await fixture();
+    const flow = await f.startNative(await f.invite());
+    expect(flow.location.searchParams.get('redirect_uri')).toBe(`${f.env.APP_ORIGIN}/auth/callback/google`);
+    expect(flow.location.searchParams.get('code_challenge')).not.toBe(await hash(flow.codeVerifier));
+    expect(flow.cookie).toContain('__Host-office_login_google_native');
+
+    const { response } = await f.finish(flow);
+    expect(response.status).toBe(303);
+    const callback = new URL(response.headers.get('location')!);
+    expect(callback.origin).toBe(f.env.APP_ORIGIN);
+    expect(callback.pathname).toBe('/ios/auth/callback');
+    expect(callback.searchParams.get('state')).toBe(flow.state);
+    expect(callback.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(response.headers.get('set-cookie')).not.toContain('office_session=');
+
+    const exchange = () => app.fetch(new Request(`${f.env.APP_ORIGIN}/auth/native/token`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: callback.searchParams.get('code'), codeVerifier: flow.codeVerifier }),
+    }), f.env);
+    const tokenResponse = await exchange();
+    expect(tokenResponse.status).toBe(200);
+    const credentials = await tokenResponse.json() as Record<string, unknown>;
+    expect(credentials).toMatchObject({
+      accessToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u),
+      refreshToken: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u),
+      deviceId: expect.any(String),
+      accessExpiresAt: expect.any(Number),
+      refreshExpiresAt: expect.any(Number),
+    });
+    expect(f.db.raw.prepare("SELECT token_kind,organisation_id FROM sessions WHERE token_kind='ios'").get())
+      .toEqual({ token_kind: 'ios', organisation_id: 'org-a' });
+    expect((await exchange()).status).toBe(400);
+    const browserRead = await app.fetch(new Request(`${f.env.APP_ORIGIN}/api/me`, {
+      headers: { cookie: `__Host-office_session=${credentials.accessToken}` },
+    }), f.env);
+    expect(await browserRead.json()).toMatchObject({ authenticated: false });
+  });
+
+  it('keeps native provider state usable after a callback from the wrong browser', async () => {
+    const f = await fixture();
+    const flow = await f.startNative(await f.invite());
+    const wrong = await f.finish(flow, {}, { cookie: '' });
+    expect(wrong.response.status).toBe(403);
+    expect(wrong.response.headers.get('location')).toBeNull();
+    expect(f.fetch).not.toHaveBeenCalled();
+
+    const correct = await f.finish(flow);
+    expect(correct.response.status).toBe(303);
+    expect(new URL(correct.response.headers.get('location')!).pathname).toBe('/ios/auth/callback');
+  });
+
+  it('does not consume a native exchange code when the app PKCE verifier is wrong', async () => {
+    const f = await fixture();
+    const flow = await f.startNative(await f.invite());
+    const { response } = await f.finish(flow);
+    const code = new URL(response.headers.get('location')!).searchParams.get('code');
+    const exchange = (codeVerifier: string) => app.fetch(new Request(`${f.env.APP_ORIGIN}/auth/native/token`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, codeVerifier }),
+    }), f.env);
+    expect((await exchange(randomToken())).status).toBe(403);
+    expect((await exchange(flow.codeVerifier)).status).toBe(200);
+  });
+
+  it('rejects an invitation for an organisation outside the native pilot before enrolment', async () => {
+    const f = await fixture();
+    const invitation = await f.invite();
+    const flow = await f.startNative(invitation);
+    f.env.NATIVE_IOS_ORGANISATIONS = 'org-b';
+    const { response } = await f.finish(flow);
+    expect(response.status).toBe(303);
+    const callback = new URL(response.headers.get('location')!);
+    expect(callback.pathname).toBe('/ios/auth/callback');
+    expect(callback.searchParams.get('state')).toBe(flow.state);
+    expect(callback.searchParams.get('error')).toBe('sign_in_failed');
+    expect(f.db.raw.prepare('SELECT redeemed_at FROM invitations').get()?.redeemed_at).toBeNull();
+    expect(f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()).toBeUndefined();
+    expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM login_identities').get()?.n).toBe(0);
+  });
+
   it.each([
     { returnTo: 'settings', estateEnabled: true, suffix: '/account#settings' },
     { returnTo: undefined, estateEnabled: true, suffix: '/account' },
@@ -93,6 +191,19 @@ describe('Reagent Google sign-in',()=>{
     const user = f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()?.id;
     if (typeof user !== 'string') throw new Error('Expected the signed-in test account');
     f.db.raw.prepare("INSERT INTO memberships VALUES('org-b',?,'member','active')").run(user);
+    const { response } = await f.finish(await f.start(undefined, destination));
+    expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}/account#${destination}`);
+    const session = response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
+    expect(f.db.raw.prepare('SELECT organisation_id FROM sessions WHERE token_hash=?').get(await hash(session)))
+      .toEqual({ organisation_id: 'org-b' });
+  });
+  it('preserves an exact conversation handoff through Google sign-in and selects only its encoded organisation', async () => {
+    const f = await fixture();
+    await f.finish(await f.start(await f.invite()));
+    const user = f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()?.id;
+    if (typeof user !== 'string') throw new Error('Expected the signed-in test account');
+    f.db.raw.prepare("INSERT INTO memberships VALUES('org-b',?,'member','active')").run(user);
+    const destination = `work/conversation/${Buffer.from('org-b').toString('base64url')}/${Buffer.from('work/session-one').toString('base64url')}`;
     const { response } = await f.finish(await f.start(undefined, destination));
     expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}/account#${destination}`);
     const session = response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
@@ -141,7 +252,7 @@ describe('Reagent Google sign-in',()=>{
     f.env.WEBSITE_EDITOR_AREAS = JSON.stringify({ 'site-a': ['news'] });
     f.env.WEBSITE_EDITOR_CLIENTS = JSON.stringify({ 'site-a': credential });
     f.env.CRM = { fetch: async () => Response.json({ result: { siteId: 'site-a' } }) } as unknown as typeof f.env.CRM;
-    f.db.raw.prepare('INSERT INTO login_identities VALUES(?,?,?,?,?)')
+    f.db.raw.prepare('INSERT INTO login_identities(provider,issuer,subject,user_id,created_at) VALUES(?,?,?,?,?)')
       .run('google', 'https://accounts.google.com', 'alice-subject', 'alice', now());
     const query = new URLSearchParams({ siteId: 'site-a', area: 'news', state: editorState,
       codeChallenge: await hash(verifier) });

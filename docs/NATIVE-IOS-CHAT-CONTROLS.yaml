@@ -1,0 +1,151 @@
+stopResponse:
+  post:
+    operationId: stopNativeConversationResponse
+    description: |
+      Ask the existing Work owner to stop the exact live turn shown on the
+      opted-in conversation stream. Queued messages remain in the inbox.
+      An acknowledgement means the owner requested cancellation. The stream
+      reports when the turn ends. Refresh after an unconfirmed outcome.
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/ConversationId' }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [expectedWorkspaceId, turnSequence, turnStartedAt]
+            properties:
+              expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+              turnSequence: { type: integer, minimum: 0, maximum: 49999 }
+              turnStartedAt: { $ref: './NATIVE-IOS-API.yaml#/components/schemas/UnixMillis' }
+    responses:
+      '200':
+        description: The exact turn was accepted for cancellation
+        headers:
+          X-Office-Organisation: { $ref: './NATIVE-IOS-API.yaml#/components/headers/Organisation' }
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [accepted]
+              properties:
+                accepted: { const: true }
+      '409': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      '503': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+pendingQueue:
+  parameters:
+    - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+    - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/ConversationId' }
+  get:
+    operationId: listNativePendingConversationMessages
+    description: |
+      Page through human messages pending in the attached conversation. If the
+      conversation is detached, available is false and opening the queue does
+      not start it. A cursor is valid while the queue membership and order
+      still match the earlier page. Refresh after a cursor conflict.
+    parameters:
+      - { name: expectedWorkspaceId, in: query, required: true, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
+      - { name: cursor, in: query, schema: { type: string, maxLength: 70 }, description: Opaque continuation from the previous page }
+    responses:
+      '200':
+        description: Pending messages and current item revisions
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, nextCursor, available]
+              properties:
+                available: { type: boolean }
+                nextCursor: { type: [string, 'null'], maxLength: 70 }
+                items:
+                  type: array
+                  maxItems: 10
+                  items: { $ref: '#/pendingMessage' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+  post:
+    operationId: changeNativePendingConversationMessage
+    description: |
+      Edit plain text, remove an item, or steer it into the current response.
+      The owner compares the selected revision and confirms persistence.
+      If a response is stopping, steering can put the message in the next turn.
+      Editing and steering require current AI consent. Refresh the queue after
+      a conflict or unconfirmed outcome before starting another action.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [expectedWorkspaceId, kind, itemId, expectedRevision]
+            properties:
+              expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+              kind: { enum: [edit, remove, steer] }
+              itemId: { type: string, minLength: 1, maxLength: 256 }
+              expectedRevision: { $ref: '#/pendingMessageRevision' }
+              text: { type: string, minLength: 1, maxLength: 32000 }
+            if:
+              properties:
+                kind: { const: edit }
+            then:
+              required: [text]
+            else:
+              not:
+                required: [text]
+    responses:
+      '200':
+        description: The queue mutation was saved
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [accepted]
+              properties: { accepted: { const: true } }
+      '409': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      '503': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+pendingMessage:
+  type: object
+  required: [id, revision, text, placement, canEdit, canSteer, hasAttachments]
+  properties:
+    id: { type: string, minLength: 1, maxLength: 256 }
+    revision: { $ref: '#/pendingMessageRevision' }
+    text: { type: string, maxLength: 32000 }
+    placement: { enum: [queued, steering] }
+    canEdit: { type: boolean }
+    canSteer: { type: boolean }
+    hasAttachments: { type: boolean }
+
+pendingMessageRevision:
+  type: string
+  pattern: '^[a-f0-9]{64}$'
+
+prewarmWorkspace:
+  post:
+    operationId: prewarmNativeWorkspace
+    description: Request private workspace startup without creating a conversation or sending a prompt.
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [expectedWorkspaceId]
+            properties:
+              expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+    responses:
+      '202':
+        description: Warm-up request accepted. Workspace readiness is independent.
+        headers:
+          X-Office-Organisation: { $ref: './NATIVE-IOS-API.yaml#/components/headers/Organisation' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }

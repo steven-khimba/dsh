@@ -1,13 +1,21 @@
 import { isCalendarRoute } from './features/calendar/route.js';
 import { decodeEntityRouteSegment, encodeEntityRouteSegment } from './contracts/entity-route.js';
 import { propertyRegisterLocation } from './contracts/property-register-route.js';
+import {
+  parseConversationHandoff, type ConversationHandoff,
+} from './adapters/conversation-handoff.js';
 
 export type AccountSection = 'today' | 'todo' | 'work' | 'properties' | 'people' | 'email' | 'scheduled' | 'settings' | 'agency-brand' | 'calendar' | 'website';
 export interface AccountLocation { readonly section: AccountSection; readonly hash: string; readonly redirected: boolean }
 export interface AccountAccess { readonly agencyExperience: boolean; readonly peopleEnabled: boolean; readonly crmScope?: 'full' | 'catalogue_demo' | null; readonly estateEnabled?: boolean; readonly settingsElevated?: boolean }
+export type { ConversationHandoff } from './adapters/conversation-handoff.js';
 
 const propertyAliases: Readonly<Record<string, string>> = { details: 'overview', assets: 'documents', campaign: 'marketing', history: 'activity' };
 const propertySections = new Set(['overview', 'work', 'documents', 'marketing', 'activity']);
+
+export function conversationHandoff(value: string): ConversationHandoff | undefined {
+  return parseConversationHandoff(value);
+}
 
 function canonicalPropertyHash(hash: string, removeMarketing = false): string | undefined {
   const candidate = hash.replace(/^#(?:catalogue|legacy-properties)(?=\/|$)/u, '#properties');
@@ -49,6 +57,8 @@ function canonicalPeopleHash(hash: string): string | undefined {
 /** A saved entity URL may select only an organisation already authorised by /api/me. */
 export function destinationOrganisation(pathname: string): string | undefined {
   const hash = `#${pathname.replace(/^(?:#\/?|\/)/u, '')}`;
+  const handoff = conversationHandoff(hash);
+  if (handoff) return handoff.organisationId;
   const register = propertyRegisterLocation(hash);
   if (register) return register.organisationId;
   const canonical = hash.startsWith('#people/') ? canonicalPeopleHash(hash) : canonicalPropertyHash(hash);
@@ -64,6 +74,7 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
   if (hash === '#chats') return { section: access.agencyExperience ? 'today' : 'work', hash: access.agencyExperience ? '#today' : '#work', redirected: true };
   if (hash === '#files') return { section: 'work', hash: '#work/files', redirected: true };
   if (hash === '#work/files') return { section: 'work', hash, redirected: false };
+  if (conversationHandoff(hash)) return { section: 'work', hash, redirected: false };
   if (hash === '#work' && !access.agencyExperience) return { section: 'work', hash, redirected: false };
   const register = propertyRegisterLocation(hash);
   if (register) {

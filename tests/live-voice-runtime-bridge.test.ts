@@ -30,7 +30,7 @@ describe('temporary live voice internal bridge', () => {
   it('rejects the reserved namespace before normal prompt receipt admission', () => {
     const source = readFileSync('runtime/bridge.mjs', 'utf8');
     const guard = source.indexOf('reservedVoiceSession.test(request.sessionId)');
-    const receiptAdmission = source.indexOf("receipt('claim',descriptor)");
+    const receiptAdmission = source.search(/receipt\('claim',\s*descriptor\b/u);
     expect(guard).toBeGreaterThan(0);
     expect(receiptAdmission).toBeGreaterThan(guard);
   });

@@ -252,7 +252,7 @@ websiteEditorAuthorization.get('/authorize', async c => {
   }
   if (!principal.organisationId) return websiteEditorErrorRedirect(c.env, request, 'choose_organisation');
   try {
-    await membership(c.env, { ...principal, sessionHash }, ['owner', 'admin']);
+    await membership(c.env, principal, ['owner', 'admin']);
     if (await configuredSite(c.env, { ...principal, sessionHash }, c.req.raw.signal) !== request.siteId) {
       return websiteEditorErrorRedirect(c.env, request, 'choose_organisation');
     }

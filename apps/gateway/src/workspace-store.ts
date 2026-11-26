@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import { TODO_RECEIPT_CREATED_INDEX_SQL, TODO_RECEIPT_CREATED_SQL, TODO_RECEIPT_DOMAIN_SQL, TODO_RECEIPT_EXPIRY_SQL, TODO_RECEIPT_INDEX_SQL } from './todo-receipts.js';
 
 export interface SqlExecutor { exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[] }; }
@@ -10,6 +11,17 @@ export interface SqlDatabase {
 const identifier = z.string().min(1).max(256);
 const sessionHeader = z.looseObject({ id: identifier });
 const event = z.looseObject({ seq: z.number().int().nonnegative() });
+const nativeForkSeedEnd = z.strictObject({
+  type: z.literal('session/end-seed'), seq: z.number().int().min(1).max(49_999),
+  time: z.number().int().nonnegative(), data: z.strictObject({ inherited: z.literal(true) }),
+});
+const nativeForkInput = z.strictObject({
+  conversationId: z.string().regex(/^ios-[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u), sourceId: identifier,
+  expectedRevision: z.string().regex(/^(0|[1-9]\d{0,4})$/u), inheritedEventCount: z.number().int().min(1).max(49_999),
+  suffix: z.tuple([nativeForkSeedEnd]), agentPreset: z.string().min(1).max(256).optional(),
+});
+// The pinned Harness logical session format, shared by the existing runtime store.
+const nativeForkSessionVersion = 4;
 const unitName = z.string().max(64).regex(/^[a-z][a-z0-9_]*$/);
 const tableName = z.string().max(64).regex(/^[a-z][a-z0-9_]*$/);
 const storedDescriptor = z.object({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), version: z.number().int().nonnegative(), tables: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)), hasGlobal: z.boolean() });
@@ -179,6 +191,7 @@ export class WorkspaceStore {
     listPage: (prefix: string, after: string, limit: number) => Array<{ key: string; value: string }>;
     count: (prefix: string) => number;
     expiredReceipts: (now: number, limit: number, except?: string) => Array<{ key: string; value: string }>;
+    createSession: (input: unknown, binding?: unknown) => ReturnType<WorkspaceStore['session']>;
     put: (key: string, value: string) => void;
     remove: (key: string) => void;
   }) => T): T {
@@ -197,6 +210,7 @@ export class WorkspaceStore {
         const future = this.db.sql.exec<{ key: string; value: string }>(`SELECT record_key AS key,value FROM office_records INDEXED BY office_todo_receipt_created WHERE unit='todo' AND table_name='data' AND (${TODO_RECEIPT_DOMAIN_SQL}) AND (${TODO_RECEIPT_CREATED_SQL})>? AND record_key<>? ORDER BY (${TODO_RECEIPT_CREATED_SQL}) DESC,record_key DESC LIMIT ?`, now, except ?? '', limit - expired.length).toArray();
         return [...expired, ...future];
       },
+      createSession: (input, binding) => this.insertSession(input, binding),
       put: (key, value) => {
         const previous = this.db.sql.exec<{ value: string }>("SELECT value FROM office_records WHERE unit='todo' AND table_name='data' AND record_key=?", key).toArray()[0]?.value;
         this.reserveMetadata(utf8Bytes(value) - utf8Bytes(previous));
@@ -274,22 +288,109 @@ export class WorkspaceStore {
     this.db.sql.exec('DELETE FROM office_metadata_quota');
     this.db.kv?.delete(metadataAccountingKey);
   }
+  private tryReserveMetadata(delta: number): boolean {
+    return this.db.sql.exec('UPDATE office_metadata_quota SET bytes=MAX(0,bytes+?) WHERE id=1 AND (?<=0 OR bytes+?<=?) RETURNING id', delta, delta, delta, MAX_METADATA_BYTES).toArray().length > 0;
+  }
   private reserveMetadata(delta: number) {
-    if (!this.db.sql.exec('UPDATE office_metadata_quota SET bytes=MAX(0,bytes+?) WHERE id=1 AND (?<=0 OR bytes+?<=?) RETURNING id',delta,delta,delta,MAX_METADATA_BYTES).toArray().length) throw new Error('Conversation storage limit reached. Delete old conversations to continue');
+    if (!this.tryReserveMetadata(delta)) throw new Error('Conversation storage limit reached. Delete old conversations to continue');
   }
   session(id: string) {
     identifier.parse(id);
     const row = this.db.sql.exec<{ id: string; header: string; inherited: number; next_seq: number }>('SELECT * FROM office_sessions WHERE id=?', id).toArray()[0];
     return row ? { header: sessionHeader.parse(parseJson(row.header)), inheritedEventCount: row.inherited, eventCount: row.next_seq, revision: String(row.next_seq) } : null;
   }
-  createSession(input: unknown) {
+  sessionSummary(id: string) {
+    const session = this.session(id);
+    if (!session) return null;
+    const title = this.db.sql.exec<{ title: string | null }>(`
+      SELECT json_extract(event,'$.data.title') AS title FROM office_events
+      WHERE session_id=? AND json_extract(event,'$.type')='session/title' ORDER BY seq DESC LIMIT 1
+    `, id).toArray()[0]?.title;
+    return { ...session, title: typeof title === 'string' && title.trim() ? title : 'Untitled conversation' };
+  }
+  sessionWasDeleted(id: string): boolean {
+    return this.db.sql.exec("SELECT id FROM office_tombstones WHERE kind='session' AND id=?", id).toArray().length > 0;
+  }
+  sessionCapacityReached(): boolean {
+    return this.db.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM office_sessions').toArray()[0]!.count >= 500;
+  }
+  private insertSession(input: unknown, binding?: unknown) {
     const value = z.object({ header: sessionHeader, inheritedEventCount: z.number().int().nonnegative().default(0) }).parse(input);
-    if (this.db.sql.exec('SELECT id FROM office_tombstones WHERE kind=? AND id=?', 'session', value.header.id).toArray().length) throw new Error('Session was deleted');
+    const context = binding === undefined ? undefined : propertyBindingInput.parse(binding);
+    if (context && (context.sessionId !== value.header.id || context.bindingMode !== 'launch' || value.inheritedEventCount !== 0)) throw new Error('Invalid property launch context');
+    if (this.sessionWasDeleted(value.header.id)) throw new Error('Session was deleted');
     if (this.session(value.header.id)) throw new Error('Session already exists');
-    if (this.db.sql.exec<{ count: number }>('SELECT COUNT(*) AS count FROM office_sessions').toArray()[0]!.count >= 500) throw new Error('Delete an old conversation before creating another');
+    if (this.sessionCapacityReached()) throw new Error('Delete an old conversation before creating another');
     if (JSON.stringify(value.header).length > 65536) throw new Error('Session header is too large');
-    this.db.transactionSync(() => { const header=JSON.stringify(value.header);this.reserveMetadata(new TextEncoder().encode(header).length);this.db.sql.exec('INSERT INTO office_sessions(id,header,inherited) VALUES(?,?,?)', value.header.id, header, value.inheritedEventCount); });
+    if (context && this.db.sql.exec('SELECT id FROM office_sessions WHERE binding_receipt=? LIMIT 1', context.receipt).toArray().length) throw new Error('This property launch receipt belongs to another conversation');
+    const header=JSON.stringify(value.header); const boundAt=context ? Date.now() : null;
+    this.reserveMetadata(utf8Bytes(header) + (context ? [context.propertyId, context.instructionId ?? '', context.receipt, context.bindingMode].reduce((sum, part) => sum + utf8Bytes(part), 0) : 0));
+    this.db.sql.exec(`INSERT INTO office_sessions(id,header,inherited,property_id,instruction_id,bound_property_revision,bound_instruction_revision,bound_at,bound_event_seq,binding_receipt,binding_mode)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)`, value.header.id, header, value.inheritedEventCount, context?.propertyId ?? null, context?.instructionId ?? null, context?.propertyRevision ?? null, context?.instructionRevision ?? null, boundAt, context ? 0 : null, context?.receipt ?? null, context?.bindingMode ?? null);
     return this.session(value.header.id);
+  }
+  createSession(input: unknown) { return this.db.transactionSync(() => this.insertSession(input)); }
+  commitNativeFork(input: unknown) {
+    const parsed = nativeForkInput.safeParse(input);
+    if (!parsed.success) return { state: 'fork_unavailable' as const };
+    const { conversationId, sourceId, expectedRevision, inheritedEventCount, suffix: [marker], agentPreset } = parsed.data;
+    if (sourceId === conversationId || marker.seq !== inheritedEventCount) return { state: 'fork_unavailable' as const };
+    const markerJson = JSON.stringify(marker);
+    return this.db.transactionSync(() => {
+      if (this.sessionWasDeleted(conversationId)) return { state: 'deleted' as const };
+      const existing = this.sessionSummary(conversationId);
+      if (existing) {
+        const storedMarker = this.db.sql.exec<{ event: string }>(
+          'SELECT event FROM office_events WHERE session_id=? AND seq=?', conversationId, inheritedEventCount,
+        ).toArray()[0];
+        return existing.header.isSeeded === true && existing.inheritedEventCount === inheritedEventCount
+          && existing.header.agentPreset === agentPreset && storedMarker?.event === markerJson
+          ? { state: 'committed' as const, summary: existing } : { state: 'conflict' as const };
+      }
+      const source = this.session(sourceId);
+      if (!source || source.header.origin === 'subagent' || source.header.blank === true || isLiveVoiceIdentity(sourceId)) {
+        return { state: 'source_unavailable' as const };
+      }
+      if (source.revision !== expectedRevision) return { state: 'conflict' as const };
+      const cwd = source.header.cwd;
+      if (source.header.version !== nativeForkSessionVersion || typeof cwd !== 'string' || !cwd.startsWith('/')) {
+        return { state: 'fork_unavailable' as const };
+      }
+      if (this.completedForkPrefixCount(sourceId, source.eventCount) !== inheritedEventCount) {
+        return { state: 'fork_unavailable' as const };
+      }
+      const boundary = this.db.sql.exec<{ event: string }>(
+        'SELECT event FROM office_events WHERE session_id=? AND seq=?', sourceId, inheritedEventCount - 1,
+      ).toArray()[0];
+      if (!boundary || object(parseJson(boundary.event))?.time !== marker.time) return { state: 'fork_unavailable' as const };
+      const prefix = this.db.sql.exec<{ count: number; bytes: number }>(`SELECT COUNT(*) AS count,
+        COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) AS bytes FROM office_events
+        WHERE session_id=? AND seq>=0 AND seq<?`, sourceId, inheritedEventCount).toArray()[0]!;
+      if (prefix.count !== inheritedEventCount) return { state: 'fork_unavailable' as const };
+      const header = JSON.stringify({ version: nativeForkSessionVersion, id: conversationId, createdAt: Date.now(), cwd,
+        isSeeded: true, ...(agentPreset === undefined ? {} : { agentPreset }) });
+      if (this.sessionCapacityReached() || !this.tryReserveMetadata(prefix.bytes + utf8Bytes(header) + utf8Bytes(markerJson))) {
+        return { state: 'capacity' as const };
+      }
+      this.db.sql.exec('INSERT INTO office_sessions(id,header,inherited,next_seq) VALUES(?,?,?,?)',
+        conversationId, header, inheritedEventCount, inheritedEventCount + 1);
+      this.db.sql.exec(`INSERT INTO office_events(session_id,seq,event)
+        SELECT ?,seq,event FROM office_events WHERE session_id=? AND seq>=0 AND seq<?`, conversationId, sourceId, inheritedEventCount);
+      this.db.sql.exec('INSERT INTO office_events(session_id,seq,event) VALUES(?,?,?)', conversationId, marker.seq, markerJson);
+      return { state: 'committed' as const, summary: this.sessionSummary(conversationId)! };
+    });
+  }
+  private completedForkPrefixCount(id: string, eventCount: number): number | undefined {
+    // Match the pinned web default: preserve standalone events after the last
+    // completed turn until the next turn or a new user message starts.
+    const completed = this.db.sql.exec<{ seq: number }>(`SELECT seq FROM office_events
+      WHERE session_id=? AND json_extract(event,'$.type')='turn/end' ORDER BY seq DESC LIMIT 1`, id).toArray()[0];
+    if (!completed) return undefined;
+    const next = this.db.sql.exec<{ seq: number }>(`SELECT seq FROM office_events WHERE session_id=? AND seq>?
+      AND (json_extract(event,'$.type') IN ('turn/start','agent/inbox/spliced') OR
+        (json_extract(event,'$.type')='user/message' AND json_extract(event,'$.surfaceOp')='append'))
+      ORDER BY seq LIMIT 1`, id, completed.seq).toArray()[0];
+    return next?.seq ?? eventCount;
   }
   listSessions() {
     return this.db.sql.exec<{ id: string; header: string; inherited: number; next_seq: number; title_event: string | null }>(`
@@ -611,16 +712,48 @@ export class WorkspaceStore {
     z.number().int().nonnegative().parse(offset); z.number().int().min(1).max(1000).parse(length);
     return this.db.sql.exec<{ event: string }>('SELECT event FROM office_events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?', id, offset, length).toArray().map(r => parseJson(r.event));
   }
-  /** Independently read one bounded backwards page without changing native chat history. */
-  todoMessageEvents(id: string, before?: number): { events: unknown[]; nextBefore: number | null } {
+  /** Read one bounded backwards page without advancing or launching the runtime. */
+  eventPage(id: string, before?: number, limit = 50): { events: unknown[]; nextBefore: number | null } {
     const session = this.session(id);
     if (!session) throw new Error('Session not found');
     const cursor = before === undefined ? session.eventCount : z.number().int().nonnegative().max(50000).parse(before);
+    const pageSize = z.number().int().min(1).max(100).parse(limit);
     const rows = this.db.sql.exec<{ seq: number; event: string }>(
-      'SELECT seq,event FROM office_events WHERE session_id=? AND seq<? ORDER BY seq DESC LIMIT 21', id, cursor,
+      'SELECT seq,event FROM office_events WHERE session_id=? AND seq<? ORDER BY seq DESC LIMIT ?', id, cursor, pageSize + 1,
     ).toArray();
-    const page = rows.slice(0, 20);
-    return { events: page.map(row => parseJson(row.event)), nextBefore: rows.length > 20 ? page[page.length - 1]!.seq : null };
+    const page = rows.slice(0, pageSize);
+    return {
+      events: page.map(row => parseJson(row.event)),
+      nextBefore: rows.length > pageSize ? page[page.length - 1]!.seq : null,
+    };
+  }
+  /** Independently read one bounded backwards page without changing native chat history. */
+  todoMessageEvents(id: string, before?: number): { events: unknown[]; nextBefore: number | null } {
+    return this.eventPage(id, before, 20);
+  }
+  replacedMessageSequences(id: string, sequences: readonly number[]): Set<number> {
+    if (!sequences.length) return new Set();
+    const ordered = [...new Set(sequences)].sort((a, b) => a - b);
+    const first = ordered[0]!;
+    const last = ordered[ordered.length - 1]!;
+    const ranges = this.db.sql.exec<{ start: number; end: number }>(`
+      SELECT json_extract(event,'$.surfaceOp.startSeq') AS start, json_extract(event,'$.surfaceOp.endSeq') AS end
+      FROM office_events
+      WHERE session_id=? AND seq>? AND json_extract(event,'$.surfaceOp.op')='replace'
+        AND json_type(event,'$.surfaceOp.startSeq')='integer' AND json_type(event,'$.surfaceOp.endSeq')='integer'
+        AND start BETWEEN 0 AND ? AND end>=? AND end>=start AND end<seq
+      ORDER BY start
+    `, id, first, last, first).toArray();
+    let range = 0;
+    let end = -1;
+    const replaced = new Set<number>();
+    for (const sequence of ordered) {
+      while (range < ranges.length && ranges[range]!.start <= sequence) {
+        end = Math.max(end, ranges[range++]!.end);
+      }
+      if (sequence <= end) replaced.add(sequence);
+    }
+    return replaced;
   }
   append(id: string, input: unknown) {
     const events = z.array(event).max(1000).parse(input);

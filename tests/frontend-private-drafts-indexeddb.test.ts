@@ -158,6 +158,23 @@ describe('frontend private draft IndexedDB integration', () => {
       expect(remaining).toContainEqual(['alice', 'agency', 'chat:two', 'replica-new']);
       expect(remaining).toContainEqual(['alice', 'other', 'chat:other-org', 'replica-new']);
       expect(remaining).toContainEqual(['bob', 'agency', 'chat:other-user', 'replica-new']);
+
+      const afterDeletion = await page.evaluate(async () => {
+        const drafts = (window as unknown as DraftWindow).PrivateDrafts;
+        const identity = { userId: 'alice', organisationId: 'agency' };
+        const statuses: string[] = [];
+        const editor = drafts.createDraftController({
+          identity, id: 'chat:two', kind: 'chat',
+          request: async () => { throw Object.assign(new Error('Conversation deleted'), { status: 410, code: 'conversation_deleted' }); },
+          onStatus: status => { statuses.push(status.state); },
+        });
+        const snapshot = await editor.restore();
+        editor.change({ text: 'A late editor event' });
+        await editor.flush();
+        return { snapshot, statuses, ids: await drafts.localDraftIds(identity),
+          otherIds: await drafts.localDraftIds({ userId: 'alice', organisationId: 'other' }) };
+      });
+      expect(afterDeletion).toEqual({ snapshot: null, statuses: ['deleted'], ids: [], otherIds: ['chat:other-org'] });
     } finally {
       await browser.close();
       const closed = once(server, 'close');

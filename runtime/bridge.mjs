@@ -9,6 +9,7 @@ import { prepareProfile } from './profile.mjs';
 import { promptResponse } from './prompt-response.js';
 import { handleDocumentPreviewBridgeRequest } from './document-preview-bridge.js';
 import { handleLiveVoiceBridgeRequest } from './live-voice-bridge.js';
+import { handleNativeSessionFollowUpgrade } from './native-session-follow-bridge.mjs';
 
 /** @typedef {import('node:http').IncomingMessage} IncomingMessage */
 /** @typedef {import('node:http').ServerResponse<IncomingMessage>} ServerResponse */
@@ -75,9 +76,10 @@ function canonical(value) {
   }
   return JSON.stringify(value) ?? 'undefined';
 }
-/** @param {string} path @param {PromptDescriptor | (PromptDescriptor & PromptResult)} body @returns {Promise<ReceiptResult>} */
-async function receipt(path, body) {
-  const response = await fetch(`${gateway}/prompt-receipts/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+/** @param {string} path @param {PromptDescriptor | (PromptDescriptor & PromptResult)} body @param {string} [admissionId] @returns {Promise<ReceiptResult>} */
+async function receipt(path, body, admissionId) {
+  const headers = { 'content-type': 'application/json', ...(admissionId ? { 'x-office-prompt-admission': admissionId } : {}) };
+  const response = await fetch(`${gateway}/prompt-receipts/${path}`, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
   if (!response.ok) throw new Error(`Prompt receipt ${path} failed (${response.status})`);
   return /** @type {Promise<ReceiptResult>} */ (response.json());
 }
@@ -120,6 +122,61 @@ async function handleRequest(req, res) {
     const result = await quiesceNative();
     res.writeHead(result.status); res.end(result.body); return;
   }
+  if (req.url === '/__bridge/native-session-rename' && req.method === 'POST') {
+    if (!cookie || quiescing) {
+      res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
+      res.end(JSON.stringify({ error: 'Conversation rename is unavailable. Try again.', code: 'service_unavailable' }));
+      return;
+    }
+    req.url = '/__office/native-session-rename';
+    prepare(req);
+    proxy.web(req, res);
+    return;
+  }
+  if (req.url === '/__bridge/native-session-create' && req.method === 'POST') {
+    if (!cookie || quiescing) {
+      res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
+      res.end(JSON.stringify({ error: 'Conversation creation is unavailable. Try again.', code: 'service_unavailable' }));
+      return;
+    }
+    req.url = '/__office/native-session-create';
+    prepare(req);
+    proxy.web(req, res);
+    return;
+  }
+  if (req.url === '/__bridge/native-session-fork' && req.method === 'POST') {
+    if (!cookie || quiescing) {
+      res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
+      res.end(JSON.stringify({ error: 'Conversation fork is unavailable. Try again.', code: 'service_unavailable' }));
+      return;
+    }
+    req.url = '/__office/native-session-fork';
+    prepare(req);
+    proxy.web(req, res);
+    return;
+  }
+  if (req.url === '/__bridge/native-session-cancel' && req.method === 'POST') {
+    if (!cookie || quiescing) {
+      res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
+      res.end(JSON.stringify({ error: 'Stopping the response is unavailable. Try again.', code: 'service_unavailable' }));
+      return;
+    }
+    req.url = '/__office/native-session-cancel';
+    prepare(req);
+    proxy.web(req, res);
+    return;
+  }
+  if (req.url === '/__bridge/native-session-queue' && req.method === 'POST') {
+    if (!cookie || quiescing) {
+      res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
+      res.end(JSON.stringify({ error: 'The queue is unavailable. Try again.', code: 'service_unavailable' }));
+      return;
+    }
+    req.url = '/__office/native-session-queue';
+    prepare(req);
+    proxy.web(req, res);
+    return;
+  }
   if (handleDocumentPreviewBridgeRequest(req, res, { target, cookie, failure, quiescing, prepare, proxy })) return;
   if (await handleLiveVoiceBridgeRequest(req, res, { target, cookie, failure, quiescing })) return;
   if (req.url?.startsWith('/__office/') || req.url?.startsWith('/__bridge/')) { res.writeHead(404); res.end(); return; }
@@ -136,6 +193,8 @@ async function handleRequest(req, res) {
       const request=rpc?.payload?.args?.request;
       if(!request||typeof request.sessionId!=='string'||typeof request.requestId!=='string') { res.writeHead(400,{'content-type':'application/json'});res.end(JSON.stringify({result:{ok:false,error:{code:'gateway/invalid-request',message:'This message is missing its retry identity.',details:{}}}}));return; }
       if(reservedVoiceSession.test(request.sessionId)){sendPromptResponse(res,{status:404,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/not-found',message:'This conversation is unavailable.',details:{}}}})},rpc.rpcId);return;}
+      const admissionId = req.headers['x-office-prompt-admission'];
+      delete req.headers['x-office-prompt-admission'];
       const fingerprint=createHash('sha256').update(canonical(request)).digest('hex');
       const key=`${request.sessionId}\0${request.requestId}`;
       const descriptor={sessionId:request.sessionId,requestId:request.requestId,fingerprint,owner:promptOwner};
@@ -144,7 +203,7 @@ async function handleRequest(req, res) {
       let operation=active?.operation;
       if(!operation){
         const created=(async()=>{
-          const claimed=await receipt('claim',descriptor);
+          const claimed=await receipt('claim',descriptor, typeof admissionId === 'string' ? admissionId : undefined);
           if(claimed.state==='conflict') return {status:409,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/conflict',message:'This message retry ID was already used for different content.',details:{}}}})};
           if(claimed.state==='complete') {
             if(typeof claimed.status!=='number'||typeof claimed.response!=='string'||claimed.contentType!==undefined&&typeof claimed.contentType!=='string') throw new Error('Completed prompt receipt is invalid');
@@ -181,7 +240,11 @@ const server = createServer((req, res) => {
     else res.destroy(error instanceof Error ? error : undefined);
   });
 });
-server.on('upgrade', (req, socket, head) => { if (!cookie || quiescing || req.url?.startsWith('/__')) { socket.destroy(); return; } prepare(req); proxy.ws(req, socket, head); });
+server.on('upgrade', (req, socket, head) => {
+  if (handleNativeSessionFollowUpgrade(req, socket, head, { cookie, quiescing, prepare, proxy })) return;
+  if (!cookie || quiescing || req.url?.startsWith('/__')) { socket.destroy(); return; }
+  prepare(req); proxy.ws(req, socket, head);
+});
 server.listen(port, process.env.OFFICE_BRIDGE_HOST ?? '0.0.0.0');
 async function stop() {
   if (closing) return;

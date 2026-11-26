@@ -103,7 +103,7 @@ describe('office launch destinations', () => {
       agency_id TEXT PRIMARY KEY, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL
     )`);
     db.raw.prepare("INSERT INTO crm_agencies VALUES('org-a',1,'catalogue_demo',NULL,NULL)").run();
-    db.raw.prepare("INSERT INTO user_preferences VALUES('alice','dark',?)").run(Date.now());
+    db.raw.prepare("INSERT INTO user_preferences(user_id,appearance,updated_at) VALUES('alice','dark',?)").run(Date.now());
     const { origin, cookie } = await enter(env, { intent: 'new' });
 
     const response = await app.fetch(new Request(`${origin}/office-context`, { headers: { cookie } }), env);
@@ -151,7 +151,9 @@ describe('office launch destinations', () => {
     const { env } = await environment();
     const { origin, cookie } = await enter(env, { intent: 'new' });
     const read = async () => (await app.fetch(new Request(`${origin}/office-context`, { headers: { cookie } }), env)).json();
-    expect(await read()).toMatchObject({ capabilities: { webSearch: false, webFetch: false } });
+    expect(await read()).toMatchObject({ capabilities: {
+      webSearch: false, webFetch: false, liveVoice: false, liveVoiceTranscription: false,
+    } });
     env.MODEL_PROVIDER = 'openrouter';
     env.OPENROUTER_MODEL = 'test-model';
     expect(await read()).toMatchObject({ capabilities: { webSearch: false, webFetch: false } });
@@ -159,6 +161,9 @@ describe('office launch destinations', () => {
     const enabled = await read();
     expect(enabled).toMatchObject({ capabilities: { webSearch: true, webFetch: true } });
     expect(JSON.stringify(enabled)).not.toContain(env.OPENROUTER_API_KEY);
+    env.LIVE_VOICE_OPENAI_API_KEY = 'private-voice-secret';
+    env.LIVE_VOICE_ORGANISATIONS = 'org-a';
+    expect(await read()).toMatchObject({ capabilities: { liveVoice: true, liveVoiceTranscription: true } });
   });
   it('keeps a draft private and available until the client acknowledges it', async () => {
     const { env, db } = await environment();

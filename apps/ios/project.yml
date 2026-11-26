@@ -1,0 +1,105 @@
+name: DSHOffice
+configs:
+  Debug: debug
+  Demo: debug
+  Release: release
+options:
+  bundleIdPrefix: ai.khimba.reagent
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.6"
+  createIntermediateGroups: true
+settings:
+  configs:
+    Demo:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) DEBUG REAGENT_DEMO
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: Q7B779J9VA
+    OFFICE_API_ORIGIN: https://reagent.khimba.ai
+    OFFICE_ASSOCIATED_DOMAIN: reagent.khimba.ai
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+targets:
+  DSHOffice:
+    type: application
+    platform: iOS
+    sources:
+      - path: DSHOffice
+    resources:
+      - path: DSHOffice/Resources
+    info:
+      path: DSHOffice/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: $(OFFICE_DISPLAY_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        NSMicrophoneUsageDescription: Reagent uses the microphone when you start a live voice conversation.
+        OfficeAPIOrigin: $(OFFICE_API_ORIGIN)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: DSHOffice/Resources/DSHOffice.entitlements
+        OFFICE_DISPLAY_NAME: Reagent
+        PRODUCT_BUNDLE_IDENTIFIER: ai.khimba.reagent
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: 1.0.0
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+      configs:
+        Demo:
+          OFFICE_DISPLAY_NAME: Reagent Demo
+          PRODUCT_BUNDLE_IDENTIFIER: ai.khimba.reagent.demo
+          OFFICE_API_ORIGIN: https://demo.invalid
+          CODE_SIGN_ENTITLEMENTS: ""
+    scheme:
+      testTargets:
+        - DSHOfficeTests
+        - DSHOfficeUITests
+  DSHOfficeTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: DSHOfficeTests
+    dependencies:
+      - target: DSHOffice
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.khimba.reagent.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+  DSHOfficeUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: DSHOfficeUITests
+    dependencies:
+      - target: DSHOffice
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.khimba.reagent.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: DSHOffice
+        TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  Reagent Demo:
+    build:
+      targets:
+        DSHOffice: all
+    run:
+      config: Demo
+    test:
+      config: Demo
+      targets:
+        - name: DSHOfficeUITests
+    archive:
+      config: Demo

@@ -1,0 +1,135 @@
+@testable import DSHOffice
+import Foundation
+import Testing
+
+struct ConversationFollowTests {
+    @Test func decodesKeepalivesAndUTF8WithoutSplittingAnUpdate() throws {
+        var parser = ConversationSSEDecoder()
+        let delta = """
+            {"type":"assistant","phase":"delta","epoch":"one","revision":2,
+             "attemptId":"a","text":"€🏠","truncated":false}
+            """
+        let frames = try decode(
+            ": keepalive\r\n\r\nevent: assistant\r\ndata: "
+                + delta.replacingOccurrences(of: "\n", with: "\r\ndata: ") + "\r\n\r\n",
+            with: &parser
+        )
+        #expect(frames.count == 1)
+        #expect(frames.first?.text == "€🏠")
+        #expect(throws: ConversationStreamError.updateRequired) {
+            try decode("event: new-required-frame\n", with: &parser)
+        }
+    }
+
+    @Test func resnapshotsAfterGapAndDiscardsAbandonedText() throws {
+        var state = try ConversationFollowState(conversationId: "work", snapshot: frame(snapshot))
+        try state.apply(frame("""
+            {"type":"assistant","epoch":"one","revision":2,"phase":"start","attemptId":"a","startedAfterSequence":4}
+            """))
+        try state.apply(frame("""
+            {"type":"assistant","epoch":"one","revision":3,"phase":"delta","attemptId":"a",
+             "text":"Draft","truncated":false}
+            """))
+        #expect(state.assistant?.text == "Draft")
+
+        let end = """
+            {"type":"assistant","epoch":"one","revision":4,"phase":"end","attemptId":"a",
+             "outcome":"abandoned","sequence":null}
+            """
+        try state.apply(frame(end))
+        #expect(state.assistant == nil)
+        #expect(throws: ConversationStreamError.discontinuity) {
+            try state.apply(frame(end.replacingOccurrences(of: "\"revision\":4", with: "\"revision\":6")))
+        }
+        #expect(state.revision == 4)
+
+        let replacement = snapshot.replacingOccurrences(of: "\"one\"", with: "\"two\"")
+        state = try ConversationFollowState(conversationId: "work", snapshot: frame(replacement))
+        #expect(state.epoch == "two")
+        #expect(state.assistant == nil)
+    }
+
+    @Test func replacementKeepsOlderPagingFromResurrectingRemovedItems() throws {
+        var state = try ConversationFollowState(conversationId: "work", snapshot: frame(snapshot))
+        let replace = """
+            {"type":"durable","epoch":"one","revision":2,"cursor":7,"operation":"replace",
+             "replace":{"startSequence":1,"endSequence":4},"items":[{"kind":"unsupported","sequence":7}]}
+            """
+        try state.apply(frame(replace))
+        let older = ConversationHistoryPage(
+            conversationId: "work", revision: "owner", eventCount: 8,
+            items: [.unsupported(sequence: 0, time: nil), .unsupported(sequence: 2, time: nil)],
+            nextBefore: nil, richParity: "partial"
+        )
+        try state.prepend(older, before: 3)
+        #expect(state.items.map(\.sequence) == [0, 7])
+        #expect(state.nextBefore == nil)
+    }
+
+    @Test func rejectsABaselineForAnotherConversationAndOverlongSSELines() throws {
+        #expect(throws: ConversationStreamError.invalidFrame) {
+            try ConversationFollowState(conversationId: "other", snapshot: frame(snapshot))
+        }
+        var parser = ConversationSSEDecoder()
+        #expect(throws: ConversationStreamError.invalidFrame) {
+            try decode(String(repeating: "x", count: 3 * 1024 * 1024 + 1), with: &parser)
+        }
+    }
+
+    @Test func controlFramesDistinguishAnOmittedTurnFromAnExplicitClear() throws {
+        var state = try ConversationFollowState(conversationId: "work", snapshot: frame(snapshot))
+        try state.apply(frame("""
+            {"type":"durable","epoch":"one","revision":2,"cursor":5,"operation":"append","items":[],
+             "activeTurn":{"sequence":5,"startedAt":1795521600000}}
+            """))
+        #expect(state.activeTurn == ConversationActiveTurn(sequence: 5, startedAt: 1_795_521_600_000))
+        try state.apply(frame("""
+            {"type":"durable","epoch":"one","revision":3,"cursor":6,"operation":"append",
+             "items":[{"kind":"unsupported","sequence":6}]}
+            """))
+        #expect(state.activeTurn?.sequence == 5)
+        try state.apply(frame("""
+            {"type":"durable","epoch":"one","revision":4,"cursor":7,"operation":"append","items":[],
+             "activeTurn":null}
+            """))
+        #expect(state.activeTurn == nil)
+        #expect(state.cursor == 7)
+        #expect(state.items.map(\.sequence) == [4, 6])
+    }
+
+    @Test func rejectsUnboundOrInvalidTurnUpdatesBeforeAdvancingTheCursor() throws {
+        var state = try ConversationFollowState(conversationId: "work", snapshot: frame(snapshot))
+        for payload in [
+            "",
+            ",\"activeTurn\":{\"sequence\":4,\"startedAt\":1000}",
+            ",\"activeTurn\":{\"sequence\":5,\"startedAt\":1000.5}",
+        ] {
+            let invalid = try frame("""
+                {"type":"durable","epoch":"one","revision":2,"cursor":5,"operation":"append","items":[]\(payload)}
+                """)
+            #expect(throws: ConversationStreamError.invalidFrame) { try state.apply(invalid) }
+            #expect(state.cursor == 4)
+        }
+        let badSnapshot = snapshot.replacingOccurrences(
+            of: "\"assistant\":null", with: "\"activeTurn\":{\"sequence\":5,\"startedAt\":1000}"
+        )
+        #expect(throws: ConversationStreamError.invalidFrame) {
+            try ConversationFollowState(conversationId: "work", snapshot: frame(badSnapshot))
+        }
+    }
+
+    private var snapshot: String {
+        """
+        {"type":"snapshot","epoch":"one","revision":1,"conversationId":"work","cursor":4,
+         "hasMore":true,"nextBefore":3,"items":[{"kind":"unsupported","sequence":4}],"assistant":null}
+        """
+    }
+
+    private func frame(_ json: String) throws -> ConversationStreamFrame {
+        try JSONDecoder().decode(ConversationStreamFrame.self, from: Data(json.utf8))
+    }
+
+    private func decode(_ text: String, with parser: inout ConversationSSEDecoder) throws -> [ConversationStreamFrame] {
+        try text.utf8.compactMap { try parser.push($0) }
+    }
+}

@@ -20,6 +20,16 @@ export interface Env {
   LIVE_VOICE_ORGANISATIONS?: string;
   /** Server-held OpenAI key used only for the temporary live audio transports. */
   LIVE_VOICE_OPENAI_API_KEY?: string;
+  /** Comma-separated organisation IDs admitted to the native iPhone release. */
+  NATIVE_IOS_ORGANISATIONS?: string;
+  /** Apple application identifier, including the team prefix, for Associated Domains. */
+  NATIVE_IOS_APP_ID?: string;
+  APPLE_LOGIN_CLIENT_ID?: string;
+  APPLE_LOGIN_TEAM_ID?: string;
+  APPLE_LOGIN_KEY_ID?: string;
+  APPLE_LOGIN_PRIVATE_KEY?: string;
+  INVITATION_EMAIL_FROM?: string;
+  INVITATION_EMAIL?: { send(message: { to: string; from: string; subject: string; text: string; html: string }): Promise<{ messageId: string }> };
   WEBSITE_PUBLIC_ORIGINS?: string;
   /** Operator-controlled site-to-editor-capability mapping. */
   WEBSITE_EDITOR_AREAS?: string;
@@ -51,6 +61,7 @@ export interface Env {
   WEBSITE_MEDIA_MAX_STORAGE_BYTES?: string;
 }
 export interface Principal { userId: string; email: string; name: string; organisationId: string | null; sessionHash: string; activeCrmMembership?: number; }
+export interface NativePrincipal extends Principal { deviceId: string; accessHash: string; accessExpiresAt: number; }
 export type Role = 'owner' | 'admin' | 'member';
 export type Provider = 'google' | 'microsoft';
 export interface WorkspaceRecord { id: string; organisation_id: string; user_id: string; deleted_at: number | null; }
@@ -64,5 +75,6 @@ export interface Grant {
 }
 export type AppBindings = { Bindings: Env; Variables: {
   principal: Principal; officePanelAncestor?: string; serverTiming?: ServerTiming;
+  nativePrincipal?: NativePrincipal;
   websiteEditor?: { siteId: string; area: 'news' | 'pages' | 'settings' };
 } };

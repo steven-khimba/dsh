@@ -103,6 +103,81 @@ afterEach(() => {
 });
 
 describe('strict frontend private draft adapter', () => {
+  it('retires a deleted conversation on restore and clears local text after pending saves', async () => {
+    let rejectRead!: (error: Error) => void;
+    let finishPut!: () => void;
+    const local = new Map<string, unknown>();
+    const status: DraftStatus[] = [];
+    const request = vi.fn(() => new Promise<never>((_resolve, reject) => { rejectRead = reject; }));
+    const put = vi.fn(async (key: string[], value: unknown) => {
+      await new Promise<void>(resolve => { finishPut = resolve; });
+      local.set(JSON.stringify(key), value);
+    });
+    const editor = createDraftController({
+      identity: { userId: 'alice', organisationId: 'agency' }, id: 'chat:one', kind: 'chat', resourceId: 'one',
+      storage: { get: async () => undefined, put, remove: async key => local.delete(JSON.stringify(key)) },
+      request, onStatus: value => { status.push(value); },
+    });
+    try {
+      editor.change({ text: 'An edit made before restore completed' });
+      const restoring = editor.restore();
+      await vi.waitFor(() => {
+        expect(put).toHaveBeenCalledOnce();
+        expect(request).toHaveBeenCalledOnce();
+      });
+      rejectRead(Object.assign(new Error('Deleted'), { status: 410, code: 'conversation_deleted' }));
+      await vi.waitFor(() => expect(status.at(-1)?.state).toBe('deleted'));
+      editor.change({ text: 'This stale editor can no longer save' });
+      finishPut();
+      expect(await restoring).toBeNull();
+      expect(await editor.flush()).toBeNull();
+      expect(local.size).toBe(0);
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      editor.dispose();
+    }
+  });
+
+  it.each([
+    ['chat', 'conversation_deleted', true],
+    ['chat', 'gone', false],
+    ['schedule', 'conversation_deleted', false],
+  ] as const)('handles %s save failure %s within the correct local draft scope', async (kind, code, deleted) => {
+    const local = new Map<string, unknown>();
+    const status: DraftStatus[] = [];
+    const request = vi.fn(async (_path: string, options: DraftRequestOptions): Promise<unknown> => {
+      if (options.method === 'PUT') throw Object.assign(new Error('Gone'), { status: 410, code });
+      throw Object.assign(new Error('Missing draft'), { status: 404 });
+    });
+    const editor = createDraftController({
+      identity: { userId: 'alice', organisationId: 'agency' }, id: `${kind}:one`, kind, resourceId: 'one',
+      storage: {
+        get: async key => local.get(JSON.stringify(key)),
+        put: async (key, value) => local.set(JSON.stringify(key), value),
+        remove: async key => local.delete(JSON.stringify(key)),
+      },
+      request, onStatus: value => { status.push(value); },
+    });
+    try {
+      await editor.restore();
+      editor.change({ text: 'Private working copy' });
+      const result = await editor.flush();
+      if (deleted) {
+        expect(result).toBeNull();
+        expect(local.size).toBe(0);
+        expect(status.at(-1)?.state).toBe('deleted');
+        expect(await editor.flush()).toBeNull();
+        expect(request).toHaveBeenCalledTimes(2);
+      } else {
+        expect(result?.data['text']).toBe('Private working copy');
+        expect(local.size).toBe(1);
+        expect(status.at(-1)?.state).toBe('local');
+      }
+    } finally {
+      editor.dispose();
+    }
+  });
+
   it('requires a complete signed-in organisation identity', () => {
     expect(() => createDraftController({
       identity: { userId: 'alice', organisationId: '' }, id: 'chat:one', kind: 'chat',

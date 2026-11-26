@@ -127,6 +127,9 @@ export function valuationTools(request: Request, userQuestions: UserQuestions): 
         const query=code?`${code.slice(0,3)} ${code.slice(3)}`:supplied;
         const sessionId=exec.agent?.session.id;
         if(!sessionId)return{outcome:'unavailable',reason:'active_conversation_unavailable',query,retrySearch:true};
+        if(!code&&sessionId.startsWith('voice-')){
+          return{outcome:'unavailable',reason:'exact_eircode_required_in_voice',query,retrySearch:true};
+        }
         const search=await request(`${propertyBase}?q=${encodeURIComponent(query)}`, { signal: exec.signal,sessionId });
         const candidates=candidateList(search);
         if(code){

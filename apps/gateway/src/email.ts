@@ -444,6 +444,9 @@ async function aiReply(c: EmailContext) {
 
 email.get('/microsoft/shared/:mailboxId/inbox', sharedInbox);
 email.get('/microsoft/shared/:mailboxId/messages/:id', sharedDetail);
+export const nativeSharedEmail = new Hono<AppBindings>();
+nativeSharedEmail.get('/microsoft/shared/:mailboxId/inbox', sharedInbox);
+nativeSharedEmail.get('/microsoft/shared/:mailboxId/messages/:id', sharedDetail);
 email.post('/ai-reply', aiReply);
 email.get('/:provider/inbox', c => inbox(c, z.enum(['google', 'microsoft']).parse(c.req.param('provider'))));
 email.get('/:provider/messages/:id', c => detail(c, z.enum(['google', 'microsoft']).parse(c.req.param('provider'))));

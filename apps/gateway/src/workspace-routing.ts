@@ -4,7 +4,7 @@ import type { Env } from './types.js';
 
 const estateWelcomeImage = '/images/estate-welcome.webp';
 const sharedAccountPaths = [
-  '/health', '/auth', '/connections', '/office-panel', '/account', websiteIntakePath, ...websiteCataloguePaths,
+  '/health', '/auth', '/connections', '/office-panel', '/account', '/api/mobile/v1', websiteIntakePath, ...websiteCataloguePaths,
   // The build owns hashed modules under one reserved namespace.
   '/office-assets', '/appearance.js', '/paper-tokens.css', '/office-theme.css',
   '/images', '/crm-brochure-fonts',
@@ -16,7 +16,8 @@ const sharedAccountPaths = [
   '/website/v1/staff',
 ];
 
-const sharedAccountWorkspacePaths = new Set([
+const sharedAccountExactPaths = new Set([
+  '/.well-known/apple-app-site-association', '/ios/auth/callback',
   '/api/workspace', '/api/workspace/launch', '/api/workspace/stop', '/api/workspace/upload',
 ]);
 
@@ -37,7 +38,7 @@ export function isSharedWorkspacePath(pathname: string): boolean {
   if (pathname === websitePublicSitePath) return false;
   if (pathname === '/website/v1/public/news' || pathname.startsWith('/website/v1/public/news/')) return false;
   if (pathname.startsWith('/website/v1/public/pages/')) return false;
-  if (sharedAccountWorkspacePaths.has(pathname)) return false;
+  if (sharedAccountExactPaths.has(pathname)) return false;
   return !sharedAccountPaths.some(path => pathname === path || pathname.startsWith(`${path}/`));
 }
 

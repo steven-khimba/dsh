@@ -1,0 +1,990 @@
+openapi: 3.1.0
+info:
+  title: Reagent native iOS API
+  version: 1.0.0
+  description: |
+    Gateway contracts for native iPhone account and workspace access. Use the
+    configured HTTPS application origin. Native bearer access is restricted to
+    admitted organisations and rejects browser cookies. Responses are private
+    and must not be cached. Organisation-scoped success responses echo the
+    requested X-Office-Organisation value. Dates use ISO 8601 unless defined as
+    Unix timestamps. Calendars and To-Do use the same owners as the web UI.
+security:
+  - nativeBearer: []
+paths:
+  /auth/native/google:
+    get:
+      operationId: authoriseGoogle
+      security: []
+      parameters:
+        - { name: state, in: query, required: true, schema: { $ref: '#/components/schemas/OpaqueToken' } }
+        - { name: code_challenge, in: query, required: true, schema: { $ref: '#/components/schemas/OpaqueToken' } }
+        - { name: invite, in: query, schema: { $ref: '#/components/schemas/OpaqueToken' } }
+      description: |
+        Open in ASWebAuthenticationSession. Google returns to the gateway's
+        provider callback. The gateway returns the original state and a
+        single-use code to the fixed HTTPS /ios/auth/callback, or returns state
+        with error=sign_in_failed. The app challenge is PKCE S256.
+      responses:
+        '302': { description: Redirect to the Google authorisation service }
+        default: { $ref: '#/components/responses/Error' }
+  /auth/native/token:
+    post:
+      operationId: exchangeGoogleCode
+      security: []
+      description: The app code expires 60 seconds after issue and is consumed once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, codeVerifier]
+              properties:
+                code: { $ref: '#/components/schemas/OpaqueToken' }
+                codeVerifier: { type: string, pattern: '^[A-Za-z0-9._~-]{43,128}$' }
+      responses:
+        '200': { $ref: '#/components/responses/Credentials' }
+        default: { $ref: '#/components/responses/Error' }
+  /auth/native/apple/start:
+    post:
+      operationId: startAppleSignIn
+      security: []
+      responses:
+        '200':
+          description: Ten-minute Apple sign-in attempt. Pass the returned nonce to AuthenticationServices.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [attemptId, nonce, clientId, expiresAt]
+                properties:
+                  attemptId: { $ref: '#/components/schemas/OpaqueToken' }
+                  nonce: { $ref: '#/components/schemas/OpaqueToken' }
+                  clientId: { type: string }
+                  expiresAt: { $ref: '#/components/schemas/UnixSeconds' }
+        default: { $ref: '#/components/responses/Error' }
+  /auth/native/apple/complete:
+    post:
+      operationId: completeAppleSignIn
+      security: []
+      description: Sign in using an Apple identity already linked to an admitted account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [attemptId, identityToken, authorizationCode]
+              properties:
+                attemptId: { $ref: '#/components/schemas/OpaqueToken' }
+                identityToken: { type: string, minLength: 1, maxLength: 32768 }
+                authorizationCode: { type: string, minLength: 1, maxLength: 4096 }
+      responses:
+        '200': { $ref: '#/components/responses/Credentials' }
+        default: { $ref: '#/components/responses/Error' }
+  /auth/native/refresh:
+    post:
+      operationId: refreshDeviceSession
+      security: []
+      description: |
+        Rotate both credentials. Persist requestId before sending. Retrying
+        the previous credential with the same UUID for 60 seconds returns the
+        same pair. A different UUID in that window revokes the device session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [refreshToken, requestId]
+              properties:
+                refreshToken: { $ref: '#/components/schemas/OpaqueToken' }
+                requestId: { type: string, format: uuid }
+      responses:
+        '200': { $ref: '#/components/responses/Credentials' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/profile:
+    get:
+      operationId: getNativeProfile
+      responses:
+        '200':
+          description: Identity, admitted organisations, current workspace and shared account capabilities
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Profile' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/organisation:
+    post:
+      operationId: selectNativeOrganisation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [organisationId]
+              properties:
+                organisationId: { type: string, minLength: 1, maxLength: 100 }
+      responses:
+        '200':
+          description: Profile in the newly selected organisation
+          headers:
+            X-Office-Organisation: { $ref: '#/components/headers/Organisation' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Profile' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/devices:
+    get:
+      operationId: listDeviceSessions
+      responses:
+        '200':
+          description: Up to 100 active devices owned by the authenticated account, most recent first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devices]
+                properties:
+                  devices:
+                    type: array
+                    maxItems: 100
+                    items: { $ref: '#/components/schemas/Device' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/devices/{id}:
+    delete:
+      operationId: revokeDeviceSession
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            oneOf:
+              - { type: string, format: uuid }
+              - { const: current }
+      responses:
+        '204': { description: Device session revoked }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/workspace:
+    get:
+      operationId: getNativeWorkspace
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { $ref: '#/components/parameters/ConversationCursor' }
+        - { $ref: '#/components/parameters/ConversationLimit' }
+      responses:
+        '200':
+          description: Current workspace readiness and a page of its conversations
+          headers:
+            X-Office-Organisation: { $ref: '#/components/headers/Organisation' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workspace, conversations]
+                properties:
+                  workspace:
+                    type: object
+                    required: [id, readiness]
+                    properties:
+                      id: { type: string }
+                      readiness: { enum: [ready, starting, stopped] }
+                  conversations: { $ref: '#/components/schemas/ConversationPage' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/workspace/prewarm:
+    $ref: ./NATIVE-IOS-CHAT-CONTROLS.yaml#/prewarmWorkspace
+  /api/mobile/v1/workspace/live-voice:
+    $ref: ./NATIVE-IOS-LIVE-VOICE.yaml#/capability
+  /api/mobile/v1/workspace/live-voice/session:
+    $ref: ./NATIVE-IOS-LIVE-VOICE.yaml#/session
+  /api/mobile/v1/workspace/conversations:
+    get:
+      operationId: listNativeConversations
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { $ref: '#/components/parameters/ConversationCursor' }
+        - { $ref: '#/components/parameters/ConversationLimit' }
+      responses:
+        '200':
+          description: Page of saved conversations, sorted by creation time descending
+          headers:
+            X-Office-Organisation: { $ref: '#/components/headers/Organisation' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConversationPage' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      operationId: createNativeConversation
+      description: Create or recover the same private conversation using the original workspace and request ID.
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, expectedWorkspaceId]
+              properties:
+                requestId: { type: string, format: uuid }
+                expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+      responses:
+        '200':
+          description: The exact durable conversation, including if it already has messages.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, title, createdAt, eventCount, revision]
+                properties:
+                  id: { type: string }
+                  title: { type: string }
+                  createdAt: { type: integer }
+                  eventCount: { type: integer }
+                  revision: { type: string }
+        '410': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/workspace/conversations/{conversationId}:
+    patch:
+      operationId: renameNativeConversation
+      description: |
+        Rename a private conversation in the shared runtime using its existing title rules.
+        Retry the original request to recover an acknowledgement without appending another title.
+        The runtime normalises the title and limits it to 80 UTF-8 bytes.
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 256 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, expectedRevision, expectedWorkspaceId]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 512 }
+                expectedRevision: { type: string, pattern: '^(0|[1-9]\d{0,4})$', description: 'Decimal event count up to 50000' }
+                expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+      responses:
+        '200':
+          description: The current durable title of the conversation after the rename or its exact replay.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, title, revision]
+                properties:
+                  id: { type: string }
+                  title: { type: string }
+                  revision: { type: string }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteNativeConversation
+      description: |
+        Delete the exact revision of a private conversation and its private drafts after confirmation.
+        Retry the same request after interruption to finish cleanup. The current workspace run
+        must finish before a session can be deleted. An owner-confirmed unavailable conversation
+        returns the conversation_unavailable error code.
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 256 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision, expectedWorkspaceId]
+              properties:
+                expectedRevision: { type: string, pattern: '^(0|[1-9]\d{0,15})$' }
+                expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+      responses:
+        '204': { description: Conversation absent and private drafts cleared }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/workspace/conversations/{conversationId}/fork:
+    post:
+      operationId: forkNativeConversation
+      description: |
+        Fork the latest completed-turn prefix of the source conversation. The source stays unchanged.
+        Retry the same workspace, source, revision and request ID to recover the exact durable child.
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 256 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, expectedWorkspaceId, expectedRevision]
+              properties:
+                requestId: { type: string, format: uuid }
+                expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+                expectedRevision: { type: string, pattern: '^[1-9][0-9]{0,4}$' }
+      responses:
+        '200':
+          description: The exact durable child conversation, with its own ID and revision.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, title, createdAt, eventCount, revision]
+                properties:
+                  id: { type: string }
+                  title: { type: string }
+                  createdAt: { type: integer }
+                  eventCount: { type: integer }
+                  revision: { type: string }
+        '409': { $ref: '#/components/responses/Error' }
+        '410': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/workspace/conversations/{conversationId}/history:
+    get:
+      operationId: getNativeConversationHistory
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: before, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: expectedWorkspaceId, in: query, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
+        - { $ref: '#/components/parameters/ConversationLimit' }
+      responses:
+        '200':
+          description: Backward page of visible durable history with chronological order within the page
+          headers:
+            X-Office-Organisation: { $ref: '#/components/headers/Organisation' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversationId, revision, eventCount, items, nextBefore, richParity]
+                properties:
+                  conversationId: { type: string }
+                  revision: { type: string }
+                  eventCount: { type: integer, minimum: 0 }
+                  items: { type: array, items: { $ref: '#/components/schemas/TimelineItem' } }
+                  nextBefore: { type: [integer, 'null'] }
+                  richParity: { const: partial }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/workspace/conversations/{conversationId}/results/{referenceId}/content:
+    $ref: ./NATIVE-IOS-DOCUMENT-PATHS.yaml#/conversationResultContent
+  /api/mobile/v1/workspace/conversations/{conversationId}/stop:
+    $ref: ./NATIVE-IOS-CHAT-CONTROLS.yaml#/stopResponse
+  /api/mobile/v1/workspace/conversations/{conversationId}/queue:
+    $ref: ./NATIVE-IOS-CHAT-CONTROLS.yaml#/pendingQueue
+  /api/mobile/v1/workspace/conversations/{conversationId}/messages:
+    post:
+      operationId: sendNativeMessage
+      description: |
+        Send a text prompt to an existing conversation after accepting the
+        current AI disclosure. Keep the same requestId and body if the result
+        is uncertain. Check history before starting another operation.
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { $ref: '#/components/parameters/ConversationId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, mode, text]
+              properties:
+                requestId: { type: string, format: uuid }
+                mode: { enum: [queue, steer] }
+                text: { type: string, minLength: 1, maxLength: 32000 }
+                timeZone: { type: string, minLength: 1, maxLength: 128, description: IANA time zone }
+                expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+      responses:
+        '200':
+          description: The existing Harness prompt persistence barrier acknowledged the input
+          headers:
+            X-Office-Organisation: { $ref: '#/components/headers/Organisation' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requestId, accepted]
+                properties:
+                  requestId: { type: string, format: uuid }
+                  accepted: { const: true }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/workspace/conversations/{conversationId}/stream:
+    get:
+      operationId: followNativeConversation
+      description: |
+        Open a fresh authenticated SSE stream. The first frame is the
+        authoritative Harness follow snapshot. Subsequent durable and assistant
+        frames share its epoch and increment publication revision. The snapshot
+        includes a nullable nextBefore cursor for older REST history, taken from
+        the oldest raw snapshot record even when that record is projected out. On a gap or
+        disconnect, discard transient state and open a new stream. The server
+        sends periodic SSE keepalive comments and closes at access expiry or
+        loss of workspace authority. Reconnecting does not resubmit a prompt.
+        With controls=1, the snapshot includes activeTurn, either null or
+        {sequence, startedAt}. Turn boundaries include an explicit activeTurn
+        change in a durable append frame, possibly with no timeline items.
+        A missing activeTurn in a durable frame leaves the value unchanged.
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { $ref: '#/components/parameters/ConversationId' }
+        - { name: controls, in: query, schema: { type: string, const: '1' } }
+        - { name: expectedWorkspaceId, in: query, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
+      responses:
+        '200':
+          description: Ordered snapshot, durable append/replace and assistant SSE frames
+          headers:
+            X-Office-Organisation: { $ref: '#/components/headers/Organisation' }
+          content:
+            text/event-stream:
+              schema: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/preferences/ai:
+    get:
+      operationId: getNativeAIDisclosure
+      responses:
+        '200': { $ref: '#/components/responses/AIDisclosure' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: setNativeAIConsent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [consent, version]
+                  properties:
+                    consent: { const: true }
+                    version: { type: string, minLength: 1, maxLength: 256 }
+                - type: object
+                  additionalProperties: false
+                  required: [consent]
+                  properties:
+                    consent: { const: false }
+      responses:
+        '200': { $ref: '#/components/responses/AIDisclosure' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/today:
+    get:
+      operationId: getTodaySection
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { name: section, in: query, required: true, schema: { enum: [attention, work, schedule] } }
+      responses:
+        '200':
+          description: One independently loaded Today section
+          headers:
+            X-Office-Organisation: { $ref: '#/components/headers/Organisation' }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/TodayAttention' }
+                  - { $ref: '#/components/schemas/TodayWork' }
+                  - { $ref: '#/components/schemas/TodaySchedule' }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/todo/tasks/from-message:
+    $ref: ./NATIVE-IOS-TODO-CONVERSATIONS.yaml#/captureMessage
+  /api/mobile/v1/todo/assistant-changes:
+    $ref: ./NATIVE-IOS-TODO-CONVERSATIONS.yaml#/assistantChanges
+  /api/mobile/v1/todo/assistant-changes/{receiptId}/undo:
+    $ref: ./NATIVE-IOS-TODO-CONVERSATIONS.yaml#/undoAssistantChange
+  /api/mobile/v1/todo/assistant-changes/{receiptId}/conversation:
+    $ref: ./NATIVE-IOS-TODO-CONVERSATIONS.yaml#/assistantChangeConversation
+  /api/mobile/v1/todo/tasks/{taskId}:
+    parameters:
+      - { $ref: '#/components/parameters/Organisation' }
+      - { name: taskId, in: path, required: true, schema: { type: string } }
+      - { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
+    patch:
+      operationId: changeNativeTodo
+      description: |
+        Update an existing private To-Do using its current revision. Archive uses
+        archived=true and restore uses archived=false. For either lifecycle
+        action, send only archived and expectedRevision. An exact receipt replay
+        returns the task's current owner state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedRevision]
+              properties:
+                expectedRevision: { type: integer, minimum: 1 }
+                archived: { type: boolean }
+      responses:
+        '200':
+          description: Authoritative task and board revision
+          headers:
+            X-Office-Organisation: { $ref: '#/components/headers/Organisation' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [task, boardRevision]
+                properties:
+                  task:
+                    type: object
+                    required: [id, revision, archived]
+                    properties:
+                      id: { type: string }
+                      revision: { type: integer, minimum: 1 }
+                      archived: { type: boolean }
+                  boardRevision: { type: integer, minimum: 1 }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteArchivedNativeTodo
+      description: |
+        Permanently delete an archived To-Do after user confirmation. An exact
+        receipt replay returns the original board revision after the task is gone.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Board revision acknowledging deletion
+          headers:
+            X-Office-Organisation: { $ref: '#/components/headers/Organisation' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [boardRevision]
+                properties:
+                  boardRevision: { type: integer, minimum: 1 }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/todo/tasks/{taskId}/move:
+    parameters:
+      - { $ref: '#/components/parameters/Organisation' }
+      - { name: taskId, in: path, required: true, schema: { type: string } }
+      - { name: Idempotency-Key, in: header, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: moveNativeTodo
+      description: |
+        Move an active To-Do to the specified column before a sibling, or append
+        it when beforeId is null. The task and board revisions must both match.
+        An exact receipt replay is safe after a lost acknowledgement.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision, expectedBoardRevision, status, beforeId]
+              properties:
+                expectedRevision: { type: integer, minimum: 1 }
+                expectedBoardRevision: { type: integer, minimum: 0 }
+                status: { enum: [todo, in_progress, waiting, done] }
+                beforeId: { type: [string, 'null'], format: uuid }
+      responses:
+        '200':
+          description: Moved task and acknowledged board revision
+          headers:
+            X-Office-Organisation: { $ref: '#/components/headers/Organisation' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [task, boardRevision]
+                properties:
+                  task: { type: object }
+                  boardRevision: { type: integer, minimum: 1 }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/todo/tasks/{taskId}/conversations:
+    $ref: ./NATIVE-IOS-TODO-CONVERSATIONS.yaml#/linkedConversations
+  /api/mobile/v1/todo/tasks/{taskId}/conversation-context:
+    $ref: ./NATIVE-IOS-TODO-CONVERSATIONS.yaml#/launchContext
+  /api/mobile/v1/todo/tasks/{taskId}/conversation-launches:
+    $ref: ./NATIVE-IOS-TODO-CONVERSATIONS.yaml#/launchConversation
+  /api/mobile/v1/todo/tasks/{taskId}/sources/{index}:
+    get:
+      operationId: verifyNativeTodoSource
+      description: Recheck an exact source against the current task revision and the owning service.
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { name: taskId, in: path, required: true, schema: { type: string } }
+        - { name: index, in: path, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: revision, in: query, required: true, schema: { type: integer, minimum: 1 } }
+        - name: type
+          in: query
+          required: true
+          schema: { enum: [property, person, email, calendar, file, message, marketing, enquiry, crm_task] }
+        - { name: id, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 1024 } }
+        - { name: parentId, in: query, schema: { type: string, minLength: 1, maxLength: 512 } }
+      responses:
+        '200':
+          description: Verified source reference. The owning service is still required before showing the record.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [source]
+                properties:
+                  source:
+                    type: object
+                    required: [type, id]
+                    properties:
+                      type: { type: string }
+                      id: { type: string }
+                      parentId: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/todo/tasks/{taskId}/sources/{index}/detail:
+    get:
+      operationId: getNativeTodoSourceDetail
+      description: Read a linked CRM task or enquiry after verifying the exact active source.
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { name: taskId, in: path, required: true, schema: { type: string } }
+        - { name: index, in: path, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: revision, in: query, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: type, in: query, required: true, schema: { enum: [enquiry, crm_task] } }
+        - { name: id, in: query, required: true, schema: { type: string, minLength: 1, maxLength: 1024 } }
+        - { name: parentId, in: query, schema: { type: string, minLength: 1, maxLength: 512 } }
+      responses:
+        '200':
+          description: CRM work details visible to the agency member.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [type, record]
+                properties:
+                  type: { const: work }
+                  record:
+                    type: object
+                    required: [id, kind, revision, updatedAt, propertyId, data]
+                    properties:
+                      id: { type: string }
+                      kind: { enum: [task, enquiry] }
+                      revision: { type: integer }
+                      updatedAt: { type: string }
+                      propertyId: { type: string }
+                      data: { type: object, additionalProperties: { type: string } }
+        default: { $ref: '#/components/responses/Error' }
+  /api/mobile/v1/files/previews:
+    $ref: ./NATIVE-IOS-DOCUMENT-PATHS.yaml#/createPreview
+  /api/mobile/v1/files/previews/{previewId}:
+    $ref: ./NATIVE-IOS-DOCUMENT-PATHS.yaml#/previewStatus
+  /api/mobile/v1/files/previews/{previewId}/pages/{page}:
+    $ref: ./NATIVE-IOS-DOCUMENT-PATHS.yaml#/previewPage
+  /api/mobile/v1/files/previews/{previewId}/original:
+    $ref: ./NATIVE-IOS-DOCUMENT-PATHS.yaml#/previewOriginal
+  /api/mobile/v1/files/{fileId}:
+    get:
+      operationId: getNativeFileMetadata
+      description: |
+        Look up an exact ready source or generated file in the private workspace.
+        An earlier ready version retains its own ID. Content requests must still
+        supply the file's version, digest and byte count.
+      parameters:
+        - { $ref: '#/components/parameters/Organisation' }
+        - { name: fileId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Metadata without storage identifiers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [file]
+                properties:
+                  file:
+                    type: object
+                    required: [id, filename, contentType, bytes, digest, kind, version, createdAt]
+                    properties:
+                      id: { type: string, format: uuid }
+                      filename: { type: string }
+                      contentType: { type: string }
+                      bytes: { type: integer, minimum: 0, maximum: 52428800 }
+                      digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      kind: { enum: [source, generated] }
+                      version: { type: integer, minimum: 1 }
+                      createdAt: { $ref: '#/components/schemas/UnixMillis' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    nativeBearer: { type: http, scheme: bearer }
+  parameters:
+    Organisation:
+      name: X-Office-Organisation
+      in: header
+      required: true
+      description: Current server-selected organisation. The client must discard a response for a replaced organisation context.
+      schema: { type: string, minLength: 1, maxLength: 100 }
+    ConversationCursor:
+      name: cursor
+      in: query
+      schema: { type: string, minLength: 1, maxLength: 512 }
+    ConversationLimit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    ConversationId:
+      name: conversationId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 256 }
+  headers:
+    Organisation:
+      description: Organisation used to authorise the response.
+      required: true
+      schema: { type: string }
+  responses:
+    Error:
+      description: Versioned native API error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Credentials:
+      description: Device credentials. Access lasts up to 15 minutes, refresh up to 30 days without use, device session up to 90 days from creation.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Credentials' }
+    AIDisclosure:
+      description: Effective disclosure and whether the account has accepted its current version
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [disclosure, consented]
+            properties:
+              consented: { type: boolean }
+              disclosure:
+                type: [object, 'null']
+                required: [version, provider, purpose, data]
+                properties:
+                  version: { type: string }
+                  provider: { type: string }
+                  purpose: { type: string }
+                  data: { type: string }
+  schemas:
+    OpaqueToken: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+    UnixSeconds: { type: integer, minimum: 0, description: 'Seconds since 1970-01-01T00:00:00Z' }
+    UnixMillis: { type: integer, minimum: 0, description: 'Milliseconds since 1970-01-01T00:00:00Z' }
+    Error:
+      type: object
+      required: [code, message, requestId, retryable]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        requestId: { type: string, format: uuid }
+        retryable: { type: boolean }
+        current: { description: Current authoritative resource where provided on a conflict }
+        details: { description: Operation-specific validation or recovery details }
+    Credentials:
+      type: object
+      required: [deviceId, accessToken, refreshToken, accessExpiresAt, refreshExpiresAt]
+      properties:
+        deviceId: { type: string, format: uuid }
+        accessToken: { $ref: '#/components/schemas/OpaqueToken' }
+        refreshToken: { $ref: '#/components/schemas/OpaqueToken' }
+        accessExpiresAt: { $ref: '#/components/schemas/UnixSeconds' }
+        refreshExpiresAt: { $ref: '#/components/schemas/UnixSeconds' }
+    Device:
+      type: object
+      required: [id, current, createdAt, lastUsedAt]
+      properties:
+        id: { type: string, format: uuid }
+        current: { type: boolean }
+        createdAt: { $ref: '#/components/schemas/UnixSeconds' }
+        lastUsedAt: { $ref: '#/components/schemas/UnixSeconds' }
+    Profile:
+      type: object
+      required: [authenticated, user, deviceId, organisations, organisationId, workspaceId, agencyExperience, crmScope, crmPeopleEnabled, theme]
+      properties:
+        authenticated: { const: true }
+        user:
+          type: object
+          required: [id, name, email]
+          properties:
+            id: { type: string }
+            name: { type: string }
+            email: { type: string }
+        deviceId: { type: string, format: uuid }
+        organisations:
+          type: array
+          items:
+            type: object
+            required: [id, name, role]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              role: { enum: [owner, admin, member] }
+        organisationId: { type: [string, 'null'] }
+        workspaceId: { type: [string, 'null'] }
+        agencyExperience: { type: boolean }
+        crmScope: { enum: [full, catalogue_demo, null] }
+        crmPeopleEnabled: { type: boolean }
+        modelConfigured: { type: boolean }
+        officeLogoURL: { type: [string, 'null'] }
+        theme:
+          type: object
+          required: [appearance]
+          properties:
+            appearance: { enum: [system, light, dark] }
+    ConversationPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        nextCursor: { type: [string, 'null'] }
+        items:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [id, title, createdAt, eventCount, revision]
+            properties:
+              id: { type: string }
+              title: { type: string, maxLength: 200 }
+              createdAt: { $ref: '#/components/schemas/UnixMillis' }
+              eventCount: { type: integer, minimum: 0 }
+              revision: { type: string }
+    TimelineItem:
+      type: object
+      required: [kind, sequence, time]
+      properties:
+        kind: { enum: [message, result, unsupported] }
+        sequence: { type: integer, minimum: 0 }
+        time: { type: [integer, 'null'], description: Unix milliseconds where reported }
+      oneOf:
+        - required: [role, text, textTruncated, attachments, hasUnsupportedContent]
+          properties:
+            kind: { const: message }
+            role: { enum: [user, assistant] }
+            text: { type: string, maxLength: 32000 }
+            textTruncated: { type: boolean }
+            attachments:
+              type: array
+              maxItems: 8
+              items:
+                type: object
+                required: [kind, id, name, mediaType, bytes]
+                properties:
+                  kind: { enum: [image, file] }
+                  id: { type: string, pattern: '^sha256:[a-f0-9]{64}$' }
+                  name: { type: [string, 'null'] }
+                  mediaType: { type: [string, 'null'] }
+                  bytes: { type: [integer, 'null'], minimum: 0 }
+            hasUnsupportedContent: { type: boolean }
+            captureUnavailable: { const: true, description: A replacement message cannot be captured as a To-Do source. }
+        - required: [referenceId, filename, contentType, bytes, digest, artifactVersion, createdAt, attribution]
+          properties:
+            kind: { const: result }
+            referenceId: { type: string }
+            filename: { type: string }
+            contentType: { type: string }
+            bytes: { type: integer, minimum: 0 }
+            digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+            artifactVersion: { type: integer, minimum: 1 }
+            createdAt: { $ref: '#/components/schemas/UnixMillis' }
+            attribution:
+              type: [object, 'null']
+              required: [propertyId, instructionId]
+              properties:
+                propertyId: { type: string }
+                instructionId: { type: [string, 'null'] }
+        - required: [reason]
+          properties:
+            kind: { const: unsupported }
+            reason: { const: rich-content }
+    TodayAttention:
+      type: object
+      required: [section, updatedAt, items, attentionIncomplete, attentionScanned]
+      properties:
+        section: { const: attention }
+        updatedAt: { type: string, format: date-time }
+        attentionIncomplete: { type: boolean }
+        attentionScanned: { type: integer, minimum: 0 }
+        items:
+          type: array
+          items:
+            type: object
+            required: [propertyId, address, action, stage]
+            properties:
+              propertyId: { type: string }
+              address: { type: string }
+              action: { type: string }
+              stage: { enum: [details, assets, campaign] }
+    TodayWork:
+      type: object
+      required: [section, updatedAt, items]
+      properties:
+        section: { const: work }
+        updatedAt: { type: string, format: date-time }
+        propertyDraftsUnavailable: { type: boolean }
+        drafts:
+          type: array
+          items:
+            type: object
+            required: [id, kind, resourceId, updatedAt]
+            properties:
+              id: { type: string }
+              kind: { type: string }
+              resourceId: { type: [string, 'null'] }
+              updatedAt: { $ref: '#/components/schemas/UnixSeconds' }
+        items:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [id, title, updatedAt, files]
+            properties:
+              id: { type: string }
+              title: { type: string }
+              updatedAt: { $ref: '#/components/schemas/UnixMillis' }
+              files:
+                type: array
+                maxItems: 3
+                items:
+                  type: object
+                  required: [id, filename]
+                  properties:
+                    id: { type: string }
+                    filename: { type: string }
+    TodaySchedule:
+      type: object
+      required: [section, updatedAt, items]
+      properties:
+        section: { const: schedule }
+        updatedAt: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, title, timezone, running]
+            properties:
+              id: { type: string }
+              title: { type: string }
+              timezone: { type: string }
+              running: { type: boolean }
+              scheduledAt: { type: string, format: date-time }
+              lastDelivery:
+                type: object
+                required: [deliveredAt]
+                properties:
+                  deliveredAt: { type: string, format: date-time }
+                  targetSessionId: { type: string }

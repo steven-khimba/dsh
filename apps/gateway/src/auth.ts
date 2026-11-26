@@ -5,11 +5,21 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import type { MiddlewareHandler } from 'hono';
 import type { AppBindings, Env, Principal } from './types.js';
-import { boundedBody, hash, now, randomToken, seal, unseal, requireSameOrigin } from './security.js';
+import { boundedBody, boundedJson, hash, now, randomToken, seal, unbase64url, unseal, requireSameOrigin } from './security.js';
 import { audit, privateWorkspace } from './db.js';
 import { loginConfig, loginConfigured, verifyLoginToken, type LoginIdentity } from './oidc.js';
 import { ServerTiming } from './server-timing.js';
 import { loginRateLimited } from './login-rate-limit.js';
+import { issueNativeSession, nativeLoginEnabled, nativeOrganisationEnabled } from './native-sessions.js';
+import {
+  appleLinkGoogleCookie, appleLinkGooglePurpose, completeAppleLinkGoogle, nativeApple,
+  type AppleLinkGoogleState,
+} from './native-apple.js';
+import { nativeAppleInvitation } from './native-apple-invitation.js';
+import {
+  accountFreshGoogleCookie, accountFreshGooglePurpose, completeAccountFreshGoogle,
+  nativeAccountAuth, type AccountFreshGoogleState,
+} from './native-account.js';
 import {
   consumeWebsiteEditorContinuation, issueWebsiteEditorCode, resolveWebsiteEditorOrganisation,
   websiteEditorAuthorization, websiteEditorErrorUrl, type WebsiteEditorRequest,
@@ -18,22 +28,47 @@ import {
 export const cookieOptions = (env: Env) => ({ httpOnly: true, secure: env.ENVIRONMENT !== 'local', sameSite: 'Lax' as const, path: '/' });
 export const sessionCookie = (env: Env) => env.ENVIRONMENT === 'local' ? 'office_session' : '__Host-office_session';
 const flowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'}office_login_google`;
+const nativeFlowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'}office_login_google_native`;
 const loginPurpose = 'login:google';
+const nativeLoginPurpose = 'login:native:google';
+const nativeExchangePurpose = 'login:native:exchange';
 const invitationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const nativeStateToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const pkceVerifier = z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/);
 const accountIdentifier = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
 const accountRecordPage = new RegExp(`^(?:(?:properties|catalogue|legacy-properties)/(${accountIdentifier})/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history)|/marketing/(?:sources|facts|campaign|video)|/instructions/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history))?)?|people/(${accountIdentifier})/${accountIdentifier})$`, 'u');
+const accountConversationPage = /^work\/conversation\/([A-Za-z0-9_-]{1,400})\/([A-Za-z0-9_-]{1,800})$/u;
+
+function conversationHandoff(value: string): { organisationId: string; sessionId: string } | undefined {
+  const match = accountConversationPage.exec(value);
+  if (!match) return undefined;
+  try {
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    const organisationId = decoder.decode(unbase64url(match[1]!));
+    const sessionId = decoder.decode(unbase64url(match[2]!));
+    if (!organisationId || organisationId.length > 100 || !sessionId || sessionId.length > 200) return undefined;
+    return { organisationId, sessionId };
+  } catch { return undefined; }
+}
+
 const accountPage = z.union([
   z.enum([
     'today', 'properties/new', 'work', 'work/files', 'scheduled', 'email', 'settings', 'properties', 'people', 'agency-brand',
     'files', 'chats', 'connections', 'catalogue', 'legacy-properties',
   ]),
   z.string().regex(accountRecordPage),
+  z.string().regex(accountConversationPage).refine(value => conversationHandoff(value) !== undefined),
 ]);
 interface LoginState {
   verifier: string; nonce: string; browserHash: string; inviteHash: string | null;
   returnTo?: z.infer<typeof accountPage>;
   websiteEditor?: WebsiteEditorRequest;
 }
+interface NativeLoginState {
+  verifier: string; nonce: string; browserHash: string; inviteHash: string | null;
+  nativeState: string; appChallenge: string;
+}
+interface NativeExchangeState { userId: string; appChallenge: string; }
 
 async function prewarmWorkspace(env: Env, principal: Principal): Promise<void> {
   if (!principal.organisationId || env.SETUP_ONLY === 'true') return;
@@ -57,7 +92,8 @@ export async function readPrincipal(env: Env, token: string | undefined, checkCr
         AND m.role IN ('owner','admin','member')
     ) AS activeCrmMembership` : '';
   const row = await env.DB.prepare(`SELECT u.id AS userId,u.email,u.name,s.organisation_id AS organisationId${crmMembershipColumn}
-    FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?`)
+    FROM sessions s JOIN users u ON u.id=s.user_id
+    WHERE s.token_hash=? AND s.expires_at>? AND s.token_kind='browser'`)
     .bind(sessionHash, now()).first<Omit<Principal, 'sessionHash'>>();
   return row ? { ...row, sessionHash } : null;
 }
@@ -150,6 +186,41 @@ async function enrol(env: Env, identity: LoginIdentity, inviteHash: string | nul
 export { loginRateLimited } from './login-rate-limit.js';
 
 export const auth = new Hono<AppBindings>();
+auth.route('/native/apple', nativeApple);
+auth.route('/native/apple', nativeAppleInvitation);
+auth.route('/native/account', nativeAccountAuth);
+auth.get('/native/google', async c => {
+  if (!loginConfigured(c.env) || !nativeLoginEnabled(c.env)) {
+    throw new HTTPException(503, { message: 'Native sign-in is unavailable.' });
+  }
+  if (new URL(c.env.APP_ORIGIN).protocol !== 'https:') {
+    throw new HTTPException(503, { message: 'Native sign-in requires a secure application origin.' });
+  }
+  const nativeState = nativeStateToken.parse(c.req.query('state'));
+  const appChallenge = nativeStateToken.parse(c.req.query('code_challenge'));
+  const invite = c.req.query('invite');
+  const clientKey = c.req.header('cf-connecting-ip');
+  if (clientKey && loginRateLimited(`native-login:${clientKey}`)) {
+    throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
+  }
+  const config = loginConfig(c.env);
+  const providerState = randomToken();
+  const verifier = randomToken();
+  const nonce = randomToken();
+  const browser = randomToken();
+  const payload: NativeLoginState = { verifier, nonce, browserHash: await hash(browser),
+    inviteHash: invite ? await hash(invitationToken.parse(invite)) : null, nativeState, appChallenge };
+  await c.env.DB.prepare('INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at) VALUES(?,?,?,?,?)')
+    .bind(await hash(providerState), nativeLoginPurpose, null,
+      await seal(payload, nativeLoginPurpose, c.env.TOKEN_ENCRYPTION_KEYS), now() + 600).run();
+  setCookie(c, nativeFlowCookie(c.env), browser, { ...cookieOptions(c.env), maxAge: 600 });
+  const url = new URL(config.authorization);
+  url.search = new URLSearchParams({ client_id: config.clientId, redirect_uri: config.redirectUri,
+    response_type: 'code', scope: 'openid email profile', state: providerState, nonce,
+    code_challenge: await hash(verifier), code_challenge_method: 'S256' }).toString();
+  return c.redirect(url.toString());
+});
+
 auth.get('/login', async c => {
   // Cloudflare always sets this in production; without it (local/tests) there
   // is no trustworthy client key to throttle on.
@@ -182,30 +253,73 @@ auth.get('/callback/google', async c => {
   let stage = 'request';
   let returnTo: z.infer<typeof accountPage> | undefined;
   let websiteEditor: WebsiteEditorRequest | undefined;
+  let nativeState: NativeLoginState | undefined;
+  let nativeBrowserBound = false;
+  let appleLinkState: AppleLinkGoogleState | undefined;
+  let appleLinkBrowserBound = false;
+  let accountFreshState: AccountFreshGoogleState | undefined;
+  let accountFreshBrowserBound = false;
   try {
     if (!loginConfigured(c.env)) throw new HTTPException(503, { message: 'Google sign-in is unavailable.' });
     const state = c.req.query('state');
     if (!state) throw new HTTPException(400, { message: 'Sign-in was cancelled or could not be completed.' });
     stage = 'state';
     const stateHash = await hash(state);
-    const row = await c.env.DB.prepare('SELECT payload FROM oauth_states WHERE state_hash=? AND purpose=? AND expires_at>?')
-      .bind(stateHash, loginPurpose, now()).first<{ payload: string }>();
+    const row = await c.env.DB.prepare(`SELECT purpose,payload FROM oauth_states
+      WHERE state_hash=? AND purpose IN (?,?,?,?) AND expires_at>?`)
+      .bind(stateHash, loginPurpose, nativeLoginPurpose, appleLinkGooglePurpose, accountFreshGooglePurpose, now())
+      .first<{ purpose: string; payload: string }>();
     if (!row) throw new HTTPException(400, { message: 'Sign-in expired. Please start again.' });
     stage = 'unseal';
-    const stored = await unseal<LoginState>(row.payload, loginPurpose, c.env.TOKEN_ENCRYPTION_KEYS);
+    const stored = row.purpose === nativeLoginPurpose
+      ? await unseal<NativeLoginState>(row.payload, nativeLoginPurpose, c.env.TOKEN_ENCRYPTION_KEYS)
+      : row.purpose === appleLinkGooglePurpose
+        ? await unseal<AppleLinkGoogleState>(row.payload, appleLinkGooglePurpose, c.env.TOKEN_ENCRYPTION_KEYS)
+        : row.purpose === accountFreshGooglePurpose
+          ? await unseal<AccountFreshGoogleState>(row.payload, accountFreshGooglePurpose, c.env.TOKEN_ENCRYPTION_KEYS)
+        : await unseal<LoginState>(row.payload, loginPurpose, c.env.TOKEN_ENCRYPTION_KEYS);
     if ('link' in stored) throw new HTTPException(400, { message: 'Start a new Google sign-in to continue.' });
-    if (stored.browserHash !== await hash(getCookie(c, flowCookie(c.env)) ?? '')) throw new HTTPException(403, { message: 'Sign-in browser does not match.' });
-    returnTo = accountPage.safeParse(stored.returnTo).data;
-    websiteEditor = stored.websiteEditor;
+    if (row.purpose === accountFreshGooglePurpose) {
+      accountFreshState = stored as AccountFreshGoogleState;
+      if (accountFreshState.browserHash !== await hash(getCookie(c, accountFreshGoogleCookie(c.env)) ?? '')) {
+        throw new HTTPException(403, { message: 'Sign-in browser does not match.' });
+      }
+      accountFreshBrowserBound = true;
+      if (!nativeLoginEnabled(c.env)) throw new HTTPException(503, { message: 'Account reauthentication is unavailable.' });
+    } else if (row.purpose === appleLinkGooglePurpose) {
+      appleLinkState = stored as AppleLinkGoogleState;
+      if (appleLinkState.browserHash !== await hash(getCookie(c, appleLinkGoogleCookie(c.env)) ?? '')) {
+        throw new HTTPException(403, { message: 'Sign-in browser does not match.' });
+      }
+      appleLinkBrowserBound = true;
+      if (!nativeLoginEnabled(c.env)) throw new HTTPException(503, { message: 'Apple account linking is unavailable.' });
+    } else if (row.purpose === nativeLoginPurpose) {
+      nativeState = stored as NativeLoginState;
+      if (nativeState.browserHash !== await hash(getCookie(c, nativeFlowCookie(c.env)) ?? '')) {
+        throw new HTTPException(403, { message: 'Sign-in browser does not match.' });
+      }
+      nativeBrowserBound = true;
+      if (!nativeLoginEnabled(c.env)) throw new HTTPException(503, { message: 'Native sign-in is unavailable.' });
+    } else {
+      const webState = stored as LoginState;
+      if (webState.browserHash !== await hash(getCookie(c, flowCookie(c.env)) ?? '')) {
+        throw new HTTPException(403, { message: 'Sign-in browser does not match.' });
+      }
+      returnTo = accountPage.safeParse(webState.returnTo).data;
+      websiteEditor = webState.websiteEditor;
+    }
     const code = c.req.query('code');
     if (!code) { stage = 'request'; throw new HTTPException(400, { message: 'Sign-in was cancelled or could not be completed.' }); }
     stage = 'state';
     // A callback from the wrong browser must leave the original attempt usable.
     // Only one matching callback can consume the state and exchange the code.
     const consumed = await c.env.DB.prepare('DELETE FROM oauth_states WHERE state_hash=? AND purpose=? AND expires_at>? AND payload=? RETURNING state_hash')
-      .bind(stateHash, loginPurpose, now(), row.payload).first();
+      .bind(stateHash, row.purpose, now(), row.payload).first();
     if (!consumed) throw new HTTPException(400, { message: 'Sign-in expired. Please start again.' });
-    deleteCookie(c, flowCookie(c.env), cookieOptions(c.env));
+    const completedCookie = row.purpose === nativeLoginPurpose ? nativeFlowCookie(c.env)
+      : row.purpose === appleLinkGooglePurpose ? appleLinkGoogleCookie(c.env)
+        : row.purpose === accountFreshGooglePurpose ? accountFreshGoogleCookie(c.env) : flowCookie(c.env);
+    deleteCookie(c, completedCookie, cookieOptions(c.env));
     const config = loginConfig(c.env);
     stage = 'token_exchange';
     const response = await fetch(config.token, { method: 'POST', body: new URLSearchParams({ client_id: config.clientId, client_secret: config.clientSecret,
@@ -215,8 +329,47 @@ auth.get('/callback/google', async c => {
     const token = z.object({ id_token: z.string().min(1).max(32768) }).parse(JSON.parse(new TextDecoder().decode(await boundedBody(response, 262144))));
     stage = 'verify_identity';
     const identity = await verifyLoginToken(c.env, token.id_token, stored.nonce);
+    if (accountFreshState) {
+      stage = 'fresh_identity';
+      const fresh = await completeAccountFreshGoogle(c.env, accountFreshState, identity);
+      const callback = new URL('/ios/auth/callback', c.env.APP_ORIGIN);
+      callback.search = new URLSearchParams(fresh).toString();
+      return c.redirect(callback.toString(), 303);
+    }
+    if (appleLinkState) {
+      stage = 'link_identity';
+      const link = await completeAppleLinkGoogle(c.env, appleLinkState, identity);
+      const callback = new URL('/ios/auth/callback', c.env.APP_ORIGIN);
+      callback.search = new URLSearchParams(link).toString();
+      return c.redirect(callback.toString(), 303);
+    }
     stage = 'enrol';
-    const userId = await enrol(c.env, identity, stored.inviteHash);
+    const loginState = stored as LoginState | NativeLoginState;
+    if (nativeState?.inviteHash) {
+      const invited = await c.env.DB.prepare('SELECT organisation_id FROM invitations WHERE token_hash=? AND email=?')
+        .bind(nativeState.inviteHash, identity.email).first<{ organisation_id: string }>();
+      if (invited && !nativeOrganisationEnabled(c.env, invited.organisation_id)) {
+        throw new HTTPException(403, { message: 'This organisation is not enabled for the native app.' });
+      }
+    }
+    const userId = await enrol(c.env, identity, loginState.inviteHash);
+    if (nativeState) {
+      const memberships = await c.env.DB.prepare(`SELECT m.organisation_id FROM memberships m
+        JOIN organisations o ON o.id=m.organisation_id
+        WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`)
+        .bind(userId).all<{ organisation_id: string }>();
+      if (!memberships.results.some(row => nativeOrganisationEnabled(c.env, row.organisation_id))) {
+        throw new HTTPException(403, { message: 'This account is not enabled for the native app.' });
+      }
+      const exchangeCode = randomToken();
+      const exchange: NativeExchangeState = { userId, appChallenge: nativeState.appChallenge };
+      await c.env.DB.prepare('INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at) VALUES(?,?,?,?,?)')
+        .bind(await hash(exchangeCode), nativeExchangePurpose, null,
+          await seal(exchange, nativeExchangePurpose, c.env.TOKEN_ENCRYPTION_KEYS), now() + 60).run();
+      const callback = new URL('/ios/auth/callback', c.env.APP_ORIGIN);
+      callback.search = new URLSearchParams({ state: nativeState.nativeState, code: exchangeCode }).toString();
+      return c.redirect(callback.toString(), 303);
+    }
     const organisations = await c.env.DB.prepare(`SELECT m.organisation_id,e.enabled AS estate_enabled
       FROM memberships m JOIN organisations o ON o.id=m.organisation_id
       LEFT JOIN estate_settings e ON e.organisation_id=o.id
@@ -224,7 +377,8 @@ auth.get('/callback/google', async c => {
       .bind(userId).all<{ organisation_id: string; estate_enabled: number | null }>();
     if (!organisations.results.length) throw new HTTPException(403, { message: 'An active organisation invitation is required.' });
     const linkedRecord = returnTo ? accountRecordPage.exec(returnTo) : null;
-    const linkedOrganisation = linkedRecord?.[1] ?? linkedRecord?.[2];
+    const linkedOrganisation = linkedRecord?.[1] ?? linkedRecord?.[2]
+      ?? (returnTo ? conversationHandoff(returnTo)?.organisationId : undefined);
     const organisation = linkedOrganisation
       ? organisations.results.find(org => org.organisation_id === linkedOrganisation)
       : organisations.results.length === 1 ? organisations.results[0] : undefined;
@@ -233,8 +387,8 @@ auth.get('/callback/google', async c => {
     stage = 'issue_session';
     const session = randomToken();
     const sessionHash = await hash(session);
-    const saved = await c.env.DB.prepare(`INSERT INTO sessions(token_hash,user_id,organisation_id,expires_at,created_at)
-      SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM memberships m JOIN organisations o ON o.id=m.organisation_id WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL AND (? IS NULL OR m.organisation_id=?)) RETURNING token_hash`)
+    const saved = await c.env.DB.prepare(`INSERT INTO sessions(token_hash,user_id,organisation_id,expires_at,created_at,token_kind)
+      SELECT ?,?,?,?,?, 'browser' WHERE EXISTS(SELECT 1 FROM memberships m JOIN organisations o ON o.id=m.organisation_id WHERE m.user_id=? AND m.status='active' AND o.deleted_at IS NULL AND (? IS NULL OR m.organisation_id=?)) RETURNING token_hash`)
       .bind(sessionHash, userId, organisationId, now() + 8 * 3600, now(), userId, organisationId, organisationId).first();
     if (!saved) throw new HTTPException(403, { message: 'Organisation access has been removed.' });
     await audit(c.env, 'login', 'success', { userId, organisationId });
@@ -251,6 +405,24 @@ auth.get('/callback/google', async c => {
     // Stage metadata makes production failures diagnosable without logging codes,
     // identity claims, encrypted state, secrets or provider response bodies.
     console.error(JSON.stringify({ event: 'auth_callback_failed', stage, category: error instanceof Error ? error.name : 'Unknown' }));
+    if (accountFreshState && accountFreshBrowserBound) {
+      deleteCookie(c, accountFreshGoogleCookie(c.env), cookieOptions(c.env));
+      const callback = new URL('/ios/auth/callback', c.env.APP_ORIGIN);
+      callback.search = new URLSearchParams({ state: accountFreshState.nativeState, error: 'sign_in_failed' }).toString();
+      return c.redirect(callback.toString(), 303);
+    }
+    if (appleLinkState && appleLinkBrowserBound) {
+      deleteCookie(c, appleLinkGoogleCookie(c.env), cookieOptions(c.env));
+      const callback = new URL('/ios/auth/callback', c.env.APP_ORIGIN);
+      callback.search = new URLSearchParams({ state: appleLinkState.nativeState, error: 'sign_in_failed' }).toString();
+      return c.redirect(callback.toString(), 303);
+    }
+    if (nativeState && nativeBrowserBound) {
+      deleteCookie(c, nativeFlowCookie(c.env), cookieOptions(c.env));
+      const callback = new URL('/ios/auth/callback', c.env.APP_ORIGIN);
+      callback.search = new URLSearchParams({ state: nativeState.nativeState, error: 'sign_in_failed' }).toString();
+      return c.redirect(callback.toString(), 303);
+    }
     if (websiteEditor) return c.redirect(websiteEditorErrorUrl(c.env, websiteEditor, 'sign_in_failed'), 303);
     if (c.req.header('accept')?.includes('text/html')) {
       const target = new URL(returnTo && accountRecordPage.test(returnTo) ? '/account' : accountURL, c.env.APP_ORIGIN);
@@ -265,6 +437,38 @@ auth.get('/callback/google', async c => {
     }
     throw error;
   }
+});
+
+auth.post('/native/token', async c => {
+  if (!loginConfigured(c.env) || !nativeLoginEnabled(c.env)) {
+    throw new HTTPException(503, { message: 'Native sign-in is unavailable.' });
+  }
+  const input = z.object({ code: nativeStateToken, codeVerifier: pkceVerifier })
+    .strict().parse(await boundedJson(c.req.raw, 4096));
+  const codeHash = await hash(input.code);
+  const row = await c.env.DB.prepare('SELECT payload FROM oauth_states WHERE state_hash=? AND purpose=? AND expires_at>?')
+    .bind(codeHash, nativeExchangePurpose, now()).first<{ payload: string }>();
+  if (!row) throw new HTTPException(400, { message: 'The native sign-in exchange expired. Start again.' });
+  const exchange = await unseal<NativeExchangeState>(row.payload, nativeExchangePurpose, c.env.TOKEN_ENCRYPTION_KEYS);
+  if (exchange.appChallenge !== await hash(input.codeVerifier)) {
+    throw new HTTPException(403, { message: 'The native sign-in exchange could not be verified.' });
+  }
+  const consumed = await c.env.DB.prepare(`DELETE FROM oauth_states
+    WHERE state_hash=? AND purpose=? AND expires_at>? AND payload=? RETURNING state_hash`)
+    .bind(codeHash, nativeExchangePurpose, now(), row.payload).first();
+  if (!consumed) throw new HTTPException(400, { message: 'The native sign-in exchange expired. Start again.' });
+  const credentials = await issueNativeSession(c.env, exchange.userId);
+  const selected = await c.env.DB.prepare(`SELECT organisation_id FROM sessions
+    WHERE token_kind='ios' AND user_id=? AND device_id=?`).bind(exchange.userId, credentials.deviceId)
+    .first<{ organisation_id: string | null }>();
+  try {
+    await audit(c.env, 'login', 'success', { userId: exchange.userId, organisationId: selected?.organisation_id ?? null });
+  } catch (error) {
+    await c.env.DB.prepare(`DELETE FROM sessions WHERE token_kind='ios' AND user_id=? AND device_id=?`)
+      .bind(exchange.userId, credentials.deviceId).run();
+    throw error;
+  }
+  return c.json(credentials);
 });
 auth.post('/logout', authenticated, async c => {
   const p = c.get('principal');

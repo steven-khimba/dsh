@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { handleTodoProactiveRequest } from '../apps/gateway/src/todo-proactive.js';
-import type { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
+import { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
+import { database } from './helpers.js';
 
 function harness() {
   const data = new Map<string, string>();
@@ -21,6 +22,53 @@ function harness() {
 }
 
 describe('proactive To-Do owner', () => {
+  it('pages eligible receipts at the same timestamp across storage batches', async () => {
+    const { call, data } = harness();
+    const ids = Array.from({ length: 104 }, (_, index) =>
+      `95c5348c-ca18-490f-a572-${String(index + 1).padStart(12, '0')}`);
+    const createdAt = Date.now() - 1000;
+    for (const id of ids) {
+      const taskId = crypto.randomUUID();
+      data.set(`proactive:receipt:${id}`, JSON.stringify({ id, taskId, sessionId: 'root', rootSessionId: 'root',
+        fingerprint: 'test', before: null, afterRevision: 1, createdAt, undone: false }));
+      data.set(`task:${taskId}`, JSON.stringify({ id: taskId, title: 'Call', revision: 1 }));
+    }
+    const discovered: string[] = [];
+    let next: string | null = null;
+    do {
+      const query = new URLSearchParams({ projection: 'native' });
+      if (next) query.set('cursor', next);
+      const page = await call(`/proactive/recent?${query}`, 'GET', undefined, false);
+      const result = await page.json() as { nextCursor: string | null; changes: { receiptId: string; afterRevision: number }[] };
+      expect(result.changes.length).toBeLessThanOrEqual(10);
+      expect(result.changes.every(change => change.afterRevision === 1)).toBe(true);
+      discovered.push(...result.changes.map(change => change.receiptId));
+      next = result.nextCursor;
+      expect(discovered.length).toBeLessThanOrEqual(ids.length);
+    } while (next);
+    expect(discovered).toEqual(ids.reverse());
+  });
+
+  it('restores a larger task at the metadata limit by releasing the old snapshot first', async () => {
+    const db = database();
+    const store = new WorkspaceStore(db.storage as unknown as ConstructorParameters<typeof WorkspaceStore>[0]);
+    const actor = { sessionId: 'root', rootSessionId: 'root', callId: 'tool', rootCallId: 'tool', turnStartSeq: 0 };
+    const call = (path: string, value?: unknown) => handleTodoProactiveRequest(new Request(`https://office.internal/todo${path}`, {
+      method: 'POST', ...(value === undefined ? {} : { body: JSON.stringify(value) }),
+    }), store, actor);
+    const notes = 'Initial details '.repeat(100);
+    const created = await call('/proactive', { operation: 'create', requestId: crypto.randomUUID(), title: 'Arrange the viewing', notes });
+    const { task } = await created.json() as { task: { id: string } };
+    const requestId = crypto.randomUUID();
+    const changed = await call('/proactive', { operation: 'update', requestId, taskId: task.id, expectedRevision: 1, notes: '' });
+    expect(changed.status).toBe(200);
+    db.raw.exec('UPDATE office_metadata_quota SET bytes=268435456 WHERE id=1');
+    // The existing Work tool may still perform undo when the user requests it.
+    expect(await (await call(`/proactive/${requestId}/undo`)).json()).toEqual({ undone: true });
+    const raw = store.todoTransaction(records => records.get(`task:${task.id}`));
+    expect(JSON.parse(raw!) as unknown).toMatchObject({ notes, revision: 3 });
+  });
+
   it('enforces preference and idempotently captures an interactive commitment', async () => {
     const { call } = harness();
     const input = { operation: 'create', requestId: crypto.randomUUID(), title: 'Call the seller' };
@@ -56,6 +104,8 @@ describe('proactive To-Do owner', () => {
     const first = await (await call('/proactive', 'POST', { operation: 'create', requestId, title: 'Arrange viewing' })).json() as { task: { id: string; revision: number } };
     const taskKey = `task:${first.task.id}`;
     const task = JSON.parse(data.get(taskKey)!) as { revision: number };
+    expect((await call(`/proactive/${requestId}/undo?projection=native`, 'POST', {})).status).toBe(403);
+    expect(data.has(taskKey)).toBe(true);
     data.set(taskKey, JSON.stringify({ ...task, revision: 2 }));
     expect((await call(`/proactive/${requestId}/undo`, 'POST', undefined, false)).status).toBe(409);
     data.set(taskKey, JSON.stringify(task));

@@ -15,7 +15,7 @@ describe('runtime shared-email task links', () => {
     const accountB = await hash('second-account-session');
     const grantA = await hash('workspace-grant-a');
     const grantB = await hash('workspace-grant-b');
-    db.raw.prepare('INSERT INTO sessions VALUES(?,?,?,?,?)').run(accountB, 'alice', 'org-a', now() + 3600, now());
+    db.raw.prepare('INSERT INTO sessions(token_hash,user_id,organisation_id,expires_at,created_at) VALUES(?,?,?,?,?)').run(accountB, 'alice', 'org-a', now() + 3600, now());
     const addGrant = (grant: string, account: string) => db.raw.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,NULL)').run(grant, row.id, account, now() + 3600);
     addGrant(grantA, accountA);
     addGrant(grantB, accountB);
@@ -63,7 +63,7 @@ describe('runtime shared-email task links', () => {
     });
     expect((await create()).status).toBeGreaterThanOrEqual(400);
     expect(fetch).toHaveBeenCalledTimes(2);
-    db.raw.prepare('INSERT INTO sessions VALUES(?,?,?,?,?)').run(accountB, 'alice', 'org-a', now() + 3600, now());
+    db.raw.prepare('INSERT INTO sessions(token_hash,user_id,organisation_id,expires_at,created_at) VALUES(?,?,?,?,?)').run(accountB, 'alice', 'org-a', now() + 3600, now());
     addGrant(grantB, accountB);
     fetch.mockImplementationOnce(async () => {
       db.raw.prepare('UPDATE estate_settings SET email_addresses_json=? WHERE organisation_id=?').run('[]', 'org-a');

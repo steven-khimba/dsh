@@ -84,6 +84,10 @@ const expectedIndexes = [
   'office_drafts_expiry',
   'one_active_workspace',
   'sessions_expiry',
+  'sessions_ios_access',
+  'sessions_ios_device',
+  'sessions_ios_previous_refresh',
+  'sessions_ios_refresh',
 ];
 
 function freshDatabase() {
@@ -148,8 +152,10 @@ describe('greenfield database schema', () => {
     const raw = freshDatabase();
     expect(columns(raw, 'organisations')).toEqual(['id', 'name', 'daily_model_requests', 'created_at', 'deleted_at']);
     expect(columns(raw, 'memberships')).toEqual(['organisation_id', 'user_id', 'role', 'status']);
-    expect(columns(raw, 'sessions')).toEqual(['token_hash', 'user_id', 'organisation_id', 'expires_at', 'created_at']);
-    expect(columns(raw, 'user_preferences')).toEqual(['user_id', 'appearance', 'updated_at']);
+    expect(columns(raw, 'sessions')).toEqual(['token_hash', 'user_id', 'organisation_id', 'expires_at', 'created_at',
+      'token_kind', 'device_id', 'access_hash', 'access_expires_at', 'refresh_hash', 'absolute_expires_at',
+      'previous_refresh_hash', 'refresh_request_id', 'refresh_recovery_until', 'refresh_recovery_payload', 'last_used_at']);
+    expect(columns(raw, 'user_preferences')).toEqual(['user_id', 'appearance', 'updated_at', 'native_ai_consent_version', 'native_ai_consented_at']);
     expect(columns(raw, 'invitations')).toContain('redemption_id');
     expect(columns(raw, 'workspace_tickets')).toContain('launch_intent');
     expect(columns(raw, 'workspace_sessions')).toContain('launch_intent');
@@ -173,8 +179,12 @@ describe('greenfield database schema', () => {
   it('keeps sign-in identities distinct from Google and Microsoft office connectors', () => {
     const raw = freshDatabase();
     raw.exec("INSERT INTO users VALUES('person','person@example.com','Person',1)");
-    raw.exec("INSERT INTO login_identities VALUES('google','https://accounts.google.com','subject','person',1)");
-    expect(() => raw.exec("INSERT INTO login_identities VALUES('microsoft','https://login.microsoftonline.com','subject','person',1)")).toThrow();
+    raw.exec(`INSERT INTO login_identities(provider,issuer,subject,user_id,created_at)
+      VALUES('google','https://accounts.google.com','subject','person',1)`);
+    raw.exec(`INSERT INTO login_identities(provider,issuer,subject,user_id,created_at,provider_credential_encrypted)
+      VALUES('apple','https://appleid.apple.com','apple-subject','person',1,'sealed-credential')`);
+    expect(() => raw.exec(`INSERT INTO login_identities(provider,issuer,subject,user_id,created_at)
+      VALUES('microsoft','https://login.microsoftonline.com','subject','person',1)`)).toThrow();
     raw.exec(`INSERT INTO connections VALUES
       ('google-connection','org','person','google','subject','person@example.com','scope','connected',1,1,1),
       ('microsoft-connection','org','person','microsoft','subject','person@example.com','scope','connected',1,1,1)`);

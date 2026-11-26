@@ -37,6 +37,9 @@ There is no billing or public signup flow. No mail-send, calendar-write or conne
 
 ## Local development
 
+Put the [pinned SwiftLint version](apps/ios/README.md#lint) on your PATH before
+running the repository checks.
+
 ```sh
 npm ci
 python3 -m venv .venv
@@ -51,7 +54,7 @@ CI, the runtime base image and the project runner pin Node 27.0.0-alpha.0.1.1. T
 
 Run `npm run db:local` once per fresh local D1 database.
 
-`npm run lint` runs ESLint and the pinned Ruff version. Lint failures block `npm run check`, CI and deployment. ESLint also fails on warnings. TypeScript checks include unhandled promises, async callbacks in synchronous APIs, incomplete switches, deprecated APIs and explicit `any` in production; gateway and package code also checks unsafe assignments, member access, arguments, calls and returns. Runtime, scripts and shared JavaScript have type-aware promise checks. `npm run typecheck:javascript` typechecks the repository JavaScript, checks source coverage, and is included in `npm run typecheck`. Runtime JavaScript also checks implicit types, except for the estate server, which remains under the general JavaScript check while its typing is completed. JavaScript uses browser or Node globals according to where it runs. Ruff checks Python imports, common bugs, security issues, async code and timezone handling against the runtime's Python 3.15 target.
+`npm run lint` runs the file and style checks, ESLint, Ruff and SwiftLint. Lint failures block `npm run check`, CI and deployment. ESLint and SwiftLint also fail on warnings. TypeScript checks include unhandled promises, async callbacks in synchronous APIs, incomplete switches, deprecated APIs and explicit `any` in production; gateway and package code also checks unsafe assignments, member access, arguments, calls and returns. Runtime, scripts and shared JavaScript have type-aware promise checks. `npm run typecheck:javascript` typechecks the repository JavaScript, checks source coverage, and is included in `npm run typecheck`. Runtime JavaScript also checks implicit types, except for the estate server, which remains under the general JavaScript check while its typing is completed. JavaScript uses browser or Node globals according to where it runs. Ruff checks Python imports, common bugs, security issues, async code and timezone handling against the runtime's Python 3.15 target.
 
 ESLint rejects inline configuration and the Ruff check ignores source-level suppressions. Keep any necessary exceptions in the relevant root lint configuration, scoped to the affected files and rules, with a reason. The explicit `any` exception is limited to test files.
 

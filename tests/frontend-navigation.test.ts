@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { destinationOrganisation, resolveAccountLocation } from "../apps/frontend/src/navigation.js";
+import { conversationHandoff, destinationOrganisation, resolveAccountLocation } from "../apps/frontend/src/navigation.js";
 
 const access = { agencyExperience: true, peopleEnabled: true, crmScope: "full" as const, settingsElevated: true };
 describe("frontend account navigation", () => {
+  it('keeps exact conversation handoffs scoped to their encoded organisation', () => {
+    const organisation = Buffer.from('org:one').toString('base64url');
+    const session = Buffer.from('work/session-one').toString('base64url');
+    const hash = `#work/conversation/${organisation}/${session}`;
+    expect(conversationHandoff(hash)).toEqual({ organisationId: 'org:one', sessionId: 'work/session-one' });
+    expect(destinationOrganisation(hash)).toBe('org:one');
+    expect(resolveAccountLocation(hash, access)).toEqual({ section: 'work', hash, redirected: false });
+    expect(conversationHandoff('#work/conversation/not%2Fsafe/session')).toBeUndefined();
+    expect(conversationHandoff('#work/conversation/b3JnLWE')).toBeUndefined();
+  });
   it("keeps Full CRM register links inside Properties and scopes their record routes", () => {
     const detail = "#properties/valuations/org-a/case-a";
     const prefill = "#properties/prospects/new/aab9af0d-a615-4cf8-a19c-a6014ce6cc41";

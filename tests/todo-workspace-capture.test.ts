@@ -74,7 +74,8 @@ describe('workspace message capture', () => {
       expect(page.messages.length).toBeLessThanOrEqual(20);
       found.push(...page.messages);
     }
-    expect(found).toHaveLength(62);
+    expect(found).toHaveLength(61);
+    expect(found.map(item => item.sequence)).not.toContain(1);
     expect(found.map(item => item.sequence)).not.toContain(30);
     expect(found.map(item => item.sequence)).not.toContain(31);
     expect(found.map(item => item.sequence)).not.toContain(32);
@@ -88,6 +89,7 @@ describe('workspace message capture', () => {
       body: JSON.stringify({ title: 'Follow up', sources: [{ type: 'message', id, parentId: 'history-one' }] }),
     }), env);
     expect((await add('30')).status).toBe(403);
+    expect((await add('1')).status).toBe(403);
     expect((await add('31')).status).toBe(403);
     expect((await add('32')).status).toBe(403);
     expect((await add('0')).status).toBe(201);
@@ -115,7 +117,7 @@ describe('workspace message capture', () => {
     const b = await createWorkspaceFixture({ initialise: false });
     a.env.WORKSPACE_ROUTING = 'subdomain';
     b.env.DB = a.env.DB;
-    const bob = await privateWorkspace(a.env, { userId: 'bob', organisationId: 'org-b', email: 'bob@example.com', name: 'Bob', sessionHash: 'unused' });
+    const bob = await privateWorkspace(a.env, { userId: 'bob', organisationId: 'org-b' });
     await b.workspace.initialise(bob.id);
     a.env.WORKSPACES.getByName = vi.fn((id: string) => id === a.row.id ? a.workspace : b.workspace) as never;
     const runtime = (path: string, body: unknown) => b.workspace.runtimeRequest(new Request(`http://office.internal${path}`, {

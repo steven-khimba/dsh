@@ -1,11 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent';
+import type {} from '@deepseek-ai/dsh-agent-preset-registry';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import { scopeOf } from '@deepseek-ai/dsh-scope';
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session';
 import type {} from '@deepseek-ai/dsh-host-webserver';
 import type {} from '@deepseek-ai/dsh-system-prompt';
-import { installLiveVoiceTools } from './live-voice-tools.js';
+import { installLiveVoiceTools, type LiveVoiceQuestion } from './live-voice-tools.js';
 import type { LiveVoiceHandoff } from './live-voice-workflows.js';
 import { VolatileSessionLimitError, type RemotePersistence } from './persistence.js';
 
@@ -25,13 +27,21 @@ const START_TIMEOUT_MS = 60 * 1_000;
 // transcript indefinitely.
 const SESSION_LIFETIME_MS = 13 * 60 * 1_000;
 
-interface LiveVoiceTurnResult { text: string; handoffs: LiveVoiceHandoff[]; }
+export type LiveVoiceProgressStage = 'checking_property' | 'looking_up_eircode' | 'checking_comparables' | 'preparing_review';
+interface LiveVoiceTurnResult { text: string; handoffs: LiveVoiceHandoff[]; questions?: LiveVoiceQuestion[]; }
+interface LiveVoiceTurnState {
+  readonly text: string;
+  readonly result: Promise<LiveVoiceTurnResult>;
+  eventOffset?: number;
+  finished: boolean;
+}
 interface LiveVoiceRecord {
   readonly id: string;
   readonly handle: AgentHandle;
   readonly agent: Agent;
-  readonly turns: Map<string, { text: string; result: Promise<LiveVoiceTurnResult> }>;
+  readonly turns: Map<string, LiveVoiceTurnState>;
   handoffTarget?: LiveVoiceHandoff[];
+  questionTarget?: LiveVoiceQuestion[];
   chain: Promise<void>;
   pending: number;
   ended: boolean;
@@ -91,6 +101,23 @@ function responseText(events: readonly SessionEvent[], from: number): string {
   }
   if (!parts.length) throw new LiveVoiceRuntimeError(502, 'Reagent did not produce a spoken reply.');
   return parts.join('\n\n');
+}
+
+function progressStage(events: readonly SessionEvent[]): LiveVoiceProgressStage | undefined {
+  let stage: LiveVoiceProgressStage | undefined;
+  for (const event of events) {
+    if (event.type !== 'tool/call') continue;
+    if (event.data.name === 'estate_valuation_property_search') stage = 'checking_property';
+    else if (event.data.name === 'lookup_eircode') stage = 'looking_up_eircode';
+    else if (event.data.name === 'estate_valuation_search_price_register') {
+      try {
+        const args: unknown = JSON.parse(event.data.arguments);
+        stage = args && typeof args === 'object' && 'eircode' in args ? 'looking_up_eircode' : 'checking_comparables';
+      } catch { stage = 'checking_comparables'; }
+    } else if (event.data.name === 'estate_valuation_check_price_register') stage = 'checking_comparables';
+    else if (event.data.name === 'prepare_voice_task' || event.data.name === 'open_voice_workflow') stage = 'preparing_review';
+  }
+  return stage;
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -173,6 +200,7 @@ export class LiveVoiceRuntime {
     }, START_TIMEOUT_MS);
     timeout.unref();
     const handoffs: LiveVoiceHandoff[] = [];
+    const questions: LiveVoiceQuestion[] = [];
     let handle: AgentHandle | undefined;
     let creation: Promise<AgentHandle> | undefined;
     try {
@@ -187,15 +215,25 @@ export class LiveVoiceRuntime {
         },
         meta: { cwd: process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace' },
         setup: async (agentCtx) => {
+          await agentCtx.get('agentPresets')?.mount(agentCtx);
           agentCtx.systemPrompt.section({
             name: 'office:temporary-live-voice',
             order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX') + 1,
             interpolate: false,
-            text: 'This is a temporary spoken Reagent conversation. Be concise and natural aloud. Never claim an action was saved unless an owning tool returned verified success. Use prepare_voice_task for durable agent-driven work such as files or schedules, open_voice_workflow for actions that belong on an owning screen, and prepare_voice_todo for a personal task. These handoffs require user review and do not mean the action is saved. Do not read raw links aloud.',
+            text: [
+              'This is a temporary spoken Reagent conversation for estate agency work. Help with property sales and lettings, valuations, listings, viewings, marketing, agency records, communications, calendars, files and tasks. Briefly decline unrelated requests without calling tools. For a mixed request, handle only the estate agency part.',
+              'Be concise and natural aloud. Every model-invocable skill enabled in this tenant’s Workspace is available through the skill tool. Load the applicable skill for an in-scope request before acting. Keep the same agency and user scope.',
+              'For valuation analysis, load property-valuation and use verified property and comparable evidence. Use trusted CRM context when the conversation is bound to a property, or a unique exact CRM Eircode match otherwise. For an Eircode address lookup, use lookup_eircode and report the source or the unresolved result.',
+              'When the property-valuation skill needs unresolved intake answers, use ask_voice_question instead of ask_user_question. Ask only missing material questions, in the skill’s order, and retain the caller’s answers in later turns.',
+              'If a skill requires tools unavailable in voice or work such as drafting a valuation report, use prepare_voice_task and name the skill in the task. Use open_voice_workflow for review in an owning screen and prepare_voice_todo for a personal task. Never claim a handoff started work or saved a record. Do not read raw links aloud.',
+            ].join('\n'),
           });
           installLiveVoiceTools(agentCtx, handoff => {
             if (handoffs.length >= MAX_HANDOFFS) throw new Error('This voice turn already offered the maximum number of handoffs.');
             handoffs.push(handoff);
+          }, scopeOf(agentCtx), asked => {
+            if (questions.length + asked.length > 3) throw new Error('This voice turn already asked the maximum number of questions.');
+            questions.push(...asked);
           });
         },
       });
@@ -209,6 +247,7 @@ export class LiveVoiceRuntime {
         id: voiceId, handle, agent: handle.agent, turns: new Map(), chain: Promise.resolve(), pending: 0,
         ended: false, stopped: false, disposed: false,
         handoffTarget: handoffs,
+        questionTarget: questions,
         ...(sourceContext ? { sourceContext } : {}),
       };
       record.expiry = setTimeout(() => { this.expire(record).catch(() => {}); }, SESSION_LIFETIME_MS);
@@ -251,13 +290,22 @@ export class LiveVoiceRuntime {
     if (record.ended) throw new LiveVoiceRuntimeError(409, 'Live voice has ended.');
     if (record.turns.size >= MAX_TURNS) throw new LiveVoiceRuntimeError(429, 'Live voice turn limit reached.');
     record.pending += 1;
+    let resolveOutcome!: (value: LiveVoiceTurnResult) => void;
+    let rejectOutcome!: (reason: unknown) => void;
     const result = new Promise<LiveVoiceTurnResult>((resolve, reject) => {
-      record.chain = record.chain.catch(() => {}).then(async () => {
+      resolveOutcome = resolve;
+      rejectOutcome = reject;
+    });
+    const state: LiveVoiceTurnState = { text, result, finished: false };
+    record.chain = record.chain.catch(() => {}).then(async () => {
         if (record.stopped) throw new LiveVoiceRuntimeError(409, 'Live voice has stopped.');
         const before = (await this.persistence.readVolatileEvents(record.id)).length;
+        state.eventOffset = before;
         if (record.stopped) throw new LiveVoiceRuntimeError(409, 'Live voice has stopped.');
         const handoffs = record.handoffTarget ?? [];
         handoffs.length = 0;
+        const questions = record.questionTarget ?? [];
+        questions.length = 0;
         const sourceContext = record.sourceContext;
         record.sourceContext = undefined;
         const prompt = sourceContext
@@ -266,7 +314,8 @@ export class LiveVoiceRuntime {
         record.agent.followup(createUserMessage({ content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }));
         await record.agent.whenIdle();
         const events = await this.persistence.readVolatileEvents(record.id);
-        resolve({ text: responseText(events, before), handoffs: [...handoffs] });
+        resolveOutcome({ text: responseText(events, before), handoffs: [...handoffs],
+          ...(questions.length ? { questions: [...questions] } : {}) });
       }).catch(async (error: unknown) => {
         if (error instanceof VolatileSessionLimitError || this.persistence.isVolatileSessionFailed(record.id)) {
           record.ended = true;
@@ -275,14 +324,27 @@ export class LiveVoiceRuntime {
           catch { /* Cancellation still aborts its driver in a finally path. */ }
           await record.agent.whenIdle().catch(() => {});
           await this.destroy(record).catch(() => {});
-          reject(new LiveVoiceRuntimeError(413, 'Live voice memory limit reached.'));
+          rejectOutcome(new LiveVoiceRuntimeError(413, 'Live voice memory limit reached.'));
           return;
         }
-        reject(error);
-      }).finally(() => { record.pending -= 1; });
-    });
-    record.turns.set(turnId, { text, result });
+        rejectOutcome(error);
+      }).finally(() => { state.finished = true; record.pending -= 1; });
+    record.turns.set(turnId, state);
     return result;
+  }
+
+  async progress(input: unknown): Promise<{ stage?: LiveVoiceProgressStage; done: boolean }> {
+    const body = object(input);
+    const voiceId = requiredString(body, 'voiceId');
+    const turnId = requiredString(body, 'turnId', 128);
+    if (!VOICE_ID.test(voiceId) || !TURN_ID.test(turnId)) throw new LiveVoiceRuntimeError(400, 'Live voice progress identity is invalid.');
+    const record = this.record(voiceId);
+    const turn = record.turns.get(turnId);
+    if (!turn) throw new LiveVoiceRuntimeError(404, 'Live voice turn is unavailable.');
+    if (turn.eventOffset === undefined) return { done: turn.finished };
+    const events = await this.persistence.readVolatileEvents(record.id);
+    const stage = progressStage(events.slice(turn.eventOffset));
+    return { ...(stage ? { stage } : {}), done: turn.finished };
   }
 
   async end(input: unknown): Promise<{ ok: true; draining: boolean }> {
@@ -321,8 +383,10 @@ export class LiveVoiceRuntime {
     }
     const record = this.records.get(voiceId);
     if (!record) {
-      if (this.completed.has(voiceId)) return { ok: true };
-      throw new LiveVoiceRuntimeError(404, 'Live voice session is unavailable.');
+      // Stop and Start cross the private bridge independently. Fence a Start
+      // that may still be in transit even if it has not registered locally.
+      this.completed.set(voiceId, Date.now() + COMPLETION_TTL_MS);
+      return { ok: true };
     }
     record.ended = true;
     record.stopped = true;
@@ -408,7 +472,12 @@ export function installLiveVoiceRuntime(ctx: Context, persistence: RemotePersist
   const runtime = new LiveVoiceRuntime(ctx, persistence);
   const routes = new Map<string, (input: unknown) => Promise<unknown>>([
     ['/__office/live-voice/start', input => runtime.start(input)],
-    ['/__office/live-voice/turn', input => runtime.turn(input)],
+    ['/__office/live-voice/turn', async input => {
+      const reply = await runtime.turn(input);
+      // Older gateways strictly decode the original two-field result.
+      return object(input).intakeQuestions === true ? reply : { text: reply.text, handoffs: reply.handoffs };
+    }],
+    ['/__office/live-voice/progress', input => runtime.progress(input)],
     ['/__office/live-voice/end', input => runtime.end(input)],
     ['/__office/live-voice/stop', input => runtime.stop(input)],
   ]);

@@ -9,7 +9,7 @@ import { boundedBody, integerLimit, now, hash, safeFilename, sha256Hex, privateF
 import { handleMcp } from './mcp.js';
 import { consumeModelRequest } from './db.js';
 import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from './model.js';
-import { attachmentDigestsInEvent } from './workspace-attachments.js';
+import { markUnreferencedWorkspaceAttachments } from './workspace-attachments.js';
 import { handleEstateRuntimeRequest, isValuationRegisterPath } from './estate-runtime-bridge.js';
 import { CurrentPropertyWorkUnavailable, currentPropertyWorkModelContext, handleCrmRuntimeRequest } from './crm-integration.js';
 import { estateDemoMail } from './email-mock.js';
@@ -17,10 +17,24 @@ import { validateRuntimeSharedTodoEmail } from './email.js';
 import { DEFAULT_MOCK_CALENDAR_PRESET, handleMockCalendarRequest, MOCK_CALENDAR_STORAGE_KEY } from './calendar-mock.js';
 import { guardedTodoStore, handleTodoRequest } from './todo.js';
 import { validateTodoSources, type TodoSource } from './todo-sources.js';
-import { resolveTodoWorkspaceSource, todoCaptureMessage } from './todo-workspace-sources.js';
+import { resolveTodoWorkspaceSource, todoMessagePageResponse } from './todo-workspace-sources.js';
+import { readNativeConversationHistory } from './native-workspace-history.js';
+import { readOwnedNativeConversationResult, type NativeConversationResultInput } from './native-workspace-results.js';
+import { nativeConversationSse } from './native-workspace-stream.js';
+import { activePromptAuthority, claimPromptReceipt, nativePromptInput, nativePromptNamespace, submitThroughPromptBridge,
+  nativeWorkspaceAccessActive, nativeWorkspaceAuthorised, type NativePromptInput } from './native-prompt.js';
+import { nativeError } from './native-errors.js';
+import { commitRuntimeNativeFork, forkThroughRuntime, type NativeForkInput } from './native-conversation-fork.js';
+import { commitRuntimeSessionCreation, createThroughRuntime, type NativeCreateInput } from './native-conversation-create.js';
+import { createTodoThroughRuntime, verifyNativeTodoLaunchProperty, type NativeTodoLaunchIntent } from './native-todo-conversation-launch.js';
+import { checkNativeRenameAdmission, renameThroughRuntime, type NativeRenameInput } from './native-conversation-rename.js';
+import { stopThroughRuntime, type NativeStopInput } from './native-conversation-stop.js';
+import { queueNeedsAI, queueThroughRuntime, type NativeQueueRequest } from './native-conversation-queue.js';
+import { nativeTokenPattern } from './native-sessions.js';
+import { clearConversationValuationHandoffs, clearWorkspaceValuationHandoffs, type NativeDeleteConfirmation } from './workspace-conversation-deletion.js';
 import { handleTodoProactiveRequest, type TodoActor } from './todo-proactive.js';
-import { handleTodoConversationRequest, handleTodoConversationReservation, handleTodoConversationReservationCancel, handleTodoConversationUnlink, deleteTodoSessionReferences } from './todo-conversations.js';
-import { pruneExpiredTodoReceipts, todoReceiptState, TODO_PROMPT_GRANT_RETENTION } from './todo-receipts.js';
+import { handleTodoConversationRequest, handleTodoConversationReservation, handleTodoConversationReservationCancel, handleTodoConversationUnlink, deleteTodoSessionReferences, readTodoConversations } from './todo-conversations.js';
+import { pruneExpiredTodoReceipts } from './todo-receipts.js';
 import { WorkspaceVoiceRuntime, type LiveVoiceLease } from './workspace-voice-runtime.js';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import {
@@ -273,10 +287,70 @@ export class Workspace extends WorkspaceVoiceRuntime {
   async todoMessagePage(sessionId: string, before?: number): Promise<Response> {
     await this.record();
     if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is unavailable', { status: 409 });
-    try {
-      const page = this.store.todoMessageEvents(sessionId, before);
-      return Response.json({ messages: page.events.flatMap(event => { const item = todoCaptureMessage(event); return item ? [item] : []; }), nextBefore: page.nextBefore }, { headers: { 'cache-control': 'private, no-store' } });
-    } catch { return Response.json({ error: 'Conversation is unavailable.' }, { status: 404, headers: { 'cache-control': 'private, no-store' } }); }
+    return todoMessagePageResponse(this.store, sessionId, before);
+  }
+  /** Read one native timeline page from this workspace's durable owner. */
+  async nativeConversationHistory(sessionId: string, before?: number, limit = 50) {
+    await this.record();
+    if (this.stopping || this.deleting || this.maintenanceOperations) return null;
+    return readNativeConversationHistory(this.store, sessionId, before, limit);
+  }
+  async nativeConversationResult(input: NativeConversationResultInput, metadataOnly = false): Promise<Response> {
+    await this.record();
+    return readOwnedNativeConversationResult(input, {
+      store: this.store, available: () => !this.stopping && !this.deleting && !this.maintenanceOperations,
+      read: (conversationId, referenceId) => this.propertyResult(conversationId, referenceId, metadataOnly),
+    }, metadataOnly);
+  }
+  /** Follow the pinned Harness session stream through one native-safe SSE projection. */
+  async nativeConversationStream(
+    conversationId: string,
+    sessionHash: string,
+    accessHash: string,
+    accessExpiresAt: number,
+    controls = false,
+  ): Promise<Response> {
+    if (!nativeTokenPattern.test(sessionHash) || !nativeTokenPattern.test(accessHash)
+      || !Number.isSafeInteger(accessExpiresAt) || accessExpiresAt <= now()) {
+      return nativeError(400, 'Invalid conversation stream request');
+    }
+    const workspace = await this.record().catch(() => null);
+    if (!workspace || !await nativeWorkspaceAccessActive(this.env, workspace, sessionHash, accessHash)) {
+      return nativeError(401, 'Sign in to continue');
+    }
+    const session = this.store.session(conversationId);
+    if (!session || session.header.origin === 'subagent' || session.header.blank === true
+      || isLiveVoiceIdentity(conversationId)) return nativeError(404, 'Conversation is unavailable');
+    if (this.stopping || this.deleting || this.maintenanceOperations) {
+      return nativeError(409, 'The workspace is unavailable');
+    }
+    await this.launch();
+    if (this.stopping || this.deleting || this.maintenanceOperations
+      || !await nativeWorkspaceAccessActive(this.env, workspace, sessionHash, accessHash)) {
+      return nativeError(401, 'Sign in to continue');
+    }
+    const upstream = await this.containerFetch(new Request('http://office.internal/__office/native-session-follow', {
+      headers: { upgrade: 'websocket', origin: 'http://office.internal' },
+    }), 8080);
+    if (upstream.status !== 101 || !upstream.webSocket) {
+      await upstream.body?.cancel();
+      return nativeError(503, 'Conversation updates are unavailable');
+    }
+    const authorised = async () => {
+      const current = await this.record().catch(() => null);
+      return current?.id === workspace.id
+        && await nativeWorkspaceAccessActive(this.env, workspace, sessionHash, accessHash);
+    };
+    return nativeConversationSse(upstream.webSocket, {
+      conversationId,
+      accessExpiresAt,
+      authorised,
+      resultReferences: () => this.store.propertyResults(conversationId),
+      controls, readEvent: sequence => this.store.readEvents(conversationId, sequence, 1)[0],
+      replacedSequences: sequences => this.store.replacedMessageSequences(conversationId, sequences),
+      onClose: close => { this.browserStreams.add(close); },
+      onClosed: close => { this.browserStreams.delete(close); },
+    });
   }
   private todoRunFence(sessionId: string): TodoRunFence {
     return { runtime: this.todoRunVersion, session: this.todoSessionVersions.get(sessionId) ?? 0 };
@@ -300,7 +374,7 @@ export class Workspace extends WorkspaceVoiceRuntime {
     const proactiveWrite = path === '/todo/proactive' && request.method === 'POST';
     const store = runVersion === undefined ? this.store : guardedTodoStore(this.store,
       () => Boolean(actor && this.todoRunFenceMatches(actor.sessionId, runVersion)) && !this.stopping && !this.deleting && (!proactiveWrite || Boolean(actor?.callId && actor.rootCallId && actor.turnStartSeq !== undefined && this.store.attestTodoCall(actor.sessionId, actor.turnStartSeq, actor.callId, actor.rootCallId))));
-    if (path === '/todo/preferences' || path === '/todo/proactive' || path === '/todo/proactive/recent' || /^\/todo\/proactive\/[0-9a-f-]+\/undo$/iu.test(path)) return handleTodoProactiveRequest(request, store, actor);
+    if (path === '/todo/preferences' || path === '/todo/proactive' || path === '/todo/proactive/recent' || /^\/todo\/proactive\/[0-9a-f-]+\/(?:undo|conversation)$/iu.test(path)) return handleTodoProactiveRequest(request, store, actor);
     const currentConversation = /^\/todo\/tasks\/([0-9a-f-]+)\/current-conversation$/iu.exec(path);
     if (currentConversation?.[1] && request.method === 'POST') {
       if (!actor) return new Response('A live conversation is required', { status: 403 });
@@ -311,6 +385,7 @@ export class Workspace extends WorkspaceVoiceRuntime {
       } catch { return new Response('Invalid conversation link', { status: 400 }); }
     }
     const conversation = /^\/todo\/tasks\/([0-9a-f-]+)\/conversations$/iu.exec(path);
+    if (conversation?.[1] && request.method === 'GET' && !actor) return readTodoConversations(request, store, conversation[1], workspace.id);
     if (conversation?.[1] && request.method === 'POST') {
       if (actor) return new Response('Use the active conversation', { status: 403 });
       return handleTodoConversationRequest(request, store, conversation[1]);
@@ -332,20 +407,66 @@ export class Workspace extends WorkspaceVoiceRuntime {
     return ['GET', 'HEAD'].includes(request.method) ? dispatch() : this.withTodoReceiptMaintenance(dispatch);
   }
   private async validateRuntimeTodoSharedEmail(workspace: WorkspaceRecord, actor: TodoActor, source: TodoSource, runVersion: TodoRunFence | undefined): Promise<boolean> {
-    const promptId = this.store.currentTurnPromptId(actor.rootSessionId);
-    if (!promptId || !source.parentId?.startsWith('shared:')) return false;
-    const grantKey = `prompt-grant:${await hash(`${actor.rootSessionId}\u0000${promptId}`)}`;
-    const raw = this.store.todoTransaction(records => records.get(grantKey));
-    if (!raw) return false;
-    if (todoReceiptState(raw, TODO_PROMPT_GRANT_RETENTION) !== 'live') return false;
-    const binding = z.object({ sessionId: z.string().max(256), sessionHash: z.string().regex(/^[A-Za-z0-9_-]{43}$/), workspaceGrantHash: z.string().regex(/^[A-Za-z0-9_-]{43}$/), createdAt: z.number() }).strict().safeParse(JSON.parse(raw) as unknown);
-    if (!binding.success || binding.data.sessionId !== actor.rootSessionId) return false;
-    const { sessionHash, workspaceGrantHash } = binding.data;
-    if (!await this.browserAuthorised(sessionHash, workspaceGrantHash) || runVersion === undefined || !this.todoRunFenceMatches(actor.sessionId, runVersion) || this.stopping || this.deleting
-      || this.store.currentTurnPromptId(actor.rootSessionId) !== promptId) return false;
+    if (!source.parentId?.startsWith('shared:')) return false;
+    const binding = await activePromptAuthority(this.store, actor.rootSessionId);
+    if (!binding || runVersion === undefined) return false;
+    const { sessionHash, requestId } = binding;
+    const authorised = () => 'workspaceGrantHash' in binding
+      ? this.browserAuthorised(sessionHash, binding.workspaceGrantHash)
+      : this.nativeWorkspaceAuthorised(sessionHash);
+    if (!await authorised() || !this.todoRunFenceMatches(actor.sessionId, runVersion) || this.stopping || this.deleting
+      || this.store.currentTurnPromptId(actor.rootSessionId) !== requestId) return false;
     await validateRuntimeSharedTodoEmail(this.env, { userId: workspace.user_id, organisationId: workspace.organisation_id, sessionHash, email: '', name: '' }, source.parentId.slice('shared:'.length), source.id);
-    const stillAuthorised = await this.browserAuthorised(sessionHash, workspaceGrantHash);
-    return stillAuthorised && this.todoRunFenceMatches(actor.sessionId, runVersion) && !this.stopping && !this.deleting && this.store.currentTurnPromptId(actor.rootSessionId) === promptId;
+    const stillAuthorised = await authorised();
+    return stillAuthorised && this.todoRunFenceMatches(actor.sessionId, runVersion) && !this.stopping && !this.deleting && this.store.currentTurnPromptId(actor.rootSessionId) === requestId;
+  }
+
+  protected async nativeWorkspaceAuthorised(sessionHash: string, accessHash?: string): Promise<boolean> {
+    const workspace = await this.record().catch(() => null);
+    return workspace !== null && await nativeWorkspaceAuthorised(this.env, workspace, sessionHash, accessHash);
+  }
+
+  async submitNativeMessage(input: NativePromptInput, sessionHash: string, accessHash: string): Promise<Response> {
+    const parsed = nativePromptInput.safeParse(input);
+    if (!parsed.success || !nativeTokenPattern.test(sessionHash) || !nativeTokenPattern.test(accessHash)) {
+      return nativeError(400, 'Invalid message request');
+    }
+    if (!await this.nativeWorkspaceAuthorised(sessionHash, accessHash)) return nativeError(401, 'Sign in to continue');
+    const session = this.store.session(parsed.data.conversationId);
+    if (!session || session.header.origin === 'subagent' || isLiveVoiceIdentity(parsed.data.conversationId)) {
+      return nativeError(404, 'Conversation is unavailable');
+    }
+    return submitThroughPromptBridge(this, parsed.data, () => this.nativeWorkspaceAuthorised(sessionHash, accessHash),
+      request => this.proxyWithAuthority(request, { kind: 'ios', sessionHash, accessHash }));
+  }
+  async createNativeConversation(input: NativeCreateInput, sessionHash: string, accessHash: string, todo?: NativeTodoLaunchIntent): Promise<Response> {
+    if (todo) return createTodoThroughRuntime(this, this.store, input, todo,
+      async property => verifyNativeTodoLaunchProperty(this.env, await this.record(), this.store, todo, property),
+      start => this.withTodoReceiptMaintenance(start), ...this.nativeConversationBridge(input.expectedWorkspaceId, sessionHash, accessHash));
+    return createThroughRuntime(this, input, id => this.store.sessionWasDeleted(id),
+      ...this.nativeConversationBridge(input.expectedWorkspaceId, sessionHash, accessHash),
+      id => this.store.session(id)?.eventCount, () => this.store.sessionCapacityReached());
+  }
+  async forkNativeConversation(input: NativeForkInput, sessionHash: string, accessHash: string): Promise<Response> {
+    return forkThroughRuntime(this, this.store, input, ...this.nativeConversationBridge(input.expectedWorkspaceId, sessionHash, accessHash),
+      async id => { if (this.env.TRACE_ARCHIVE) { await this.prepareTrace(id); await this.scheduleTraceDrain(); } });
+  }
+  async renameNativeConversation(input: NativeRenameInput, sessionHash: string, accessHash: string): Promise<Response> {
+    return renameThroughRuntime(this, input, this.store.session(input.conversationId)?.header,
+      ...this.nativeConversationBridge(input.expectedWorkspaceId, sessionHash, accessHash));
+  }
+  async stopNativeResponse(input: NativeStopInput, sessionHash: string, accessHash: string): Promise<Response> {
+    return stopThroughRuntime(this, input, this.store.session(input.conversationId)?.header,
+      ...this.nativeConversationBridge(input.expectedWorkspaceId, sessionHash, accessHash));
+  }
+  async nativeConversationQueue(input: NativeQueueRequest, sessionHash: string, accessHash: string): Promise<Response> {
+    return queueThroughRuntime(this, input, this.store.session(input.conversationId)?.header,
+      ...this.nativeConversationBridge(input.expectedWorkspaceId, sessionHash, accessHash, queueNeedsAI(input)));
+  }
+  private nativeConversationBridge(expectedWorkspaceId: string, sessionHash: string, accessHash: string, requireAI = false) {
+    const authority = { kind: 'ios-conversation' as const, sessionHash, accessHash, expectedWorkspaceId };
+    return [() => this.nativeConversationAccessActive(authority, requireAI),
+      (request: Request) => this.proxyWithAuthority(request, authority)] as const;
   }
   async deleteArtifact(id: string, version: number): Promise<boolean> {
     return this.withMaintenance(async () => {
@@ -362,66 +483,42 @@ export class Workspace extends WorkspaceVoiceRuntime {
       return true;
     });
   }
-  async deleteHistory(id: string) {
+  async deleteHistory(id: string, confirmation?: NativeDeleteConfirmation) {
     return this.withMaintenance(async () => {
+      const authorised = async () => {
+        if (!confirmation) return true;
+        const workspace = await this.record().catch(() => null);
+        return workspace?.id === confirmation.expectedWorkspaceId
+          && nativeWorkspaceAccessActive(this.env, workspace, confirmation.sessionHash, confirmation.accessHash);
+      };
+      if (!await authorised()) return 'unauthorised' as const;
+      if (confirmation && isLiveVoiceIdentity(id)) return 'hidden' as const;
       // Repeated or forged deletes must remain a cheap idempotent no-op. A
       // failed archive deletion keeps the local session, so this fence still
       // permits the retry path that completes a partial deletion.
-      if (!this.store.session(id)) return;
-      await this.record(); await this.stopWorkspace();
+      const session = this.store.session(id);
+      if (!session) return confirmation && this.store.sessionWasDeleted(id) ? 'already_deleted' as const : 'absent' as const;
+      if (confirmation) {
+        if (session.header.origin === 'subagent' || session.header.blank === true) return 'hidden' as const;
+        if (session.revision !== confirmation.expectedRevision) return 'conflict' as const;
+        const activeRun = await this.ctx.storage.transaction(tx => tx.get('run'));
+        if (activeRun || this.hasLiveVoiceActivity) return 'busy' as const;
+      }
+      await this.record();
+      await this.stopWorkspace();
+      // The runtime may have flushed new events before the stop completed.
+      if (confirmation && this.store.session(id)?.revision !== confirmation.expectedRevision) return 'conflict' as const;
       const archive = await this.traces();
       await this.scheduleTraceDrain();
+      if (!await authorised()) return 'unauthorised' as const;
       await archive.deleteSession(id);
-      const draftKey = `valuation-draft-session:${id}`;
-      await this.ctx.storage.transaction(async tx => {
-        const valuationId = await tx.get<string>(draftKey);
-        if (valuationId) {
-          const key = `valuation-draft:${valuationId}`;
-          if ((await tx.get<{ sessionId: string }>(key))?.sessionId === id) await tx.delete(key);
-          await tx.delete(draftKey);
-        }
-        const handoffKey = 'valuation-enquiry-handoffs';
-        const handoffs = await tx.get<Array<{ token: string; sessionId: string; expiresAt: number }>>(handoffKey);
-        if (handoffs?.some(handoff => handoff.sessionId === id)) {
-          const retained = handoffs.filter(handoff => handoff.sessionId !== id);
-          if (retained.length) await tx.put(handoffKey, retained);
-          else await tx.delete(handoffKey);
-        }
-      });
+      await clearConversationValuationHandoffs(this.ctx.storage, id);
       deleteTodoSessionReferences(this.store, id);
-      this.store.deleteSession(id);
+      await this.withChatDraftWrite(id, async () => { this.store.deleteSession(id); });
       await this.reconcileScheduleWake();
-      // Mark-and-sweep inside one synchronous transaction keeps the scan
-      // atomic without retaining every workspace digest in Durable Object
-      // memory. SQL writes are rolled back if a malformed historical event
-      // interrupts the scan, so ready attachments never become stranded in
-      // the transient marker state.
-      this.ctx.storage.transactionSync(() => {
-        this.ctx.storage.sql.exec(
-          "UPDATE office_artifacts SET status='retention-scan' WHERE kind='attachment' AND status='ready'",
-        );
-        let eventRowId = 0;
-        while (true) {
-          const rows = this.ctx.storage.sql.exec<{ row_id: number; event: string }>(
-            'SELECT rowid AS row_id,event FROM office_events WHERE rowid>? ORDER BY rowid LIMIT 16', eventRowId,
-          ).toArray();
-          if (!rows.length) break;
-          for (const row of rows) {
-            const event = JSON.parse(row.event) as unknown;
-            for (const digest of attachmentDigestsInEvent(event)) {
-              this.ctx.storage.sql.exec(
-                "UPDATE office_artifacts SET status='ready' WHERE kind='attachment' AND status='retention-scan' AND digest=?",
-                digest,
-              );
-            }
-          }
-          eventRowId = rows[rows.length - 1]!.row_id;
-        }
-        this.ctx.storage.sql.exec(
-          "UPDATE office_artifacts SET status='deleted' WHERE kind='attachment' AND status='retention-scan'",
-        );
-      });
+      markUnreferencedWorkspaceAttachments(this.ctx.storage);
       await this.purgeDeleted();
+      return 'deleted' as const;
     });
   }
   private withMaintenance<T>(operation: () => Promise<T>): Promise<T> {
@@ -487,14 +584,7 @@ export class Workspace extends WorkspaceVoiceRuntime {
     if (!owner) throw new Error('Workspace deletion owner is unavailable');
     const archive = this.traceArchive ?? new TraceArchive(this.ctx.storage, this.env.TRACE_ARCHIVE, { organisationId: owner.organisation_id, workspaceId });
     await archive.deleteAll();
-    for (const prefix of ['valuation-draft:', 'valuation-draft-session:']) {
-      while (true) {
-        const entries = await this.ctx.storage.list({ prefix, limit: 100 });
-        if (!entries.size) break;
-        await Promise.all([...entries.keys()].map(key => this.ctx.storage.delete(key)));
-      }
-    }
-    await this.ctx.storage.delete('valuation-enquiry-handoffs');
+    await clearWorkspaceValuationHandoffs(this.ctx.storage);
     await Promise.allSettled([...this.artifactWrites.values()]);
     this.ctx.storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE status<>'purged'");
     await this.purgeDeleted();
@@ -531,6 +621,9 @@ export class Workspace extends WorkspaceVoiceRuntime {
     if (!epoch || epoch !== await this.ctx.storage.get('epoch')) return new Response('Stale runtime', { status: 403 });
     const workspace = await this.record();
     const url = new URL(request.url); const path = url.pathname;
+    if (path === '/native-forks/commit' && request.method === 'POST') return commitRuntimeNativeFork(this, this.store, request,
+      async () => epoch === await this.ctx.storage.get('epoch') && !this.maintenanceOperations && !this.stopping && !this.deleting);
+    if (path === '/native-rename/authority' && request.method === 'POST') return checkNativeRenameAdmission(this, request);
     if (path.startsWith('/__office/') || path.startsWith('/__bridge/')) return new Response('Operation is not permitted', { status: 403 });
     const voiceToolId = request.headers.get('x-office-session-id');
     let voiceToolLease: LiveVoiceLease | undefined;
@@ -632,11 +725,13 @@ export class Workspace extends WorkspaceVoiceRuntime {
     if(epoch!==await this.ctx.storage.get('epoch'))return new Response('Stale runtime',{status:403});
     if (path === '/run/start') {
       const { sessionId, scheduled } = z.object({ sessionId: z.string(), scheduled: z.boolean().optional() }).parse(body);
+      if (this.maintenanceOperations) return Response.json({ error: 'Workspace maintenance is in progress.' }, { status: 409 });
       if (this.bindingSessions.has(sessionId)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
       const result = await this.ctx.storage.transaction(async tx => {
         if (epoch !== await tx.get('epoch') || this.stopping) return { status: 403, error: 'Runtime is no longer active' };
         if (this.bindingSessions.has(sessionId)) return { status: 409, error: 'This conversation is being linked to a property.' };
         const current = await tx.get<{ sessionId: string; startedAt: number; scheduled?: boolean }>('run');
+        if (this.maintenanceOperations) return { status: 409, error: 'Workspace maintenance is in progress.' };
         if (current && current.sessionId !== sessionId) {
           try { this.store.activeSessionBinding(current.sessionId, sessionId); }
           catch { return { status: 409, error: 'Another task is running. Stop it or wait for it to finish.' }; }
@@ -696,17 +791,20 @@ export class Workspace extends WorkspaceVoiceRuntime {
       return Response.json({ results: result });
     }
     if (path === '/sessions' && request.method === 'GET') return Response.json(this.store.listSessions());
-    if (path === '/sessions' && request.method === 'POST') return Response.json(this.store.createSession(body));
+    if (path === '/sessions' && request.method === 'POST') return commitRuntimeSessionCreation(this, body,
+      async () => epoch === await this.ctx.storage.get('epoch') && !this.stopping && !this.deleting, value => this.store.createSession(value));
     if (path === '/prompt-receipts/claim' && request.method === 'POST') {
       const sessionId = z.object({ sessionId: z.string() }).parse(body).sessionId;
       if (this.bindingSessions.has(sessionId)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
-      return Response.json(this.store.claimPrompt(body));
+      return claimPromptReceipt(this, this.store, request, body, async () => epoch === await this.ctx.storage.get('epoch')
+        && !this.stopping && !this.deleting && !this.maintenanceOperations && !this.bindingSessions.has(sessionId));
     }
     if (path === '/prompt-receipts/complete' && request.method === 'POST') return Response.json(this.store.completePrompt(body));
     if (path === '/prompt-receipts/release' && request.method === 'POST') return Response.json(this.store.releasePrompt(body));
-    const match = /^\/sessions\/([^/]+)(?:\/(events|append))?$/.exec(path);
+    const match = /^\/sessions\/([^/]+)(?:\/(events|append|summary))?$/.exec(path);
     if (match) {
       const id = decodeURIComponent(match[1]!);
+      if (request.method === 'GET' && match[2] === 'summary') return Response.json(this.store.sessionSummary(id));
       if (request.method === 'GET') return Response.json(match[2] === 'events' ? this.store.readEvents(id, Number(url.searchParams.get('offset') ?? 0), Number(url.searchParams.get('limit') ?? 1000)) : this.store.session(id));
       if (request.method === 'POST' && match[2] === 'append') {
         if (this.bindingSessions.has(id)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
@@ -755,6 +853,14 @@ export class Workspace extends WorkspaceVoiceRuntime {
     const claimedSessionId = request.headers.get('x-deepseek-harness-session-id');
     if (!claimedSessionId) return new Response('Model requests require the active private conversation', { status: 403 });
     const voiceRun = this.liveVoiceRuns.get(claimedSessionId);
+    const parentRun = voiceRun ? undefined : await this.ctx.storage.get<{ sessionId: string }>('run');
+    const promptId = parentRun && this.store.currentTurnPromptId(parentRun.sessionId);
+    if (parentRun && promptId?.startsWith(nativePromptNamespace)) {
+      const authority = await activePromptAuthority(this.store, parentRun.sessionId, promptId);
+      if (!authority || !('authority' in authority) || !await this.nativeWorkspaceAuthorised(authority.sessionHash)) {
+        return new Response('Workspace or AI consent access has changed', { status: 403 });
+      }
+    }
     const requestSignal = voiceRun ? AbortSignal.any([request.signal, voiceRun.lifetime.signal]) : request.signal;
     let binding: PropertySessionBinding | null;
     try { binding = await this.activePropertySessionContext(claimedSessionId); }

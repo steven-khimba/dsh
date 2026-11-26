@@ -3,6 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { membership, privateWorkspace } from './db.js';
 import { boundedBody } from './security.js';
+import { nativeError, nativeOwnerResponse } from './native-errors.js';
 import type { AppBindings } from './types.js';
 
 export const MOCK_CALENDAR_STORAGE_KEY = 'mock-calendar:v1';
@@ -402,4 +403,22 @@ mockCalendar.all('*', async c => {
   const url = new URL(c.req.url);
   url.pathname = `/calendar-mock${url.pathname.replace(/^\/api\/calendar-mock/u, '')}`;
   return stub.calendarRequest(new Request(url, c.req.raw));
+});
+
+const nativeCalendarPath = /^\/(?:initial|sources|events(?:\/[0-9a-f-]{36})?)$/iu;
+
+/** Native route: bearer authentication and organisation binding are supplied by the parent mobile router. */
+export const nativeMockCalendar = new Hono<AppBindings>();
+nativeMockCalendar.all('*', async c => {
+  const suffix = c.req.path.replace(/^\/api\/mobile\/v1\/calendar-mock/u, '') || '/';
+  if (!nativeCalendarPath.test(suffix)) {
+    return nativeError(404, 'Calendar operation not found.', 'not_found');
+  }
+  const principal = c.get('principal');
+  await membership(c.env, principal);
+  const workspace = await privateWorkspace(c.env, principal);
+  const stub = c.env.WORKSPACES.getByName(workspace.id);
+  const url = new URL(c.req.url);
+  url.pathname = `/calendar-mock${suffix}`;
+  return nativeOwnerResponse(await stub.calendarRequest(new Request(url, c.req.raw)));
 });

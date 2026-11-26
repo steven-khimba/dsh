@@ -1,8 +1,37 @@
 import { describe, expect, it, vi } from 'vitest';
+import { issueNativeSession, readNativePrincipal } from '../apps/gateway/src/native-sessions.js';
 import { hash, now } from '../apps/gateway/src/security.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
 describe('workspace warming after sign-in', () => {
+  it('warms without AI consent for a native device whose workspace authority is still active', async () => {
+    const { env, workspace } = await createWorkspaceFixture();
+    env.NATIVE_IOS_ORGANISATIONS = 'org-a';
+    const { accessToken } = await issueNativeSession(env, 'alice');
+    const principal = await readNativePrincipal(env, accessToken);
+    if (!principal) throw new Error('The test device could not authenticate');
+    const { sessionHash, accessHash } = principal;
+    const launch = vi.spyOn(workspace, 'launch').mockResolvedValue();
+    await workspace.prewarm(sessionHash, accessHash);
+    expect(launch).not.toHaveBeenCalled();
+    await workspace.warmAfterSignIn({ sessionHash, accessHash });
+    expect(launch).toHaveBeenCalledOnce();
+  });
+
+  it('does not warm a native workspace whose access was revoked after enqueueing', async () => {
+    const { env, db, workspace } = await createWorkspaceFixture();
+    env.NATIVE_IOS_ORGANISATIONS = 'org-a';
+    const { accessToken } = await issueNativeSession(env, 'alice');
+    const principal = await readNativePrincipal(env, accessToken);
+    if (!principal) throw new Error('The test device could not authenticate');
+    const { sessionHash, accessHash } = principal;
+    const launch = vi.spyOn(workspace, 'launch').mockResolvedValue();
+    await workspace.prewarm(sessionHash, accessHash);
+    db.raw.prepare('DELETE FROM sessions WHERE token_hash=?').run(sessionHash);
+    await workspace.warmAfterSignIn({ sessionHash, accessHash });
+    expect(launch).not.toHaveBeenCalled();
+  });
+
   it('queues startup durably without waiting for the runtime', async () => {
     const { workspace } = await createWorkspaceFixture();
     const launch = vi.spyOn(workspace, 'launch').mockImplementation(() => new Promise(() => {}));

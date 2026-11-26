@@ -1,7 +1,6 @@
-import { deletePrivateResourceDrafts, drafts, listPrivateDrafts, purgeExpiredDrafts, workspaceDraftRequest } from './drafts.js';
+import { drafts, purgeExpiredDrafts, workspaceDraftRequest } from './drafts.js';
 import { purgeEstateDraftMaterial } from './estate-draft-material.js';
 import { estateVoiceEnabled, purgeEstateVoiceDrafts } from './estate-voice.js';
-import { estateTodayAttention } from './estate-workflow.js';
 import { estateAgents, processEstateJobs } from './estate-agents.js';
 import { pruneValuationLearning } from './valuation-learning.js';
 import { readValuationDraftContext, valuationDraftPrompt, valuationDraftSubjectKey, valuationIdSchema } from './valuation-draft-launch.js';
@@ -32,22 +31,26 @@ import { email } from './email.js';
 import { mockCalendar } from './calendar-mock.js';
 import { todo } from './todo.js';
 import { connections } from './connections.js';
-import { membership, privateWorkspace, audit } from './db.js';
+import { membership, privateWorkspace, audit, auditCompletedMutation } from './db.js';
 import { boundedBody, boundedJson, decodeURIComponentHeader, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
 import { modelConfigured, modelConnection } from './model.js';
 import { officeLogo } from './office-logo.js';
 import { agencyEmailAddresses } from './agency-email-addresses.js';
 import { handlePropertyResultRequest, propertyFiles, propertyResults } from './property-result-publication.js';
 import { documentPreviews, handleDocumentPreviewRequest } from './document-previews.js';
-import { userTheme, themeWorkspace } from './theme.js';
+import { setUserTheme, userTheme, themeWorkspace } from './theme.js';
 import { accountProfile, agencyExperienceEnabled } from './account-profile.js';
+import { nativeApi, nativeAuthSessionRoutes } from './native-api.js';
+import { nativeError } from './native-errors.js';
+import { today } from './today.js';
 import { ServerTiming } from './server-timing.js';
 import { WORKSPACE_SAVE_INCOMPLETE } from './workspace.js';
 import type { Workspace } from './workspace.js';
 import { officePanelDocument } from './office-panel-document.js';
 import { criticalAppearanceCspSource } from './critical-appearance.js';
 import { liveVoiceEnabled, liveVoiceWorkspaceSurface } from './live-voice.js';
-import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
+import type { AppBindings, Env, WorkspaceRecord } from './types.js';
+import { deleteWorkspaceConversation } from './workspace-conversation-deletion.js';
 export { Workspace, ContainerProxy } from './workspace.js';
 export { GrantVault } from './vault.js';
 
@@ -61,21 +64,13 @@ import {
 const app = new Hono<AppBindings>();
 const accountJsonMaximumBytes = 64 * 1024;
 const estateWelcomeImage = '/images/estate-welcome.webp';
-async function auditCompletedMutation(
-  env: Env, action: string, principal: Pick<Principal, 'userId' | 'organisationId'>, target: string,
-): Promise<void> {
-  try { await audit(env, action, 'success', principal, target); }
-  catch (error) {
-    console.error(JSON.stringify({ event: 'completed_mutation_audit_failed', action,
-      category: error instanceof Error ? error.name : 'Unknown' }));
-  }
-}
 app.onError((error, c) => {
   const incompleteSave = error.message === WORKSPACE_SAVE_INCOMPLETE;
   const status = incompleteSave ? 503 : error instanceof HTTPException ? error.status : error instanceof z.ZodError ? 400 : 500;
   const message = incompleteSave || error instanceof HTTPException ? error.message : error instanceof z.ZodError ? 'Invalid request' : 'The operation could not be completed. Please retry.';
   // Deliberately omit request bodies, OAuth query strings and provider error objects.
   console.error(JSON.stringify({ event: 'request_failed', status, path: c.req.path, category: error.name }));
+  if (/^\/(?:api\/mobile\/v1|auth\/native)(?:\/|$)/u.test(c.req.path)) return nativeError(status, message);
   return c.json({ error: message }, status);
 });
 app.use('*', async (c, next) => {
@@ -97,6 +92,8 @@ app.use('*', async (c, next) => {
     return workspaceRequest(c.req.raw, c.env);
   }
   await next();
+  // Preserve the Durable Object WebSocket upgrade and its attached socket.
+  if (c.res.webSocket) return;
   c.header('X-Content-Type-Options', 'nosniff'); c.header('Referrer-Policy', 'no-referrer');
   const publicIllustration = url.pathname === estateWelcomeImage && [200, 304].includes(c.res.status);
   // Only content-addressed build output is immutable. Check the response type
@@ -114,13 +111,18 @@ app.use('*', async (c, next) => {
   c.header('Cache-Control', accountBuildAsset || nativeBuildAsset ? 'public, max-age=31536000, immutable' : publicIllustration ? 'public, max-age=86400' : privateThumbnail ? 'private, max-age=604800' : 'no-store');
   const ancestor = c.get('officePanelAncestor') ?? "'none'";
   const frameSources = c.get('officePanelAncestor') ? "'self' blob:" : "'self'";
-  c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self' ${criticalAppearanceCspSource}; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src ${frameSources}; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
+  const nativeDocument = url.pathname.startsWith('/api/mobile/v1/')
+    && c.res.headers.get('Content-Security-Policy') === "default-src 'none'; sandbox";
+  c.header('Content-Security-Policy', nativeDocument
+    ? "default-src 'none'; sandbox; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    : `default-src 'self'; script-src 'self'; style-src 'self' ${criticalAppearanceCspSource}; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src ${frameSources}; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
 });
 app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.5',
   setupRequired: c.env.SETUP_ONLY === 'true', releaseId: c.env.RELEASE_ID ?? 'local' }));
 app.use('*', async (c, next) => {
   if (c.env.SETUP_ONLY !== 'true') return next();
+  if (/^\/(?:api\/mobile\/v1|auth\/native)(?:\/|$)/u.test(c.req.path)) return nativeError(503, 'Account setup is in progress');
   if (c.req.path === '/api/me') return c.json({ authenticated: false, loginConfigured: false, setupRequired: true, environment: c.env.ENVIRONMENT });
   if (/^\/(?:api|auth|connections|workspace|office-panel)(?:\/|$)/.test(c.req.path)) return c.json({ error: 'Account setup is in progress. Sign-in is not available yet.' }, 503);
   return next();
@@ -140,6 +142,16 @@ app.route('/website/v1/staff/editor', staffWebsiteSettings);
 for (const path of websiteCataloguePaths) {
   app.all(path, c => forwardWebsiteCatalogue(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 }
+app.get('/.well-known/apple-app-site-association', c => {
+  const identifier = c.env.NATIVE_IOS_APP_ID;
+  if (c.env.SETUP_ONLY === 'true' || !identifier || !/^[A-Z0-9]{10}\.[a-zA-Z0-9.-]+$/u.test(identifier)) return c.notFound();
+  const invitationQuery = { invite: '?'.repeat(43) };
+  return c.json({ applinks: { details: [{ appIDs: [identifier], components: [
+    { '/': '/ios/auth/callback' }, { '/': '/account', '?': invitationQuery }, { '/': '/', '?': invitationQuery },
+  ] }] }, webcredentials: { apps: [identifier] } });
+});
+app.get('/ios/auth/callback', c => c.text('Return to the Reagent app to finish signing in.'));
+app.route('/auth/native', nativeAuthSessionRoutes);
 app.route('/auth', auth);
 app.route('/connections', connections);
 app.get('/api/me', async c => {
@@ -180,6 +192,8 @@ app.get('/office-panel', async c => {
   response.headers.set('server-timing', timing.header());
   return response;
 });
+app.route('/api/mobile/v1', nativeApi);
+app.all('/api/mobile/v1/*', () => nativeError(404, 'This feature is unavailable in the native API'));
 app.use('/api/*', authenticated);
 const apiOrganisationContext: MiddlewareHandler<AppBindings> = (c, next) => {
   if (c.req.path === '/api/organisation' || c.req.path === '/api/preferences/theme') return next();
@@ -198,17 +212,7 @@ app.route('/api/document-previews', documentPreviews);
 app.route('/api/office-logo', officeLogo);
 app.route('/api/agency-email-addresses', agencyEmailAddresses);
 app.route('/api/website-pages', websitePages);
-app.post('/api/preferences/theme', async c => {
-  const preference = z.object({ appearance: z.enum(['system', 'light', 'dark']) }).strict()
-    .parse(await boundedJson(c.req.raw, accountJsonMaximumBytes));
-  const p = c.get('principal');
-  await c.env.DB.prepare(`INSERT INTO user_preferences(user_id,appearance,updated_at) VALUES(?,?,?)
-    ON CONFLICT(user_id) DO UPDATE SET
-      appearance=excluded.appearance,
-      updated_at=excluded.updated_at`)
-    .bind(p.userId, preference.appearance, now()).run();
-  return c.json({ theme: await userTheme(c.env, p.userId) });
-});
+app.post('/api/preferences/theme', setUserTheme);
 app.post('/api/organisation', async c => {
   const { organisationId } = z.object({ organisationId: z.string().max(100) }).strict()
     .parse(await boundedJson(c.req.raw, accountJsonMaximumBytes));
@@ -225,38 +229,7 @@ app.post('/api/organisation', async c => {
   await Promise.all(spaces.results.map(s => c.env.WORKSPACES.getByName(s.id).revokeBrowserSessions()));
   return c.json({ ok: true });
 });
-app.get('/api/today', async c => {
-  const timing = new ServerTiming();
-  const principal = c.get('principal');
-  await timing.measure('today_membership', () => membership(c.env, principal));
-  const organisationId = principal.organisationId!;
-  const enabled = agencyExperienceEnabled(c.env, organisationId)
-    && await timing.measure('today_config', () => c.env.DB.prepare('SELECT 1 FROM estate_settings WHERE organisation_id=? AND enabled=1')
-      .bind(organisationId).first());
-  if (!enabled) throw new HTTPException(404, { message: 'Today is unavailable for this agency' });
-  const section = z.enum(['attention', 'work', 'schedule']).parse(c.req.query('section'));
-  const updatedAt = new Date().toISOString();
-  if (section === 'attention') {
-    const preview = await estateTodayAttention(c.env, organisationId, principal.userId, timing);
-    c.header('Server-Timing', timing.header());
-    return c.json({ section, updatedAt, items: preview.items,
-      attentionIncomplete: preview.incomplete, attentionScanned: preview.scanned });
-  }
-  const workspace = await timing.measure('today_workspace', () => privateWorkspace(c.env, principal));
-  const stub = c.env.WORKSPACES.getByName(workspace.id);
-  await timing.measure('today_init', () => stub.initialise(workspace.id));
-  if (section === 'schedule') {
-    const items = await timing.measure('today_schedule', () => stub.todaySchedule());
-    c.header('Server-Timing', timing.header());
-    return c.json({ section, updatedAt, items });
-  }
-  const [items, privateDrafts] = await Promise.all([
-    timing.measure('today_work', () => stub.todayWork()),
-    timing.measure('today_drafts', () => listPrivateDrafts(c.env, principal, 5)),
-  ]);
-  c.header('Server-Timing', timing.header());
-  return c.json({ section, updatedAt, items, ...privateDrafts });
-});
+app.get('/api/today', today);
 app.get('/api/workspace', async c => {
   const w = await privateWorkspace(c.env, c.get('principal')); const stub = c.env.WORKSPACES.getByName(w.id);
   await stub.initialise(w.id);
@@ -408,10 +381,8 @@ app.get('/api/conversations/:id/archive/status', async c => {
   return c.env.WORKSPACES.getByName(w.id).traceStatus(c.req.param('id'));
 });
 app.delete('/api/conversations/:id', async c => {
-  const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
-  await c.env.WORKSPACES.getByName(w.id).deleteHistory(c.req.param('id'));
-  await deletePrivateResourceDrafts(c.env, { userId: p.userId, organisationId: w.organisation_id }, 'chat', c.req.param('id'));
-  await auditCompletedMutation(c.env, 'conversation.deleted', p, c.req.param('id')); return c.json({ ok: true });
+  await deleteWorkspaceConversation(c.env, c.get('principal'), c.req.param('id'));
+  return c.json({ ok: true });
 });
 app.delete('/api/workspace', async c => {
   const p = c.get('principal'); const w = await privateWorkspace(c.env, p);
@@ -643,7 +614,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     const voiceEnabled = agencyExperience && await estateVoiceEnabled(env, allowed.organisation_id);
     const websiteEnabled = crmAccess.crmScope !== null;
     const liveVoice = liveVoiceEnabled(env, allowed.organisation_id);
-    return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, websiteEnabled, accountName: profile?.name, accountEmail: profile?.email, theme, ...crmAccess, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled, liveVoice } }, { headers: { 'cache-control': 'private, no-store' } });
+    return Response.json({ accountURL, workspaceId, userId: allowed.user_id, organisationId: allowed.organisation_id, agencyExperience, websiteEnabled, accountName: profile?.name, accountEmail: profile?.email, theme, ...crmAccess, estateAgents: { enabled: estate?.enabled === 1, voiceEnabled }, capabilities: { webSearch: webEnabled, webFetch: webEnabled, liveVoice, liveVoiceTranscription: liveVoice } }, { headers: { 'cache-control': 'private, no-store' } });
   }
   const liveVoiceSurface = liveVoiceWorkspaceSurface(request, env, allowed.organisation_id);
   if (liveVoiceSurface) return liveVoiceSurface;
@@ -958,6 +929,8 @@ export default {
     await runMaintenancePhase('expired_eircode_lookup_misses', () => pruneCroEircodeLookupMisses(env.FILES), failures);
     await runMaintenancePhase('expired_sessions', () => env.DB.batch([
       env.DB.prepare('DELETE FROM sessions WHERE expires_at<?').bind(now()),
+      env.DB.prepare(`UPDATE sessions SET previous_refresh_hash=NULL,refresh_request_id=NULL,
+        refresh_recovery_until=NULL,refresh_recovery_payload=NULL WHERE token_kind='ios' AND refresh_recovery_until<=?`).bind(now()),
       env.DB.prepare('DELETE FROM oauth_states WHERE expires_at<?').bind(now()),
       env.DB.prepare('DELETE FROM workspace_tickets WHERE expires_at<?').bind(now()),
       env.DB.prepare('DELETE FROM workspace_sessions WHERE expires_at<?').bind(now()),

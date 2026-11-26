@@ -243,7 +243,7 @@ This creates a mode-0600 `.secrets.staging.json` with a new encryption key and e
 | `MICROSOFT_CLIENT_SECRET` | Optional Microsoft delegated connector code/refresh exchange |
 | `DEEPSEEK_API_KEY` | Direct DeepSeek model proxy when `modelProvider` is `deepseek` |
 | `OPENROUTER_API_KEY` | OpenRouter model proxy when `modelProvider` is `openrouter` |
-| `LIVE_VOICE_OPENAI_API_KEY` | Optional OpenAI speech project key, required when the temporary live voice pilot is enabled |
+| `LIVE_VOICE_OPENAI_API_KEY` | Optional OpenAI speech project key, required when the live voice pilot is enabled |
 
 The deploy command uses Wrangler's JSON `--secrets-file`; it does not interpolate secret values into shell commands. Old encryption keys must remain in the ring until every live grant and short-lived OAuth state has been re-encrypted or expired. A missing old key makes its grants unreadable and requires reconnection. Keep the key ring backed up in your secret manager.
 
@@ -255,7 +255,7 @@ The local `.secrets.<environment>.json` may be absent or contain only secrets th
 
 After the secret backup has been restored and checked, return `preserveRemoteSecrets` to `false`. New environments must use a complete local secrets file and cannot use this recovery path because there are no remote values to inherit.
 
-## Temporary live voice pilot
+## Live voice pilot
 
 The pilot defaults to off. Use matching gateway and workspace container
 releases. To qualify it, set `liveVoiceOrganisations` in the staging
@@ -274,11 +274,14 @@ live voice Playwright spec for the browser control flow.
 
 Exercise microphone permission, speech interruption, backgrounding and
 Bluetooth on a physical iPhone, then test the same workflow in desktop Chrome.
-Complete a real review in the owning To-Do screen and verify that the to-do
-survives while the voice conversation is absent from the typed chat,
-workspace session store and trace archive. Confirm that ending voice stops
-the microphone while authorised work settles. Clear the organisation
-allowlist to disable new connections.
+Start a call after reviewing the saved-transcript disclosure. Confirm both
+speakers appear in order in a dedicated entry in private conversation history,
+with partial capture marked incomplete, and verify normal conversation deletion.
+Confirm a legacy start without the transcription flag leaves no history entry.
+Complete a review in the owning To-Do screen and verify that the To-Do survives
+independently of transcript deletion. Ask Reagent to hang up and verify that it
+closes the call after the farewell while authorised work settles. Clear the
+organisation allowlist to disable new connections.
 
 ## Model provider
 
@@ -360,6 +363,9 @@ Shared mailbox reads use the signed-in staff member's delegated grant and only o
 Microsoft disconnect removes app-side access and stored tokens. There is no general delegated-token revocation endpoint used here; the user/admin must remove provider consent in Microsoft to revoke that external grant as well. The UI says this explicitly.
 
 ## Build and deploy
+
+Put the [pinned SwiftLint version](../apps/ios/README.md#lint) on your PATH before
+running the repository checks or the local deployment script.
 
 ```sh
 npm ci

@@ -26,6 +26,7 @@ const copy: Record<DraftStatus['state'], string> = {
   saved: 'Private draft saved',
   unavailable: 'Private draft could not sync',
   conflict: 'Private draft changed on another device',
+  deleted: 'This conversation was deleted',
   empty: '',
 };
 
@@ -135,7 +136,19 @@ export function installNativeDraftRecovery(
     const controller = createDraftController({
       request: nativeDraftRequest, endpoint: '/office-drafts', identity, id: `chat:${id}`, resourceId: id, kind: 'chat',
       onStatus(status) {
+        if (!active) return;
         showNativeDraftStatus(notice, status);
+        if (status.state === 'deleted') {
+          const currentIdentity = identitySource();
+          if (activeKey === key && currentIdentity?.userId === identity.userId
+            && currentIdentity.organisationId === identity.organisationId
+            && document.querySelector('[data-conversation-session]') === composer
+            && composer.dataset.conversationSession === id && composer.querySelector('[data-composer-seat]') === seat
+            && input.state.getSnapshot().phase === 'plain') {
+            input.setDraft('');
+          }
+          return;
+        }
         if (status.state !== 'conflict') return;
         const otherText = status.current?.data.text;
         const detail = document.createElement('details');

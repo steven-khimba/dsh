@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const MAX_LINES = 1000;
-const GENERATED_FILES = new Set(['package-lock.json']);
+const GENERATED_FILES = new Set([
+  'package-lock.json',
+  'apps/ios/DSHOffice.xcodeproj/project.pbxproj', // Generated from the line-limited apps/ios/project.yml.
+]);
 const root = fileURLToPath(new URL('..', import.meta.url));
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
   cwd: root,

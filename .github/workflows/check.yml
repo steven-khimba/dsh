@@ -28,6 +28,18 @@ jobs:
       - run: npm ci
       - run: npx playwright install chromium
       - run: python3 -m pip install --requirement requirements-lint.txt --constraint runtime/requirements.lock.txt python-docx lxml pillow
+      - name: Install pinned SwiftLint
+        shell: bash
+        run: |
+          destination="$RUNNER_TEMP/reagent-swiftlint"
+          mkdir -p "$destination"
+          archive="$destination/portable_swiftlint.zip"
+          curl --fail --silent --show-error --location \
+            https://github.com/realm/SwiftLint/releases/download/0.63.1/portable_swiftlint.zip \
+            --output "$archive"
+          printf '%s  %s\n' '0e6369741b694b701e9bd4e4fe9b408a5946d4bb076b79ea6ec2bce428475739' "$archive" | shasum -a 256 --check
+          unzip -j "$archive" swiftlint -d "$destination"
+          printf '%s\n' "$destination" >> "$GITHUB_PATH"
       - run: npm run check
 
   browser_shard:

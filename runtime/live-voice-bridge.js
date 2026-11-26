@@ -4,6 +4,7 @@
 const liveVoicePaths = new Set([
   '/__office/live-voice/start',
   '/__office/live-voice/turn',
+  '/__office/live-voice/progress',
   '/__office/live-voice/end',
   '/__office/live-voice/stop',
 ]);
@@ -15,6 +16,7 @@ const turnTimeoutMs = (12 * 60 + 15) * 1_000;
 /** @param {string} pathname */
 export function liveVoiceBridgeTimeout(pathname) {
   if (pathname === '/__office/live-voice/turn') return turnTimeoutMs;
+  if (pathname === '/__office/live-voice/progress') return 3_000;
   if (pathname === '/__office/live-voice/start') return 70_000;
   return 120_000;
 }

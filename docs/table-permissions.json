@@ -29,6 +29,13 @@
   "baselineDynamicDeclarations": [],
   "approvals": [
     {
+      "name": "login_identities_ios_rebuild",
+      "purpose": "Temporarily preserve all existing login identity keys and user relationships while rebuilding the canonical table for the closed verified Google and Apple provider union, then remove the helper in the same migration.",
+      "approvedAt": "2026-11-17",
+      "userApproval": "Approve this exact table (Recommended)",
+      "source": "db/operations/upgrade-login-identities-ios.sql"
+    },
+    {
       "name": "eircode_address_cache",
       "purpose": "Cache one user-independent public or licensed address lookup per normalised Eircode, including provenance, optional WGS84 coordinates and bounded inline revision history, without storing private chat or CRM property relationships.",
       "approvedAt": "2026-11-21",

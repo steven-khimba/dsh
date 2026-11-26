@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Context } from '@deepseek-ai/cordis';
 import { SessionLogOffset, type SessionEvent, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session';
 import { SessionPersistence, SessionPersistenceRevision, materializeCreateHeader, materializeAppendBatch, validateStoredEvents,
@@ -6,6 +7,7 @@ import { SessionPersistence, SessionPersistenceRevision, materializeCreateHeader
 import { rpc } from './client.js';
 
 interface Stored { header: SessionHeader; inheritedEventCount: number; eventCount: number; revision: string; }
+interface StoredSummary { header: SessionHeader; inheritedEventCount: number; eventCount: number; revision: string; title: string; }
 interface ManagedWriteHandle extends SessionHandle {
   readonly pendingCount: number;
   readonly failed: boolean;
@@ -15,7 +17,15 @@ const reservedVolatileIdentity = /^voice-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[8
 export const isReservedVolatileIdentity = (id: string): boolean => reservedVolatileIdentity.test(id);
 const MAX_VOICE_SOURCE_EVENTS = 256;
 const MAX_VOLATILE_SESSION_BYTES = 8 * 1024 * 1024;
+const MAX_REMOTE_BATCH_EVENTS = 1000;
+const MAX_REMOTE_BATCH_BYTES = 2 * 1024 * 1024;
 const snapshot = (s: Stored): SessionPersistenceSnapshot => ({ ...s, revision: SessionPersistenceRevision(s.revision) });
+const nativeCreateAdmission = new AsyncLocalStorage<{ conversationId: SessionId; admissionId: string }>();
+
+export function withNativeCreateAdmission<T>(conversationId: SessionId, admissionId: string, create: () => Promise<T>): Promise<T> {
+  return nativeCreateAdmission.run({ conversationId, admissionId }, create);
+}
+
 export class RemotePersistence extends SessionPersistence {
   private writers = new Map<string, ManagedWriteHandle>();
   private atomicPresentations = new Set<string>();
@@ -64,7 +74,15 @@ export class RemotePersistence extends SessionPersistence {
       this.writers.set(handle.id, handle);
       return handle;
     }
-    const stored = await rpc<Stored>('/sessions', { header: clean, inheritedEventCount: inherited }, options?.signal);
+    const admission = nativeCreateAdmission.getStore();
+    if (admission && admission.conversationId !== clean.id) {
+      throw new Error('Native conversation creation attempted a different session identity');
+    }
+    // The nonce travels on the owner command, never on the saved session header.
+    const stored = await rpc<Stored>('/sessions', {
+      header: clean, inheritedEventCount: inherited,
+      ...(admission ? { nativeCreateAdmissionId: admission.admissionId } : {}),
+    }, options?.signal);
     return this.handle(stored, 'write');
   }
   async open(id: SessionId, access: SessionAccess, options?: { signal?: AbortSignal }): Promise<SessionHandle> {
@@ -85,6 +103,43 @@ export class RemotePersistence extends SessionPersistence {
     const results = await Promise.allSettled(writers.map(handle => handle.flush(options)));
     const failures = results.filter(result => result.status === 'rejected');
     if (failures.length) throw new AggregateError(failures.map(result => result.reason as unknown), 'Office durability checkpoint failed');
+  }
+  canFlushSession(id: SessionId): boolean {
+    const writer = this.writers.get(id);
+    return writer instanceof RemoteHandle && !writer.failed && !this.atomicPresentations.has(id);
+  }
+  /** Pin the writer before a synchronous native steer publishes its removal and insertion. */
+  prepareNativeSteer(id: SessionId, start: number, itemId: string): (end: number) => boolean {
+    const writer = this.writers.get(id);
+    if (!(writer instanceof RemoteHandle) || !this.canFlushSession(id) || writer.eventCount + writer.pendingCount !== start) {
+      throw new Error('Conversation writer is unavailable');
+    }
+    return end => {
+      if (this.writers.get(id) !== writer) throw new Error('Conversation writer changed');
+      if (end === start) return false;
+      try { writer.groupNativeSteer(start, end, itemId); }
+      catch (error) {
+        // An incomplete live move cannot be rolled back in place or safely flushed.
+        writer.failAtomicPreparation();
+        this.ctx.logger.error('Native steer could not be grouped; restarting the private runtime before accepting more events.');
+        if (process.env.NODE_ENV !== 'test') setTimeout(() => process.kill(process.pid, 'SIGTERM'), 0).unref();
+        throw error;
+      }
+      return true;
+    };
+  }
+  async flushSession(id: SessionId, signal?: AbortSignal): Promise<number> {
+    const writer = this.writers.get(id);
+    if (!(writer instanceof RemoteHandle) || !this.canFlushSession(id)) throw new Error('Conversation writer is unavailable');
+    await writer.flush({ signal });
+    return writer.eventCount;
+  }
+  async readDurableEvent(id: SessionId, sequence: number, signal: AbortSignal): Promise<SessionEvent | undefined> {
+    const events = await rpc<SessionEvent[]>(`/sessions/${encodeURIComponent(id)}/events?offset=${sequence}&limit=1`, undefined, signal);
+    return events[0];
+  }
+  async durableSummary(id: SessionId, signal: AbortSignal): Promise<StoredSummary | null> {
+    return rpc(`/sessions/${encodeURIComponent(id)}/summary`, undefined, signal);
   }
   async stat(id: SessionId, options?: { signal?: AbortSignal }) { const s = await rpc<Stored | null>(`/sessions/${encodeURIComponent(id)}`, undefined, options?.signal); return s ? snapshot(s) : undefined; }
   async list(options?: { signal?: AbortSignal }) { return (await rpc<Stored[]>('/sessions', undefined, options?.signal)).map(snapshot); }
@@ -250,6 +305,7 @@ export class RemoteHandle implements SessionHandle {
   readonly id: SessionId; readonly header: SessionHeader; readonly inheritedEventCount: SessionLogOffset;
   eventCount: number;
   private pending: SessionEvent[] = []; private chain: Promise<void> = Promise.resolve(); private closed = false; private fatal = false; private closing?: Promise<void>;
+  private readonly nativeSteers = new Map<number, number>();
   constructor(stored: Stored, readonly access: SessionAccess, private release: () => void) {
     this.id = stored.header.id; this.header = stored.header; this.inheritedEventCount = SessionLogOffset(stored.inheritedEventCount);
     this.eventCount = stored.eventCount;
@@ -259,19 +315,53 @@ export class RemoteHandle implements SessionHandle {
   private check(write = false) { if (this.closed || this.fatal) throw new SessionHandleClosedError(this.id, 'use'); if (write && this.access !== 'write') throw new SessionReadOnlyError(this.id, 'write'); }
   enqueue(event: SessionEvent) { this.check(true); this.pending.push(...materializeAppendBatch([event])); }
   async append(events: readonly SessionEvent[], options?: { signal?: AbortSignal }) { this.check(true); options?.signal?.throwIfAborted(); this.pending.push(...materializeAppendBatch(events)); await this.flush(); }
+  groupNativeSteer(start: number, end: number, itemId: string): void {
+    this.check(true);
+    const offset = start - this.eventCount;
+    const length = end - start;
+    if (offset < 0 || length < 2 || length > MAX_REMOTE_BATCH_EVENTS || offset + length !== this.pending.length
+      || this.nativeSteers.has(start)) throw new Error('Native steer is not a complete pending suffix');
+    const removal = this.pending[offset];
+    if (removal?.type !== 'agent/inbox/spliced' || removal.data.target !== 'next-turn'
+      || removal.data.removedCount !== 1 || removal.data.inserted.length !== 0) throw new Error('Native steer removal is missing');
+    let bytes = 2;
+    let inserted = false;
+    for (let index = 0; index < length; index += 1) {
+      const event = this.pending[offset + index];
+      if (event?.seq !== start + index) throw new Error('Native steer events are not contiguous');
+      if (event.type === 'agent/inbox/spliced' && event.data.inserted.some(message => message.id === itemId)) inserted = true;
+      bytes += Buffer.byteLength(JSON.stringify(event)) + (index > 0 ? 1 : 0);
+      if (bytes > MAX_REMOTE_BATCH_BYTES) throw new Error('Native steer exceeds the append size limit');
+    }
+    if (!inserted) throw new Error('Native steer insertion is missing');
+    this.nativeSteers.set(start, length);
+  }
   async flush(options?: { signal?: AbortSignal }): Promise<void> {
     this.check(true); options?.signal?.throwIfAborted();
     const work = this.chain.catch(() => {}).then(async () => {
       while (this.pending.length) {
         // A stable prefix is retained until the server acknowledges it. Identical retries are idempotent.
-        const batch: SessionEvent[] = []; let bytes = 0;
-        for (const event of this.pending) { const size = Buffer.byteLength(JSON.stringify(event)); if (batch.length && (bytes + size > 2 * 1024 * 1024 || batch.length === 1000)) break; batch.push(event); bytes += size; }
+        const start = this.pending[0]!.seq;
+        const grouped = this.nativeSteers.get(start);
+        const batch = grouped === undefined ? this.ordinaryBatch() : this.pending.slice(0, grouped);
         await rpc(`/sessions/${encodeURIComponent(this.id)}/append`, batch, options?.signal);
         this.pending.splice(0, batch.length);
         this.eventCount += batch.length;
+        if (grouped !== undefined) this.nativeSteers.delete(start);
       }
     });
     this.chain = work; return work;
+  }
+  private ordinaryBatch(): SessionEvent[] {
+    const batch: SessionEvent[] = [];
+    let bytes = 0;
+    for (const event of this.pending) {
+      const size = Buffer.byteLength(JSON.stringify(event));
+      if (batch.length && (this.nativeSteers.has(event.seq) || bytes + size > MAX_REMOTE_BATCH_BYTES || batch.length === MAX_REMOTE_BATCH_EVENTS)) break;
+      batch.push(event);
+      bytes += size;
+    }
+    return batch;
   }
   async commitAtomicPresentation(event: SessionEvent, artifacts: readonly unknown[], signal?: AbortSignal): Promise<void> {
     this.check(true); signal?.throwIfAborted();
@@ -302,10 +392,12 @@ export class RemoteHandle implements SessionHandle {
     const exact = materializeAppendBatch([event])[0]!;
     if (this.pending[0] && JSON.stringify(this.pending[0]) === JSON.stringify(exact)) this.pending.shift();
     this.pending.length = 0;
+    this.nativeSteers.clear();
     this.fatal = true;
   }
   failAtomicPreparation() {
     this.pending.length = 0;
+    this.nativeSteers.clear();
     this.fatal = true;
   }
   async read(offset = 0, length = Number.MAX_SAFE_INTEGER, options?: { signal?: AbortSignal }) {

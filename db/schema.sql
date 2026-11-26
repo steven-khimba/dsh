@@ -46,9 +46,25 @@ CREATE TABLE sessions (
   user_id TEXT NOT NULL REFERENCES users(id),
   organisation_id TEXT,
   expires_at INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  token_kind TEXT NOT NULL DEFAULT 'browser' CHECK(token_kind IN ('browser','ios')),
+  device_id TEXT,
+  access_hash TEXT,
+  access_expires_at INTEGER,
+  refresh_hash TEXT,
+  absolute_expires_at INTEGER,
+  previous_refresh_hash TEXT,
+  refresh_request_id TEXT,
+  refresh_recovery_until INTEGER,
+  refresh_recovery_payload TEXT,
+  last_used_at INTEGER
 );
 CREATE INDEX sessions_expiry ON sessions(expires_at);
+CREATE UNIQUE INDEX sessions_ios_device ON sessions(device_id) WHERE token_kind='ios';
+CREATE UNIQUE INDEX sessions_ios_access ON sessions(access_hash) WHERE token_kind='ios';
+CREATE UNIQUE INDEX sessions_ios_refresh ON sessions(refresh_hash) WHERE token_kind='ios';
+CREATE UNIQUE INDEX sessions_ios_previous_refresh ON sessions(previous_refresh_hash) WHERE token_kind='ios';
+
 
 CREATE TABLE oauth_states (
   state_hash TEXT PRIMARY KEY,
@@ -59,11 +75,14 @@ CREATE TABLE oauth_states (
 );
 
 CREATE TABLE login_identities (
-  provider TEXT NOT NULL CHECK(provider = 'google'),
+  provider TEXT NOT NULL CHECK(provider IN ('google','apple')),
   issuer TEXT NOT NULL,
   subject TEXT NOT NULL,
   user_id TEXT NOT NULL REFERENCES users(id),
   created_at INTEGER NOT NULL,
+  provider_credential_encrypted TEXT,
+  CHECK(provider_credential_encrypted IS NULL OR
+    (provider='apple' AND length(provider_credential_encrypted) BETWEEN 1 AND 32768)),
   PRIMARY KEY(provider,issuer,subject)
 );
 CREATE INDEX login_identity_user ON login_identities(user_id);
@@ -71,7 +90,9 @@ CREATE INDEX login_identity_user ON login_identities(user_id);
 CREATE TABLE user_preferences (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   appearance TEXT NOT NULL DEFAULT 'system' CHECK(appearance IN ('system','light','dark')),
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  native_ai_consent_version TEXT,
+  native_ai_consented_at INTEGER
 );
 
 CREATE TABLE workspaces (

@@ -2,6 +2,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { getCrmAccess } from './crm-access.js';
 import { crmPropertyGet } from './crm-property-store.js';
+import { boundedJson } from './security.js';
 import type { Env } from './types.js';
 
 export const todoSourceSchema = z.object({
@@ -24,9 +25,27 @@ async function crmRead(env: Env, actor: Actor, operation: string, input: unknown
     }));
   } catch { throw new HTTPException(503, { message: 'CRM is unavailable.' }); }
   if (!response.ok) throw unavailable();
-  const envelope = z.object({ result: z.unknown() }).safeParse(await response.json().catch(() => null));
+  const envelope = z.object({ result: z.unknown() }).safeParse(await boundedJson(response, 2 * 1024 * 1024).catch(() => null));
   if (!envelope.success) throw new HTTPException(502, { message: 'CRM returned an invalid response.' });
   return envelope.data.result;
+}
+
+/** Read a work record only after the caller has verified the exact link through its property owner. */
+export async function readValidatedTodoWork(env: Env, actor: Actor, source: TodoSource) {
+  if (!source.parentId || !identifier.test(source.id) || !['crm_task', 'enquiry'].includes(source.type)) {
+    throw unavailable();
+  }
+  const kind = source.type === 'crm_task' ? 'task' : 'enquiry';
+  const result = z.object({
+    id: z.literal(source.id), kind: z.literal(kind), revision: z.number().int().positive(),
+    updatedAt: z.string().min(1).max(64), archivedAt: z.unknown().optional(),
+    data: z.record(z.string(), z.unknown()),
+  }).safeParse(await crmRead(env, actor, 'record.get', { kind, id: source.id }));
+  if (!result.success || result.data.archivedAt) throw unavailable();
+  const { id, revision, updatedAt, data } = result.data;
+  const fields = ['title', 'subject', 'name', 'status', 'dueDate', 'dueAt', 'description', 'notes', 'message'];
+  const visible = Object.fromEntries(fields.flatMap(key => typeof data[key] === 'string' ? [[key, data[key]]] : []));
+  return { id, kind, revision, updatedAt, propertyId: source.parentId, data: visible };
 }
 
 /** Revalidate source identity with its owning service. A saved reference grants no access. */

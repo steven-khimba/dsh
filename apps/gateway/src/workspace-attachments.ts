@@ -75,3 +75,25 @@ function collectCompletedAssistantBlocks(value: unknown, digests: Set<string>): 
     if (record?.type === 'chunk' && chunk?.type === 'block-end') collectContent([chunk.block], digests);
   }
 }
+
+/** Keep attachments referenced by any remaining conversation. */
+export function markUnreferencedWorkspaceAttachments(storage: DurableObjectStorage): void {
+  // The whole scan is atomic, including a rollback if a historical event is malformed.
+  storage.transactionSync(() => {
+    storage.sql.exec("UPDATE office_artifacts SET status='retention-scan' WHERE kind='attachment' AND status='ready'");
+    let eventRowId = 0;
+    while (true) {
+      const rows = storage.sql.exec<{ row_id: number; event: string }>(
+        'SELECT rowid AS row_id,event FROM office_events WHERE rowid>? ORDER BY rowid LIMIT 16', eventRowId,
+      ).toArray();
+      if (!rows.length) break;
+      for (const row of rows) {
+        for (const digest of attachmentDigestsInEvent(JSON.parse(row.event) as unknown)) {
+          storage.sql.exec("UPDATE office_artifacts SET status='ready' WHERE kind='attachment' AND status='retention-scan' AND digest=?", digest);
+        }
+        eventRowId = rows[rows.length - 1]!.row_id;
+      }
+    }
+    storage.sql.exec("UPDATE office_artifacts SET status='deleted' WHERE kind='attachment' AND status='retention-scan'");
+  });
+}

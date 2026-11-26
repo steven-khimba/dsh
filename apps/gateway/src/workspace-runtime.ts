@@ -1,11 +1,14 @@
 import { TraceArchive, traceAttachmentIdentity } from './trace-archive.js';
 import { Container } from '@cloudflare/containers';
 import { z } from 'zod';
+import { deletedChatDraftResponse, savePrivateDraft, type PrivateDraftInput } from './drafts.js';
 import type { Env, WorkspaceRecord } from './types.js';
 import { WorkspaceStore, type PropertyResultReference, type PropertySessionBinding, type PropertySessionBindingInput } from './workspace-store.js';
 import { boundedBody, integerLimit, now, randomToken, hash } from './security.js';
 import { nextScheduleWakeAt, todayScheduleItems } from './workspace-schedule.js';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
+import { nativePromptNamespace, nativeWorkspaceAccessActive, nativeWorkspaceAuthorised } from './native-prompt.js';
+import { readNativeFileMetadata, readNativeFilePage, readPresentedFileLinks } from './workspace-native-files.js';
 import { attachmentDigestsInEvent } from './workspace-attachments.js';
 import { hasTodoReceipts, pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptState, TODO_PROMPT_GRANT_RETENTION } from './todo-receipts.js';
 import {
@@ -14,6 +17,13 @@ import {
   WorkspaceAccessRevokedError, WorkspaceSaveIncompleteError, WorkspaceStartupTiming, WorkspaceUnavailableError,
   byteStream, classifyWorkspaceReadyFailure, sendWebSocketMessage,
 } from './workspace-runtime-support.js';
+
+type WorkspaceProxyAuthority =
+  | { kind: 'browser'; sessionHash: string; workspaceGrantHash: string }
+  | { kind: 'ios-conversation'; sessionHash: string; accessHash: string; expectedWorkspaceId: string }
+  | { kind: 'ios'; sessionHash: string; accessHash: string };
+
+const workspacePrewarmRequest = z.strictObject({ sessionHash: z.string(), accessHash: z.string().optional() });
 
 export abstract class WorkspaceRuntime extends Container<Env> {
   // The container SDK consumes a callback even when it throws. Preserve an
@@ -46,6 +56,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
   protected bindingSessions = new Set<string>();
   protected maintenanceTail: Promise<void> = Promise.resolve();
   protected maintenanceOperations = 0;
+  private readonly chatDraftWrites = new Map<string, Promise<void>>();
 
   abstract listArtifacts(): Omit<ArtifactHead, 'key'>[];
   abstract purgeDeleted(): Promise<void>;
@@ -54,6 +65,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
   protected abstract purgeArtifact(row: Artifact): Promise<void>;
   protected abstract todoReceiptUnavailable(): Promise<boolean>;
   protected abstract withTodoReceiptMaintenance<T>(operation: () => Promise<T>): Promise<T>;
+  protected abstract nativeWorkspaceAuthorised(sessionHash: string, accessHash?: string): Promise<boolean>;
   protected abstract liveVoiceRequest(request: Request, sessionHash: string, workspaceGrantHash: string): Promise<Response>;
   constructor(ctx: ConstructorParameters<typeof Container<Env>>[0], env: Env) {
     super(ctx, env);
@@ -61,6 +73,30 @@ export abstract class WorkspaceRuntime extends Container<Env> {
   }
   protected traceArchive?: TraceArchive;
   protected traceArchiveOpening?: Promise<TraceArchive>;
+
+  deletedChatDraftResources(ids: readonly string[]): string[] {
+    return ids.filter(id => this.store.sessionWasDeleted(id));
+  }
+
+  async saveChatDraft(workspaceId: string, draftId: string, input: PrivateDraftInput): Promise<Response> {
+    const conversationId = input.resourceId;
+    if (input.kind !== 'chat' || !conversationId) throw new Error('Chat draft resource is required');
+    if (!await this.ctx.storage.get('workspaceId')) await this.initialise(workspaceId);
+    return this.withChatDraftWrite(conversationId, async () => {
+      const workspace = await this.record();
+      if (workspace.id !== workspaceId) throw new Error('Workspace identity mismatch');
+      if (this.store.sessionWasDeleted(conversationId)) return deletedChatDraftResponse();
+      return savePrivateDraft(this.env, { organisationId: workspace.organisation_id, userId: workspace.user_id }, draftId, input);
+    });
+  }
+
+  protected async withChatDraftWrite<T>(id: string, operation: () => Promise<T>): Promise<T> {
+    const result = (this.chatDraftWrites.get(id) ?? Promise.resolve()).then(operation);
+    const tail = result.then(() => undefined, () => undefined);
+    this.chatDraftWrites.set(id, tail);
+    try { return await result; }
+    finally { if (this.chatDraftWrites.get(id) === tail) this.chatDraftWrites.delete(id); }
+  }
   protected async traces(): Promise<TraceArchive> {
     if (this.traceArchive) return this.traceArchive;
     if (!this.traceArchiveOpening) {
@@ -76,7 +112,8 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     const session = this.store.session(id);
     if (!session) throw new Error('Session not found');
     const archive = await this.traces();
-    await archive.prepare(id, session.eventCount, session.header);
+    const start = session.header.isSeeded === true && id.startsWith('ios-') ? 0 : session.eventCount;
+    await archive.prepare(id, start, session.header);
     return archive;
   }
   protected async scheduleTraceDrain() {
@@ -287,29 +324,36 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       await this.reconcileScheduleWake(60);
     }
   }
-  async prewarm(sessionHash: string): Promise<void> {
-    await this.record();
-    if (this.stopping || this.deleting || this.maintenanceOperations) return;
+  async prewarm(sessionHash: string, accessHash?: string): Promise<void> {
+    const version = this.prewarmVersion;
+    const workspace = await this.record();
+    if (accessHash !== undefined && !await nativeWorkspaceAccessActive(this.env, workspace, sessionHash, accessHash)) return;
+    if (version !== this.prewarmVersion || this.stopping || this.deleting || this.maintenanceOperations) return;
     if (this.starting || this.ctx.container?.running) {
       this.renewActivityTimeout();
       return;
     }
     this.prewarmVersion += 1;
     this.deleteSchedules('warmAfterSignIn');
-    await this.schedule(0, 'warmAfterSignIn', { sessionHash });
+    await this.schedule(0, 'warmAfterSignIn', accessHash === undefined ? { sessionHash } : { sessionHash, accessHash });
   }
-  async warmAfterSignIn({ sessionHash }: { sessionHash: string }): Promise<void> {
+  async warmAfterSignIn({ sessionHash, accessHash }: z.infer<typeof workspacePrewarmRequest>): Promise<void> {
     const version = this.prewarmVersion;
     try {
       const workspace = await this.record();
-      const session = await this.env.DB.prepare(`SELECT token_hash FROM sessions
-        WHERE token_hash=? AND user_id=? AND organisation_id=? AND expires_at>?`)
-        .bind(sessionHash, workspace.user_id, workspace.organisation_id, now()).first();
+      const authorised = accessHash !== undefined
+        ? await nativeWorkspaceAccessActive(this.env, workspace, sessionHash, accessHash)
+        : await this.env.DB.prepare(`SELECT token_hash FROM sessions
+          WHERE token_kind='browser' AND token_hash=? AND user_id=? AND organisation_id=? AND expires_at>?`)
+          .bind(sessionHash, workspace.user_id, workspace.organisation_id, now()).first();
       const pending = await this.listSchedules('warmAfterSignIn');
       // An alarm may already have read its callback rows before Stop removes
       // them. Fence both callbacks waiting on authority and those not yet begun.
-      if (!session || version !== this.prewarmVersion || this.stopping || this.deleting || this.maintenanceOperations
-        || !pending.some(row => (row.payload as { sessionHash?: string } | undefined)?.sessionHash === sessionHash)) return;
+      if (!authorised || version !== this.prewarmVersion || this.stopping || this.deleting || this.maintenanceOperations
+        || !pending.some(row => {
+          const payload = workspacePrewarmRequest.safeParse(row.payload).data;
+          return payload?.sessionHash === sessionHash && payload.accessHash === accessHash;
+        })) return;
       await this.launch();
     } catch (error) {
       // Opportunistic warming must not keep retrying an unavailable workspace.
@@ -546,26 +590,26 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       reference.artifactId, reference.filename, reference.contentType, reference.bytes, reference.digest, reference.artifactVersion,
     ).toArray().length === 1).reverse().map(({ artifactId: _artifactId, ...reference }) => reference);
   }
-  async propertyResult(sessionId: string, referenceId: string): Promise<Response> {
+  async propertyResult(sessionId: string, referenceId: string, metadataOnly = false): Promise<Response> {
     await this.record();
     const reference = this.store.propertyResult(sessionId, referenceId);
     if (!reference) return new Response('Private result not found', { status: 404 });
-    const artifact = this.ctx.storage.sql.exec<Artifact>(
+    const exactArtifact = () => this.ctx.storage.sql.exec<Artifact>(
       `SELECT * FROM office_artifacts WHERE id=? AND filename=? AND content_type=? AND bytes=? AND digest=?
         AND rowid=? AND status='ready' AND kind='generated'`,
       reference.artifactId, reference.filename, reference.contentType, reference.bytes, reference.digest, reference.artifactVersion,
     ).toArray()[0];
+    const artifact = exactArtifact();
     if (!artifact) return new Response('Private result not found', { status: 404 });
-    const object = await this.env.FILES.get(artifact.key);
-    if (!object) return new Response('Private result is temporarily unavailable', { status: 503 });
-    const stillExact = this.ctx.storage.sql.exec(
-      `SELECT id FROM office_artifacts WHERE id=? AND filename=? AND content_type=? AND bytes=? AND digest=?
-        AND rowid=? AND status='ready' AND kind='generated'`,
-      reference.artifactId, reference.filename, reference.contentType, reference.bytes, reference.digest, reference.artifactVersion,
-    ).toArray().length === 1;
-    if (!stillExact) {
-      await object.body.cancel();
-      return new Response('Private result version changed', { status: 409 });
+    let body = null;
+    if (!metadataOnly) {
+      const object = await this.env.FILES.get(artifact.key);
+      if (!object) return new Response('Private result is temporarily unavailable', { status: 503 });
+      if (!exactArtifact()) {
+        await object.body.cancel();
+        return new Response('Private result version changed', { status: 409 });
+      }
+      body = object.body;
     }
     const headers = new Headers({
       'content-type': reference.contentType,
@@ -581,7 +625,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     });
     if (reference.attributed && reference.propertyId) headers.set('x-office-result-property', reference.propertyId);
     if (reference.attributed && reference.instructionId) headers.set('x-office-result-instruction', reference.instructionId);
-    return new Response(object.body, { headers });
+    return new Response(body, { headers });
   }
   async propertyResultAtEvent(sessionId: string, eventSeq: number, index: number): Promise<Response> {
     await this.record();
@@ -611,6 +655,14 @@ export abstract class WorkspaceRuntime extends Container<Env> {
         createdAt: artifact.created_at_ms,
       };
     });
+  }
+  async nativeFilePage(snapshotVersion?: number, beforeVersion?: number, limit = 50) {
+    await this.record();
+    return readNativeFilePage(this.ctx.storage.sql, snapshotVersion, beforeVersion, limit);
+  }
+  async nativeFileMetadata(artifactId: string) {
+    await this.record();
+    return readNativeFileMetadata(this.ctx.storage.sql, artifactId);
   }
   async propertyFile(artifactId: string, artifactVersion: number, digest: string, bytes: number): Promise<Response> {
     await this.record();
@@ -647,7 +699,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
   async status() { return { runtime: (await this.getState()).status, run: await this.ctx.storage.get('run') ?? null, artifacts: this.listArtifacts(), conversations: this.store.listSessions(), limits: { maxFileBytes: integerLimit(this.env.MAX_FILE_BYTES, 52428800, 52428800), maxStorageBytes: integerLimit(this.env.MAX_STORAGE_BYTES, 1073741824, 1073741824) } }; }
   async todayWork() {
     await this.record();
-    return this.ctx.storage.sql.exec<{ id: string; title: string | null; updatedAt: number; presented: string | null }>(`
+    return this.ctx.storage.sql.exec<{ id: string; title: string | null; updatedAt: number; presented: number | null }>(`
       WITH recent AS MATERIALIZED (
         SELECT s.id, COALESCE((SELECT json_extract(e.event,'$.time') FROM office_events e
           WHERE e.session_id=s.id ORDER BY e.seq DESC LIMIT 1),json_extract(s.header,'$.createdAt'),0) AS updatedAt
@@ -657,22 +709,12 @@ export abstract class WorkspaceRuntime extends Container<Env> {
         (SELECT json_extract(e.event,'$.data.title') FROM office_events e
           WHERE e.session_id=recent.id AND json_extract(e.event,'$.type')='session/title'
           ORDER BY e.seq DESC LIMIT 1) AS title,
-        (SELECT json_extract(e.event,'$.data.files') FROM office_events e
+        (SELECT e.seq FROM office_events e
           WHERE e.session_id=recent.id AND json_extract(e.event,'$.type')='deliverables/presented'
           ORDER BY e.seq DESC LIMIT 1) AS presented
       FROM recent ORDER BY updatedAt DESC,id
     `).toArray().map(({ id, title, updatedAt, presented }) => {
-      const paths = z.array(z.object({ path: z.string().startsWith('/workspace/') })).safeParse(presented ? JSON.parse(presented) : []);
-      const filenames = new Set(paths.success ? paths.data.map(file => file.path.slice('/workspace/'.length)) : []);
-      const files: { id: string; filename: string }[] = [];
-      for (const filename of filenames) {
-        const file = this.ctx.storage.sql.exec<{ id: string; filename: string }>(
-          "SELECT id,filename FROM office_artifacts WHERE filename=? AND status='ready' AND kind='generated' ORDER BY rowid DESC LIMIT 1",
-          filename,
-        ).toArray()[0];
-        if (file) files.push(file);
-        if (files.length === 3) break;
-      }
+      const files = presented === null ? [] : readPresentedFileLinks(this.ctx.storage.sql, this.store.propertyResults(id), presented);
       return { id, title: title || 'Untitled chat', updatedAt, files };
     });
   }
@@ -695,7 +737,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
   protected async stopRuntime(): Promise<void> {
     if (this.starting) await this.starting.catch(() => {});
     for (const c of this.inflight) c.abort(new Error('Workspace stopped'));
-    await this.revokeBrowserSessions();
+    await this.revokeBrowserSessions(true);
     try { await this.waitForProxyDrain(); }
     catch (error) {
       if (!this.forceStopRequested) throw new WorkspaceSaveIncompleteError({ cause: error });
@@ -704,7 +746,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     // A request admitted just before the stopping gate may have published its
     // stream while the first revocation was running. Drain, then revoke again
     // so the persistence checkpoint starts with no browser transport attached.
-    await this.revokeBrowserSessions();
+    await this.revokeBrowserSessions(true);
     const container = this.ctx.container;
     if (!container) throw new Error('Container lifecycle state is unavailable');
     if (!container.running) {
@@ -744,7 +786,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     for (const close of this.browserStreams) close();
     this.browserStreams.clear();
   }
-  async revokeBrowserSessions(): Promise<void> { this.closeBrowserTransports(); }
+  async revokeBrowserSessions(_includeNativeVoice = false): Promise<void> { this.closeBrowserTransports(); }
   protected runtimeEpochClosed(_epoch: string | undefined): void {}
 
   override async onStop(): Promise<void> {
@@ -799,7 +841,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       JOIN workspaces w ON w.id=ws.workspace_id
       JOIN memberships m ON m.organisation_id=w.organisation_id AND m.user_id=w.user_id
       JOIN organisations o ON o.id=w.organisation_id
-      WHERE ws.token_hash=? AND ws.session_hash=? AND ws.workspace_id=?
+      WHERE ws.token_hash=? AND ws.session_hash=? AND ws.workspace_id=? AND s.token_kind='browser'
       AND ws.expires_at>? AND s.expires_at>? AND s.user_id=w.user_id AND s.organisation_id=w.organisation_id
       AND w.user_id=? AND w.organisation_id=? AND w.deleted_at IS NULL AND m.status='active' AND o.deleted_at IS NULL`)
       .bind(workspaceGrantHash, sessionHash, workspace.id, now(), now(), workspace.user_id, workspace.organisation_id).first();
@@ -812,7 +854,22 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     this.proxyDrainWaiters.clear();
   }
   async proxy(request: Request, sessionHash: string, workspaceGrantHash: string): Promise<Response> {
-    const sessionLive = () => this.browserAuthorised(sessionHash, workspaceGrantHash);
+    return this.proxyWithAuthority(request, { kind: 'browser', sessionHash, workspaceGrantHash });
+  }
+
+  protected async nativeConversationAccessActive(authority: Extract<WorkspaceProxyAuthority, { kind: 'ios-conversation' }>, requireAI = false): Promise<boolean> {
+    const workspace = await this.record().catch(() => null);
+    const active = workspace?.id === authority.expectedWorkspaceId
+      && await (requireAI ? nativeWorkspaceAuthorised : nativeWorkspaceAccessActive)(this.env, workspace, authority.sessionHash, authority.accessHash);
+    return active && !this.stopping && !this.deleting && !this.maintenanceOperations;
+  }
+
+  protected async proxyWithAuthority(request: Request, authority: WorkspaceProxyAuthority): Promise<Response> {
+    const sessionLive = async () => {
+      if (authority.kind === 'browser') return this.browserAuthorised(authority.sessionHash, authority.workspaceGrantHash);
+      if (authority.kind === 'ios') return this.nativeWorkspaceAuthorised(authority.sessionHash, authority.accessHash);
+      return this.nativeConversationAccessActive(authority);
+    };
     if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
     // Publish the request before awaiting authority so a concurrent stop cannot
     // complete and relaunch the Container between validation and forwarding.
@@ -835,6 +892,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
         if (!prompt.success) return new Response('Invalid prompt request', { status: 400 });
         const { sessionId, requestId } = prompt.data.payload.args.request;
         if (isLiveVoiceIdentity(sessionId)) return new Response('Conversation is unavailable', { status: 404 });
+        if (requestId.startsWith(nativePromptNamespace) !== (authority.kind === 'ios')) return new Response('Invalid prompt request identity', { status: 400 });
         const grantKey = `prompt-grant:${await hash(`${sessionId}\u0000${requestId}`)}`;
         const accepted = await this.withTodoReceiptMaintenance(async () => {
           if (!await sessionLive() || this.stopping || this.maintenanceOperations || await this.todoReceiptUnavailable()) return null;
@@ -843,11 +901,13 @@ export abstract class WorkspaceRuntime extends Container<Env> {
             const saved = records.get(grantKey);
             if (saved) {
               if (todoReceiptState(saved, TODO_PROMPT_GRANT_RETENTION) !== 'live') return false;
-              const existing = JSON.parse(saved) as { sessionHash: string; workspaceGrantHash: string };
-              return existing.sessionHash === sessionHash && existing.workspaceGrantHash === workspaceGrantHash;
+              const existing = JSON.parse(saved) as { sessionHash: string; workspaceGrantHash?: string; authority?: string };
+              if (existing.sessionHash !== authority.sessionHash) return false;
+              return authority.kind === 'browser' ? existing.workspaceGrantHash === authority.workspaceGrantHash : existing.authority === 'ios';
             }
             if (todoReceiptCount(records, 'prompt-grant:') >= 10000) return false;
-            records.put(grantKey, JSON.stringify({ sessionId, sessionHash, workspaceGrantHash, createdAt: Date.now() }));
+            const binding = authority.kind === 'browser' ? { workspaceGrantHash: authority.workspaceGrantHash } : { authority: 'ios' };
+            records.put(grantKey, JSON.stringify({ sessionId, sessionHash: authority.sessionHash, ...binding, createdAt: Date.now() }));
             return true;
           });
         });
@@ -858,7 +918,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       if (!await sessionLive()) {
         if (response.webSocket) { response.webSocket.accept(); response.webSocket.close(1008, 'Session expired'); }
         else await response.body?.cancel();
-        return new Response('Session expired', { status: 401 });
+        return authority.kind === 'ios' ? new Response(null, { status: 503 }) : new Response('Session expired', { status: 401 });
       }
       if (this.stopping) {
         if (response.webSocket) { response.webSocket.accept(); response.webSocket.close(1012, 'Workspace is stopping'); }

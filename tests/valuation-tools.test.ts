@@ -29,11 +29,36 @@ it('sends only the Eircode through the private workspace lookup tool', async () 
   });
 });
 
+it('reads a uniquely matched valuation subject in voice without opening the property picker', async () => {
+  const property = { id: 'property-1', address: 'Synthetic Valuation Subject, W91 Y04D', revision: 3, sourceRevision: 7 };
+  const request = vi.fn<NonNullable<Parameters<typeof estateValuationTools>[1]>>()
+    .mockResolvedValueOnce({ candidates: [property], truncated: false })
+    .mockResolvedValueOnce({ source: 'crm', property });
+  const ask = vi.fn();
+  const tool = estateValuationTools({ ask }, request).find(item => item.name === 'estate_valuation_property_search')!;
+  const voiceId = 'voice-223e4567-e89b-42d3-a456-426614174000';
+  const voiceExec = { ...exec, agent: { session: { id: voiceId } } };
+
+  await expect(tool.execute({ query: 'w91y04d' }, voiceExec)).resolves.toMatchObject({
+    outcome: 'selected', property, provenance: { source: 'crm', sourceRevision: 7, selection: 'exact_eircode' },
+  });
+  expect(request.mock.calls.map(([path]) => path)).toEqual([
+    '/estate-agents/valuations/properties?q=W91%20Y04D',
+    '/estate-agents/valuations/properties/property-1',
+  ]);
+  request.mockClear();
+  await expect(tool.execute({ query: '17 Example Road' }, voiceExec)).resolves.toMatchObject({
+    outcome: 'unavailable', reason: 'exact_eircode_required_in_voice',
+  });
+  expect(request).not.toHaveBeenCalled();
+  expect(ask).not.toHaveBeenCalled();
+});
+
 it('releases the valuation turn even when the client keeps a timed question open', async () => {
   vi.useFakeTimers();
   const restrict = vi.fn(() => vi.fn());
   const session = { id: 'session-1' };
-  const agent = { session, ctx: { tools: { definitions: () => [], restrict } } };
+  const agent = { session, ctx: { tools: { definitions: () => [{ name: 'prepare_voice_task' }], restrict } } };
   const listeners = new Map<string, (...args: any[]) => any>();
   await apply({
     agents: { get: () => agent },
@@ -44,7 +69,7 @@ it('releases the valuation turn even when the client keeps a timed question open
     effect: vi.fn(),
   } as unknown as Context);
   listeners.get('session/event')!(session, { type: 'user/message', data: { source: { kind: 'skill-invocation', name: 'property-valuation' } } });
-  expect(restrict).toHaveBeenCalledOnce();
+  expect(restrict).toHaveBeenCalledExactlyOnceWith({ allow: ['prepare_voice_task'] });
 
   const question = listeners.get('user-questions/request')!;
   const timed = { agent, wait: { timed: true } };

@@ -10,7 +10,12 @@ export interface OfficeContext {
   crmScope?: 'full' | 'catalogue_demo' | null;
   crmPeopleEnabled?: boolean;
   websiteEnabled?: boolean;
-  capabilities?: { webSearch: boolean; webFetch: boolean; liveVoice?: boolean };
+  capabilities?: {
+    webSearch: boolean;
+    webFetch: boolean;
+    liveVoice?: boolean;
+    liveVoiceTranscription?: boolean;
+  };
   theme: {
     appearance: 'system' | 'light' | 'dark';
   };

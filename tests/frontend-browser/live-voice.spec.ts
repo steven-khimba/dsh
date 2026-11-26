@@ -1,6 +1,6 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
-test('live voice waits for ready, cancels connecting, and separates End from Stop', async ({ page }) => {
+async function prepareLiveVoiceBrowser(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const proof = {
       sockets: [] as Array<{ sent: unknown[]; closeCalls: number; open(): void; message(value: unknown): void; binary(): void }>,
@@ -15,6 +15,8 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
       microphoneError: false,
       endMicrophone: undefined as (() => void) | undefined,
       releaseMicrophone: undefined as (() => void) | undefined,
+      advancePlayback: undefined as ((seconds: number) => void) | undefined,
+      sendMicrophone: undefined as ((samples: Float32Array) => void) | undefined,
     };
     Object.assign(window, { __liveVoiceProof: proof });
 
@@ -56,20 +58,31 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
       currentTime = 0;
       destination = {};
       audioWorklet = { addModule: async (url: string) => { proof.workletUrls.push(url); } };
+      constructor() { proof.advancePlayback = seconds => { this.currentTime = seconds; }; }
       async resume() {}
       async close() {}
       createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
       createBuffer(_channels: number, length: number) { return { duration: 1, getChannelData: () => new Float32Array(length) }; }
       createBufferSource() { return Object.assign(new EventTarget(), { connect() {}, start() {}, stop() { proof.playbackStops += 1; } }); }
     }
-    class ProofWorkletNode { port = { onmessage: null }; connect() {} disconnect() {} }
+    class ProofWorkletNode {
+      port = { onmessage: null as ((event: MessageEvent<Float32Array>) => void) | null };
+      constructor() { proof.sendMicrophone = samples => this.port.onmessage?.({ data: samples } as MessageEvent<Float32Array>); }
+      connect() {}
+      disconnect() {}
+    }
     Object.defineProperty(window, 'AudioContext', { configurable: true, value: ProofAudioContext });
     Object.defineProperty(window, 'AudioWorkletNode', { configurable: true, value: ProofWorkletNode });
   });
+}
+
+test('live voice waits for ready, cancels connecting, and separates End from Stop', async ({ page }) => {
+  await prepareLiveVoiceBrowser(page);
   await page.goto('/live-voice-proof');
 
   const startButton = page.getByRole('button', { name: 'Start live voice' });
-  await expect(startButton).toHaveAccessibleDescription('AI voice. Reagent keeps voice turns temporary. Actions you review and save are kept in Reagent. Speech and model providers process audio and context.');
+  await expect(startButton).toHaveText(/saves transcript/u);
+  await expect(startButton).toHaveAccessibleDescription('AI voice. A transcript of this spoken exchange will be saved privately as a Reagent conversation and can be reviewed or deleted. Raw audio remains temporary. Speech and model providers process audio and context.');
   await startButton.click();
   await page.getByRole('button', { name: 'End voice' }).click();
   let snapshot = await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
@@ -94,6 +107,7 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
   } }).__liveVoiceProof.sockets[1]?.sent)).toEqual([{
     type: 'start',
     sourceSessionId: 'proof-session',
+    transcription: true,
     workspaceId: '0123456789abcdef0123456789abcdef',
     organisationId: 'proof-org',
   }]);
@@ -105,11 +119,31 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
   expect(new URL((await page.evaluate(() => (window as unknown as { __liveVoiceProof: { workletUrls: string[] } }).__liveVoiceProof.workletUrls[0]))!).pathname).toBe('/api/voice/live-worklet.js');
 
   await page.evaluate(() => {
+    const proof = (window as unknown as { __liveVoiceProof: {
+      advancePlayback?: (seconds: number) => void; sendMicrophone?: (samples: Float32Array) => void;
+      sockets: Array<{ message(value: unknown): void; binary(): void }>;
+    } }).__liveVoiceProof;
+    proof.sockets[1]?.message({ type: 'speaking' });
+    proof.sockets[1]?.binary();
+    proof.advancePlayback?.(0.215);
+    proof.sendMicrophone?.(new Float32Array(4_096).fill(0.1));
+  });
+  const legacyInterrupt = await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
+    sockets: Array<{ sent: unknown[] }>;
+  } }).__liveVoiceProof.sockets[1]?.sent.find(value => typeof value === 'object' && value !== null
+    && 'type' in value && value.type === 'interrupt'));
+  expect(legacyInterrupt).toEqual({ type: 'interrupt' });
+
+  await page.evaluate(() => {
     const socket = (window as unknown as { __liveVoiceProof: { sockets: Array<{ message(value: unknown): void }> } }).__liveVoiceProof.sockets[1];
     socket?.message({ type: 'transcript', text: 'Book ', final: false });
     socket?.message({ type: 'transcript', text: 'a viewing', final: false });
+    socket?.message({ type: 'transcript', text: 'Book a viewing', final: true });
+    socket?.message({ type: 'thinking', text: 'Private reasoning must stay off screen.' });
   });
-  await expect(page.getByText('You: Book a viewing')).toBeVisible();
+  await expect(page.getByText('You: Book a viewing')).toHaveCount(0);
+  await expect(page.getByText('Private reasoning must stay off screen.')).toHaveCount(0);
+  await expect(page.getByText('Working…')).toBeVisible();
 
   await page.getByRole('button', { name: 'End voice' }).click();
   await expect(page.getByText('Voice ended. Finishing accepted work…')).toBeVisible();
@@ -134,39 +168,79 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
   await page.evaluate(() => {
     const socket = (window as unknown as { __liveVoiceProof: { sockets: Array<{ open(): void; message(value: unknown): void }> } }).__liveVoiceProof.sockets[2];
     socket?.open();
-    socket?.message({ type: 'ready' });
+    socket?.message({ type: 'ready', playbackTiming: true });
   });
   await expect.poll(() => page.evaluate(() => (window as unknown as { __liveVoiceProof: { microphoneRequests: number } }).__liveVoiceProof.microphoneRequests)).toBe(2);
   await page.evaluate(() => {
+    const proof = (window as unknown as { __liveVoiceProof: {
+      sendMicrophone?: (samples: Float32Array) => void;
+      sockets: Array<{ message(value: unknown): void }>;
+    } }).__liveVoiceProof;
+    proof.sockets[2]?.message({ type: 'thinking' });
+    proof.sendMicrophone?.(new Float32Array(4_096).fill(0.1));
+  });
+  const beforePlaybackInterrupt = await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
+    sockets: Array<{ sent: unknown[] }>;
+  } }).__liveVoiceProof.sockets[2]?.sent.find(value => typeof value === 'object' && value !== null
+    && 'beforePlayback' in value && value.beforePlayback === true));
+  expect(beforePlaybackInterrupt).toEqual({ type: 'interrupt', playedMs: 0, beforePlayback: true });
+  await page.waitForTimeout(510);
+  await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
+    sendMicrophone?: (samples: Float32Array) => void;
+  } }).__liveVoiceProof.sendMicrophone?.(new Float32Array(4_096)));
+  await page.evaluate(() => {
     const socket = (window as unknown as { __liveVoiceProof: { sockets: Array<{ message(value: unknown): void; binary(): void }> } }).__liveVoiceProof.sockets[2];
     socket?.message({ type: 'reply', text: 'The answer is available on screen.', handoffs: [{ destination: '#properties' }] });
-    socket?.message({ type: 'speaking' });
+    socket?.message({ type: 'speaking', playbackSegment: 'segment-current' });
     socket?.binary();
+  });
+  await expect(page.getByText('The answer is available on screen.')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Open Properties' })).toBeVisible();
+  await page.evaluate(() => {
+    const proof = (window as unknown as { __liveVoiceProof: {
+      advancePlayback?: (seconds: number) => void; sendMicrophone?: (samples: Float32Array) => void;
+    } }).__liveVoiceProof;
+    proof.advancePlayback?.(0.315);
+    proof.sendMicrophone?.(new Float32Array(4_096).fill(0.1));
+  });
+  const timedInterrupt = await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
+    sockets: Array<{ sent: unknown[] }>;
+  } }).__liveVoiceProof.sockets[2]?.sent.find(value => typeof value === 'object' && value !== null
+    && 'type' in value && value.type === 'interrupt' && !('beforePlayback' in value)));
+  expect(timedInterrupt).toEqual({ type: 'interrupt', playedMs: 300, playbackSegment: 'segment-current' });
+  await expect(page.getByRole('link', { name: 'Open Properties' })).toHaveCount(0);
+  await page.evaluate(() => {
+    const socket = (window as unknown as { __liveVoiceProof: { sockets: Array<{ message(value: unknown): void }> } }).__liveVoiceProof.sockets[2];
     socket?.message({ type: 'error', text: 'Voice playback was unavailable. The answer is on screen.' });
   });
-  await expect(page.getByText('The answer is available on screen.')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Open Properties' })).toBeVisible();
-  expect(await page.evaluate(() => (window as unknown as { __liveVoiceProof: { playbackStops: number } }).__liveVoiceProof.playbackStops)).toBe(1);
+  expect(await page.evaluate(() => (window as unknown as { __liveVoiceProof: { playbackStops: number } }).__liveVoiceProof.playbackStops)).toBe(2);
   await page.evaluate(() => {
     const socket = (window as unknown as { __liveVoiceProof: { sockets: Array<{ message(value: unknown): void }> } }).__liveVoiceProof.sockets[2];
     socket?.message({ type: 'draining', text: 'The live voice time limit was reached. Finishing accepted work…' });
     socket?.message({ type: 'reply', text: `The viewing request is ready. ${'Details remain available here. '.repeat(20)}`, handoffs: [{ destination: '#properties' }] });
     socket?.message({ type: 'done' });
   });
-  const completedReply = page.locator('.dsh-live-voice__reply');
-  await expect(completedReply).toContainText('The viewing request is ready.');
-  expect(await completedReply.evaluate(element => getComputedStyle(element).overflowY)).toBe('auto');
+  await expect(page.getByText(/The viewing request is ready\./u)).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Open Properties' })).toBeVisible();
   await expect(page.getByText('Voice complete')).toBeVisible();
   const compactLayout = await page.evaluate(() => {
     const row = document.querySelector<HTMLElement>('[data-proof-row]')!;
     const panel = document.querySelector<HTMLElement>('.dsh-live-voice')!;
     const send = document.querySelector<HTMLElement>('.proof-send')!;
-    return { panelLeft: panel.getBoundingClientRect().left, rowLeft: row.getBoundingClientRect().left,
-      panelRight: panel.getBoundingClientRect().right, sendLeft: send.getBoundingClientRect().left };
+    const panelBox = panel.getBoundingClientRect();
+    const rowBox = row.getBoundingClientRect();
+    const sendBox = send.getBoundingClientRect();
+    return { mobile: window.matchMedia('(max-width:820px)').matches,
+      panelLeft: panelBox.left, panelRight: panelBox.right, panelTop: panelBox.top,
+      rowLeft: rowBox.left, rowRight: rowBox.right, sendLeft: sendBox.left, sendBottom: sendBox.bottom };
   });
   expect(compactLayout.panelLeft).toBeGreaterThanOrEqual(compactLayout.rowLeft);
-  expect(compactLayout.panelRight).toBeLessThanOrEqual(compactLayout.sendLeft);
+  if (compactLayout.mobile) {
+    expect(compactLayout.panelRight).toBeLessThanOrEqual(compactLayout.rowRight);
+    expect(compactLayout.panelTop).toBeGreaterThanOrEqual(compactLayout.sendBottom);
+  } else {
+    expect(compactLayout.panelRight).toBeLessThanOrEqual(compactLayout.sendLeft);
+  }
   expect((await page.evaluate(() => (window as unknown as { __liveVoiceProof: { activeChanges: boolean[] } }).__liveVoiceProof.activeChanges)).at(-1)).toBe(false);
   await page.evaluate(() => (window as unknown as { __liveVoiceProof: { changeWorkspace?: (workspaceId: string) => void } }).__liveVoiceProof.changeWorkspace?.('fedcba9876543210fedcba9876543210'));
   await expect(page.getByRole('button', { name: 'Start live voice' })).toBeVisible();
@@ -209,14 +283,14 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
     const socket = (window as unknown as { __liveVoiceProof: { sockets: Array<{ message(value: unknown): void }> } }).__liveVoiceProof.sockets[4];
     socket?.message({ type: 'reply', text: 'The microphone-ended task is ready.', handoffs: [{ destination: '#todo', todoTitle: 'Call the vendor' }] });
   });
-  await expect(page.getByText('The microphone-ended task is ready.')).toBeVisible();
+  await expect(page.getByText('The microphone-ended task is ready.')).toHaveCount(0);
   await page.evaluate(() => (window as unknown as { __liveVoiceProof: { endMicrophone?: () => void } }).__liveVoiceProof.endMicrophone?.());
   await expect(page.getByText('The microphone disconnected. Finishing accepted work…')).toBeVisible();
   await page.evaluate(() => {
     const socket = (window as unknown as { __liveVoiceProof: { sockets: Array<{ message(value: unknown): void }> } }).__liveVoiceProof.sockets[4];
     socket?.message({ type: 'done' });
   });
-  await expect(page.getByText('The microphone-ended task is ready.')).toBeVisible();
+  await expect(page.getByText('The microphone-ended task is ready.')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Review to-do' })).toBeVisible();
   await page.getByRole('button', { name: 'Close' }).click();
 
@@ -279,3 +353,84 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
   await expect(page.getByRole('alert')).toHaveText('Live voice could not connect. You can continue by typing.');
   expect((await page.evaluate(() => (window as unknown as { __liveVoiceProof: { activeChanges: boolean[] } }).__liveVoiceProof.activeChanges)).at(-1)).toBe(false);
 });
+
+test('live voice keeps the legacy temporary contract when transcript saving is unavailable', async ({ page }) => {
+  await prepareLiveVoiceBrowser(page);
+  await page.goto('/live-voice-proof');
+  await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
+    changeTranscription?: (enabled: boolean) => void;
+  } }).__liveVoiceProof.changeTranscription?.(false));
+
+  const start = page.getByRole('button', { name: 'Start live voice' });
+  await expect(start).toHaveAccessibleDescription('AI voice. Reagent keeps voice turns temporary. Actions you review and save are kept in Reagent. Speech and model providers process audio and context.');
+  await start.click();
+  await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
+    sockets: Array<{ open(): void }>;
+  } }).__liveVoiceProof.sockets.at(-1)?.open());
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __liveVoiceProof: {
+    sockets: Array<{ sent: unknown[] }>;
+  } }).__liveVoiceProof.sockets.at(-1)?.sent)).toEqual([{
+    type: 'start',
+    sourceSessionId: 'proof-session',
+    workspaceId: '0123456789abcdef0123456789abcdef',
+    organisationId: 'proof-org',
+  }]);
+  await expect(page.getByText('Temporary conversation')).toBeVisible();
+});
+
+for (const [width, height] of [[320, 568], [390, 844], [820, 1180]] as const) {
+  test(`live voice quota stays inside the ${width}px composer`, async ({ page }) => {
+    await prepareLiveVoiceBrowser(page);
+    await page.setViewportSize({ width, height });
+    await page.goto('/live-voice-proof');
+
+    const start = page.getByRole('button', { name: 'Start live voice' });
+    const startBox = await start.boundingBox();
+    expect(startBox?.height).toBeGreaterThanOrEqual(44);
+    await start.click();
+    await page.evaluate(() => {
+      const socket = (window as unknown as { __liveVoiceProof: {
+        sockets: Array<{ open(): void; message(value: unknown): void; close(): void }>;
+      } }).__liveVoiceProof.sockets.at(-1);
+      socket?.open();
+      socket?.message({ type: 'error', text: 'Daily live voice limit reached (20 starts). Resets at midnight UTC.' });
+      socket?.close();
+    });
+
+    const alert = page.getByRole('alert');
+    await expect(alert).toHaveText('Daily live voice limit reached (20 starts). Resets at midnight UTC.');
+    const layout = await page.evaluate(() => {
+      const composer = document.querySelector<HTMLElement>('[data-composer-card]')!.getBoundingClientRect();
+      const row = document.querySelector<HTMLElement>('[data-proof-row]')!.getBoundingClientRect();
+      const scrollport = document.querySelector<HTMLElement>('[data-proof-scroll]')!.getBoundingClientRect();
+      const card = document.querySelector<HTMLElement>('.dsh-live-voice')!.getBoundingClientRect();
+      const alertElement = document.querySelector<HTMLElement>('.dsh-live-voice__status[role="alert"]')!;
+      const alertRect = alertElement.getBoundingClientRect();
+      const controls = [...document.querySelectorAll<HTMLElement>('.dsh-live-voice__footer button')]
+        .map(control => control.getBoundingClientRect());
+      return {
+        cardInsideComposer: card.left >= composer.left - 0.5 && card.right <= composer.right + 0.5,
+        takesFullRow: Math.abs(card.left - row.left) <= 0.5 && Math.abs(card.right - row.right) <= 0.5,
+        quotaVisibleInScrollport: card.top >= scrollport.top - 0.5 && card.bottom <= scrollport.bottom + 0.5
+          && alertRect.top >= scrollport.top - 0.5 && alertRect.bottom <= scrollport.bottom + 0.5
+          && controls.every(control => control.top >= scrollport.top - 0.5 && control.bottom <= scrollport.bottom + 0.5),
+        documentFitsViewport: document.documentElement.scrollWidth <= window.innerWidth,
+        alertFullyVisible: alertElement.scrollWidth <= alertElement.clientWidth
+          && alertElement.scrollHeight <= alertElement.clientHeight,
+        controlsMeetTouchTarget: controls.length > 0
+          && controls.every(control => control.width >= 44 && control.height >= 44),
+      };
+    });
+    expect(layout).toEqual({
+      cardInsideComposer: true,
+      takesFullRow: true,
+      quotaVisibleInScrollport: true,
+      documentFitsViewport: true,
+      alertFullyVisible: true,
+      controlsMeetTouchTarget: true,
+    });
+    expect(await page.evaluate(() => (window as unknown as {
+      __liveVoiceProof: { microphoneRequests: number };
+    }).__liveVoiceProof.microphoneRequests)).toBe(0);
+  });
+}

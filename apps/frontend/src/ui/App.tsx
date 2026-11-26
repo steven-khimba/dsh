@@ -9,7 +9,7 @@ import { clearLocalDrafts, clearNativeComposerDrafts } from '../adapters/private
 import { clearEstateVoiceLocal } from '../adapters/voice-storage.js';
 import { isOfficeProfile, type AuthenticatedOfficeProfile, type OfficeProfile } from '../contracts/account.js';
 import type { FeatureProps, WorkspaceLaunch } from '../contracts/application.js';
-import { destinationOrganisation, resolveAccountLocation, type AccountSection } from '../navigation.js';
+import { conversationHandoff, destinationOrganisation, resolveAccountLocation, type AccountSection } from '../navigation.js';
 import { PageHeader } from '../shared/PageHeader.js';
 import { TodayPage } from '../features/today/TodayPage.js';
 import { TodoCaptureDialog, type TodoCaptureInput } from '../features/todo-capture/TodoCaptureDialog.js';
@@ -351,6 +351,10 @@ function WorkspaceEntry({ profile, host, reloadProfile }: {
     settingsElevated: activeOrganisation?.role === 'owner' || activeOrganisation?.role === 'admin',
   };
   const route = resolveAccountLocation(`#${location.pathname.replace(/^\//u, '')}`, access);
+  const handoff = useMemo(() => conversationHandoff(route.hash), [route.hash]);
+  const handoffScopeFailure = handoff && handoff.organisationId !== profile.organisationId
+    ? 'This conversation belongs to another organisation. Sign in to that organisation and open the link again.'
+    : undefined;
   const entryKey = `${profile.user.id}:${profile.organisationId ?? ''}:${route.section}:${route.hash}:${String(attempt)}`;
   const started = useRef<string | undefined>(undefined);
 
@@ -360,6 +364,7 @@ function WorkspaceEntry({ profile, host, reloadProfile }: {
       return;
     }
     if (!profile.organisationId || started.current === entryKey) return;
+    if (handoffScopeFailure) return;
     let active = true;
     let controller: AbortController | undefined;
     queueMicrotask(() => {
@@ -367,7 +372,10 @@ function WorkspaceEntry({ profile, host, reloadProfile }: {
       started.current = entryKey;
       setFailure(undefined);
       controller = new AbortController();
-      host.enterWorkspace(client, { intent: 'account', section: route.section, destination: route.hash }, controller.signal)
+      const opening = handoff
+        ? host.launch(client, { sessionId: handoff.sessionId }, controller.signal, true)
+        : host.enterWorkspace(client, { intent: 'account', section: route.section, destination: route.hash }, controller.signal);
+      opening
         .catch((error: unknown) => {
           if (!controller?.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError')) {
             started.current = undefined;
@@ -376,12 +384,12 @@ function WorkspaceEntry({ profile, host, reloadProfile }: {
         });
     });
     return () => { active = false; controller?.abort(); };
-  }, [client, entryKey, host, navigate, profile.organisationId, route.hash, route.redirected, route.section]);
+  }, [client, entryKey, handoff, handoffScopeFailure, host, navigate, profile.organisationId, route.hash, route.redirected, route.section]);
 
   return <main id="main" className="centred">
     <p className="eyebrow">DSH Office</p><h1>Opening your workspace</h1>
-    {failure ? <p role="alert">{failure}</p> : <p role="status">Taking you to {route.section === 'scheduled' ? 'scheduled tasks' : route.section.replace('-', ' ')}…</p>}
-    {failure ? <button type="button" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button> : null}
+    {handoffScopeFailure || failure ? <p role="alert">{handoffScopeFailure ?? failure}</p> : <p role="status">Taking you to {route.section === 'scheduled' ? 'scheduled tasks' : route.section.replace('-', ' ')}…</p>}
+    {failure && !handoffScopeFailure ? <button type="button" onClick={() => { setFailure(undefined); setAttempt(value => value + 1); }}>Try again</button> : null}
   </main>;
 }
 

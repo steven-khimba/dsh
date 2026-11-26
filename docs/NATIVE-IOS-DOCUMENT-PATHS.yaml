@@ -1,0 +1,150 @@
+conversationResultContent:
+  get:
+    operationId: downloadNativeConversationResult
+    description: |
+      Retrieve the exact bytes of a verified result shown in a conversation
+      in the signed-in user's private workspace. The reference, version, digest
+      and byte count come from the result row in conversation history.
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/ConversationId' }
+      - { name: referenceId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: version, in: query, required: true, schema: { type: integer, minimum: 1, maximum: 9007199254740991 } }
+      - { name: digest, in: query, required: true, schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+      - { name: bytes, in: query, required: true, schema: { type: integer, minimum: 1, maximum: 52428800 } }
+    responses:
+      '200':
+        description: Private attachment. The client validates its SHA-256 digest and byte count before opening or exporting.
+        headers:
+          X-Office-Organisation: { $ref: './NATIVE-IOS-API.yaml#/components/headers/Organisation' }
+          X-Office-File-Revision: { schema: { type: string } }
+          X-Office-File-Digest: { schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+          X-Office-Result-Reference: { schema: { type: string, format: uuid } }
+          X-Office-Result-Version: { schema: { type: string } }
+          X-Office-Result-Digest: { schema: { type: string, pattern: '^[a-f0-9]{64}$' } }
+          X-Office-Result-Filename: { schema: { type: string, description: Percent-encoded UTF-8 filename } }
+          Content-Length: { schema: { type: integer, minimum: 1 } }
+          Content-Disposition: { schema: { type: string } }
+        content:
+          '*/*':
+            schema: { type: string, format: binary }
+      '404': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      '409': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      '413': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+createPreview:
+  post:
+    operationId: createNativeDocumentPreview
+    description: |
+      Prepare a protected converted preview. Conversation results require
+      the exact variant of the source below. Its authority and byte identity
+      are checked again when fetching status, pages or original bytes.
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [source]
+            properties:
+              retry: { const: true }
+              source:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [owner, sessionId, referenceId, artifactVersion, digest, bytes]
+                    properties:
+                      owner: { const: workspace-result }
+                      sessionId: { type: string, minLength: 1, maxLength: 256 }
+                      referenceId: { type: string, format: uuid }
+                      artifactVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+                      digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      bytes: { type: integer, minimum: 1, maximum: 20971520 }
+                  - type: object
+                    required: [owner]
+                    properties:
+                      owner: { enum: [crm, crm-brochure, crm-draft-brochure, estate-asset, estate-campaign, workspace-event, workspace-file] }
+    responses:
+      '200': { $ref: '#/previewManifestResponse' }
+      '202': { $ref: '#/previewManifestResponse' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+previewStatus:
+  get:
+    operationId: getNativeDocumentPreview
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+      - { $ref: '#/previewId' }
+    responses:
+      '200': { $ref: '#/previewManifestResponse' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+previewPage:
+  get:
+    operationId: getNativeDocumentPreviewPage
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+      - { $ref: '#/previewId' }
+      - { name: page, in: path, required: true, schema: { type: integer, minimum: 1, maximum: 100 } }
+    responses:
+      '200':
+        description: Protected preview page
+        content:
+          image/png:
+            schema: { type: string, format: binary }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+previewOriginal:
+  get:
+    operationId: getNativeDocumentPreviewOriginal
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+      - { $ref: '#/previewId' }
+    responses:
+      '200':
+        description: Original document bytes after reauthorisation
+        content:
+          '*/*':
+            schema: { type: string, format: binary }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+previewId:
+  name: previewId
+  in: path
+  required: true
+  description: Opaque preview identifier scoped to the signed-in user's workspace
+  schema: { type: string }
+
+previewManifestResponse:
+  description: Current preview manifest
+  content:
+    application/json:
+      schema:
+        type: object
+        required: [previewId, status, filename, contentType, converted, spreadsheetLayout, downloadUrl]
+        properties:
+          previewId: { type: string }
+          status: { enum: [preparing, ready, failed] }
+          filename: { type: string }
+          contentType: { type: string }
+          converted: { type: boolean }
+          spreadsheetLayout: { type: boolean }
+          downloadUrl: { type: string }
+          error: { type: string }
+          pageCount: { type: integer, minimum: 0, maximum: 100 }
+          pages:
+            type: array
+            maxItems: 100
+            items:
+              type: object
+              required: [page, width, height, url]
+              properties:
+                page: { type: integer, minimum: 1 }
+                width: { type: integer, minimum: 1 }
+                height: { type: integer, minimum: 1 }
+                text: { type: string }
+                url: { type: string }

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { crmBrochureArtifact, crmDocumentContent, crmDraftBrochure } from './crm-integration.js';
 import { crmPropertyGet } from './crm-property-store.js';
 import { membership, privateWorkspace } from './db.js';
+import { checkNativeConversationResult, exactNativeConversationResult } from './native-workspace-results.js';
 import {
   base64url, boundedBody, boundedJson, bytesToBase64, hash, requireSameOrigin, seal, sha256Hex, unseal,
 } from './security.js';
@@ -55,6 +56,11 @@ export const documentPreviewSource = z.union([
   z.object({ owner: z.literal('estate-asset'), scope: z.literal('brand'), assetId: z.uuid() }).strict(),
   z.object({ owner: z.literal('estate-campaign'), campaignId: z.uuid(), fileId: z.uuid() }).strict(),
   z.object({ owner: z.literal('workspace-result'), sessionId: z.string().min(1).max(256), referenceId: z.uuid() }).strict(),
+  z.object({
+    owner: z.literal('workspace-result'), sessionId: z.string().min(1).max(256), referenceId: z.uuid(),
+    artifactVersion: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    digest, bytes: z.number().int().positive().max(maximumBytes),
+  }).strict(),
   z.object({ owner: z.literal('workspace-event'), sessionId: z.string().min(1).max(256), eventSeq: z.number().int().nonnegative(), index: z.number().int().min(0).max(7) }).strict(),
   z.object({
     owner: z.literal('workspace-file'), artifactId: z.uuid(), artifactVersion: z.number().int().positive(),
@@ -62,6 +68,14 @@ export const documentPreviewSource = z.union([
   }).strict(),
 ]);
 export type DocumentPreviewSource = z.infer<typeof documentPreviewSource>;
+type ExactConversationResultSource = Extract<DocumentPreviewSource, { owner: 'workspace-result'; artifactVersion: number }>;
+
+function conversationResultInput(source: ExactConversationResultSource) {
+  return {
+    conversationId: source.sessionId, referenceId: source.referenceId,
+    version: source.artifactVersion, digest: source.digest, bytes: source.bytes,
+  };
+}
 
 const createInput = z.object({ source: documentPreviewSource, retry: z.literal(true).optional() }).strict();
 const runtimePage = z.object({
@@ -114,8 +128,14 @@ function previewWorkspace(env: Env, id: string): PreviewWorkspaceStub {
   return env.WORKSPACES.getByName(id) as unknown as PreviewWorkspaceStub;
 }
 
-function tokenBinding(principal: Principal): string {
-  return `document-preview:${principal.userId}:${principal.organisationId ?? 'none'}`;
+type PreviewAudience = 'browser' | 'native';
+
+function tokenBinding(principal: Principal, audience: PreviewAudience): string {
+  // Preserve the deployed browser binding so an in-flight one-hour preview is
+  // not invalidated by adding the separately bound native surface.
+  return audience === 'browser'
+    ? `document-preview:${principal.userId}:${principal.organisationId ?? 'none'}`
+    : `document-preview:native:${principal.userId}:${principal.organisationId ?? 'none'}`;
 }
 
 function decodeFilename(value: string | null, fallback: string): string {
@@ -186,13 +206,22 @@ async function estateObject(env: Env, row: {
   return result;
 }
 
-async function resolveSource(env: Env, principal: Principal, workspace: PreviewWorkspace, source: DocumentPreviewSource): Promise<ExactSource> {
+async function resolveSource(
+  env: Env, principal: Principal, workspace: PreviewWorkspace, source: DocumentPreviewSource, audience: PreviewAudience,
+): Promise<ExactSource> {
+  if (source.owner === 'workspace-result' && 'artifactVersion' in source) {
+    const response = await exactNativeConversationResult(env, workspace, conversationResultInput(source));
+    return exactWorkspaceResponse(response, source,
+      'x-office-result-filename', 'x-office-result-digest', 'x-office-result-version');
+  }
   const stub = previewWorkspace(env, workspace.id);
-  if (source.owner.startsWith('workspace-')) await stub.initialise(workspace.id);
   if (source.owner === 'workspace-result') {
+    if (audience === 'native') throw new HTTPException(400, { message: 'Choose the exact version of this conversation result.' });
+    await stub.initialise(workspace.id);
     return exactWorkspaceResponse(await stub.propertyResult(source.sessionId, source.referenceId), source,
       'x-office-result-filename', 'x-office-result-digest', 'x-office-result-version');
   }
+  if (source.owner.startsWith('workspace-')) await stub.initialise(workspace.id);
   if (source.owner === 'workspace-event') {
     return exactWorkspaceResponse(await stub.propertyResultAtEvent(source.sessionId, source.eventSeq, source.index), source,
       'x-office-result-filename', 'x-office-result-digest', 'x-office-result-version');
@@ -282,7 +311,7 @@ async function runtimeRequest(env: Env, workspaceId: string, path: string, init?
   return diagnoseTypeError('runtime.rpc', () => stub.documentPreviewRequest(request));
 }
 
-function publicManifest(token: string, payload: PreviewToken, raw: unknown) {
+function publicManifest(token: string, payload: PreviewToken, raw: unknown, pathPrefix: string) {
   const manifest = runtimeManifest.parse(raw);
   const renderedPages = manifest.pages;
   if (manifest.status === 'ready' && (!renderedPages || manifest.pageCount !== renderedPages.length
@@ -290,7 +319,7 @@ function publicManifest(token: string, payload: PreviewToken, raw: unknown) {
     throw new HTTPException(502, { message: 'The document preview is incomplete.' });
   }
   const pages = manifest.status === 'ready' ? renderedPages!.map(page => ({
-    ...page, url: `/api/document-previews/${encodeURIComponent(token)}/pages/${page.page}`,
+    ...page, url: `${pathPrefix}/${encodeURIComponent(token)}/pages/${page.page}`,
   })) : undefined;
   return {
     previewId: token,
@@ -299,15 +328,21 @@ function publicManifest(token: string, payload: PreviewToken, raw: unknown) {
     contentType: payload.contentType,
     converted: payload.contentType !== 'application/pdf',
     spreadsheetLayout: payload.contentType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    downloadUrl: `/api/document-previews/${encodeURIComponent(token)}/original`,
+    downloadUrl: `${pathPrefix}/${encodeURIComponent(token)}/original`,
     ...(manifest.error ? { error: manifest.error } : {}),
     ...(manifest.status === 'ready' ? { pageCount: manifest.pageCount ?? pages?.length ?? 0, pages: pages ?? [] } : {}),
   };
 }
 
-async function tokenPayload(env: Env, principal: Principal, workspace: WorkspaceRecord, token: string): Promise<PreviewToken> {
+async function tokenPayload(
+  env: Env,
+  principal: Principal,
+  workspace: WorkspaceRecord,
+  token: string,
+  audience: PreviewAudience,
+): Promise<PreviewToken> {
   let payload: PreviewToken;
-  try { payload = await unseal<PreviewToken>(token, tokenBinding(principal), env.TOKEN_ENCRYPTION_KEYS); }
+  try { payload = await unseal<PreviewToken>(token, tokenBinding(principal, audience), env.TOKEN_ENCRYPTION_KEYS); }
   catch { throw new HTTPException(404, { message: 'Preview not found.' }); }
   if (payload.workspaceId !== workspace.id || !Number.isSafeInteger(payload.issuedAt)
     || payload.issuedAt < Math.floor(Date.now() / 1000) - tokenLifetimeSeconds
@@ -317,19 +352,58 @@ async function tokenPayload(env: Env, principal: Principal, workspace: Workspace
   return payload;
 }
 
-async function authorisedToken(env: Env, principal: Principal, workspace: WorkspaceRecord, token: string) {
-  const payload = await tokenPayload(env, principal, workspace, token);
-  const exact = await resolveSource(env, principal, workspace as PreviewWorkspace, payload.source);
+async function requireMatchingPreviewBytes(
+  env: Env,
+  principal: Principal,
+  workspace: WorkspaceRecord,
+  payload: PreviewToken,
+  audience: PreviewAudience,
+): Promise<ExactSource> {
+  const exact = await resolveSource(env, principal, workspace as PreviewWorkspace, payload.source, audience);
   if (!exactMatches(payload, exact)) throw new HTTPException(409, { message: 'The source document changed. Open a new preview.' });
-  return { workspace, payload, exact };
+  return exact;
+}
+
+async function authorisedRenderToken(
+  env: Env, principal: Principal, workspace: WorkspaceRecord, token: string, audience: PreviewAudience,
+): Promise<PreviewToken> {
+  const payload = await tokenPayload(env, principal, workspace, token, audience);
+  const source = payload.source;
+  if (source.owner !== 'workspace-result' || !('artifactVersion' in source)) {
+    await requireMatchingPreviewBytes(env, principal, workspace, payload, audience);
+    return payload;
+  }
+  // Creation already hashed the original into the renderer identity. Recheck
+  // owner authority and exact metadata here without restoring it for every page.
+  const response = await checkNativeConversationResult(env, workspace, conversationResultInput(source));
+  await response.body?.cancel();
+  if (!response.ok) {
+    throw new HTTPException(response.status as 400, { message: 'The conversation result is unavailable.' });
+  }
+  const contentType = (response.headers.get('content-type') ?? '').split(';', 1)[0]!.trim().toLowerCase();
+  if (decodeFilename(response.headers.get('x-office-result-filename'), '') !== payload.filename
+    || contentType !== payload.contentType || response.headers.get('content-length') !== String(payload.bytes)
+    || response.headers.get('x-office-result-version') !== payload.revision
+    || response.headers.get('x-office-result-digest') !== payload.authoritativeDigest) {
+    throw new HTTPException(409, { message: 'The source document changed. Open a new preview.' });
+  }
+  return payload;
 }
 
 export const documentPreviews = new Hono<AppBindings>();
 
-async function createPreview(request: Request, env: Env, principal: Principal, workspace: PreviewWorkspace, expectedOrigin: string): Promise<Response> {
-  requireSameOrigin(request, expectedOrigin);
+async function createPreview(
+  request: Request,
+  env: Env,
+  principal: Principal,
+  workspace: PreviewWorkspace,
+  pathPrefix: string,
+  audience: PreviewAudience,
+  expectedOrigin?: string,
+): Promise<Response> {
+  if (expectedOrigin) requireSameOrigin(request, expectedOrigin);
   const input = await diagnoseTypeError('create.input', async () => createInput.parse(await boundedJson(request, previewJsonMaximumBytes)));
-  const exact = await diagnoseTypeError('create.resolve', () => resolveSource(env, principal, workspace, input.source));
+  const exact = await diagnoseTypeError('create.resolve', () => resolveSource(env, principal, workspace, input.source, audience));
   const runtimeId = await diagnoseTypeError('create.identity', () => hash(JSON.stringify([
     rendererVersion, workspace.id, principal.userId, principal.organisationId, input.source,
     exact.revision, exact.authoritativeDigest, exact.runtimeDigest, exact.bytes.byteLength,
@@ -339,7 +413,7 @@ async function createPreview(request: Request, env: Env, principal: Principal, w
     bytes: exact.bytes.byteLength, authoritativeDigest: exact.authoritativeDigest, runtimeDigest: exact.runtimeDigest,
     revision: exact.revision, runtimeId, issuedAt: Math.floor(Date.now() / 1000),
   };
-  const token = await diagnoseTypeError('create.token', () => seal(payload, tokenBinding(principal), env.TOKEN_ENCRYPTION_KEYS));
+  const token = await diagnoseTypeError('create.token', () => seal(payload, tokenBinding(principal, audience), env.TOKEN_ENCRYPTION_KEYS));
   const body = await diagnoseTypeError('create.encode', () => JSON.stringify({
     previewId: runtimeId, filename: exact.filename, contentType: exact.contentType,
     digest: exact.runtimeDigest, bytesBase64: bytesToBase64(exact.bytes), ...(input.retry ? { retry: true } : {}),
@@ -351,23 +425,39 @@ async function createPreview(request: Request, env: Env, principal: Principal, w
   const raw = await diagnoseTypeError('create.response', () => response.json()
     .catch(() => ({ status: 'failed', error: 'Document preview could not be prepared.' })));
   if (!response.ok && response.status !== 202) throw new HTTPException(response.status as 400, { message: 'Document preview could not be prepared.' });
-  return Response.json(publicManifest(token, payload, raw), { status: response.status === 202 ? 202 : 200, headers: {
+  return Response.json(publicManifest(token, payload, raw, pathPrefix), { status: response.status === 202 ? 202 : 200, headers: {
     'cache-control': 'private, no-store', 'x-office-organisation': principal.organisationId ?? '',
   } });
 }
 
-async function previewStatus(request: Request, env: Env, principal: Principal, workspace: PreviewWorkspace, token: string): Promise<Response> {
-  const { payload } = await authorisedToken(env, principal, workspace, token);
+async function previewStatus(
+  request: Request,
+  env: Env,
+  principal: Principal,
+  workspace: PreviewWorkspace,
+  token: string,
+  pathPrefix: string,
+  audience: PreviewAudience,
+): Promise<Response> {
+  const payload = await authorisedRenderToken(env, principal, workspace, token, audience);
   const response = await runtimeRequest(env, workspace.id, `/__office/document-previews/${encodeURIComponent(payload.runtimeId)}`, { signal: request.signal });
   if (!response.ok) throw new HTTPException(response.status as 400, { message: 'Document preview is unavailable.' });
-  return Response.json(publicManifest(token, payload, await response.json()), { headers: {
+  return Response.json(publicManifest(token, payload, await response.json(), pathPrefix), { headers: {
     'cache-control': 'private, no-store', 'x-office-organisation': principal.organisationId ?? '',
   } });
 }
 
-async function previewPage(request: Request, env: Env, principal: Principal, workspace: PreviewWorkspace, token: string, rawPage: string): Promise<Response> {
+async function previewPage(
+  request: Request,
+  env: Env,
+  principal: Principal,
+  workspace: PreviewWorkspace,
+  token: string,
+  rawPage: string,
+  audience: PreviewAudience,
+): Promise<Response> {
   const page = z.coerce.number().int().positive().max(100).parse(rawPage);
-  const { payload } = await authorisedToken(env, principal, workspace, token);
+  const payload = await authorisedRenderToken(env, principal, workspace, token, audience);
   const response = await runtimeRequest(env, workspace.id,
     `/__office/document-previews/${encodeURIComponent(payload.runtimeId)}/pages/${page}`, { signal: request.signal });
   if (!response.ok) {
@@ -381,35 +471,80 @@ async function previewPage(request: Request, env: Env, principal: Principal, wor
   } });
 }
 
-async function previewOriginal(env: Env, principal: Principal, workspace: PreviewWorkspace, token: string): Promise<Response> {
-  const { payload, exact } = await authorisedToken(env, principal, workspace, token);
+async function previewOriginal(
+  env: Env,
+  principal: Principal,
+  workspace: PreviewWorkspace,
+  token: string,
+  audience: PreviewAudience,
+): Promise<Response> {
+  const payload = await tokenPayload(env, principal, workspace, token, audience);
+  const exact = await requireMatchingPreviewBytes(env, principal, workspace, payload, audience);
   return new Response(exact.bytes, { headers: {
     'content-type': payload.contentType, 'content-length': String(exact.bytes.byteLength),
     'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(payload.filename)}`,
     'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff',
+    'content-security-policy': "default-src 'none'; sandbox",
     'x-office-organisation': principal.organisationId ?? '',
   } });
 }
 
+async function handlePreviewRequest(
+  request: Request,
+  env: Env,
+  principal: Principal,
+  workspace: WorkspaceRecord,
+  pathPrefix: string,
+  audience: PreviewAudience,
+  expectedOrigin?: string,
+): Promise<Response> {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith(pathPrefix)) return new Response('Document preview route not found', { status: 404 });
+  const path = url.pathname.slice(pathPrefix.length) || '/';
+  if (url.search) throw new HTTPException(400, { message: 'Document preview queries are not supported.' });
+  if (path === '/' && request.method === 'POST') {
+    return createPreview(request, env, principal, workspace as PreviewWorkspace, pathPrefix, audience, expectedOrigin);
+  }
+  const status = /^\/([^/]+)$/u.exec(path);
+  if (status && request.method === 'GET') {
+    return previewStatus(request, env, principal, workspace as PreviewWorkspace, status[1]!, pathPrefix, audience);
+  }
+  const page = /^\/([^/]+)\/pages\/([^/]+)$/u.exec(path);
+  if (page && request.method === 'GET') {
+    return previewPage(request, env, principal, workspace as PreviewWorkspace, page[1]!, page[2]!, audience);
+  }
+  const original = /^\/([^/]+)\/original$/u.exec(path);
+  if (original && request.method === 'GET') {
+    return previewOriginal(env, principal, workspace as PreviewWorkspace, original[1]!, audience);
+  }
+  return new Response('Document preview route not found', { status: 404, headers: { 'cache-control': 'private, no-store' } });
+}
+
 /** Handle the same authenticated preview surface from account and dedicated workspace hosts. */
-export async function handleDocumentPreviewRequest(
+export function handleDocumentPreviewRequest(
   request: Request,
   env: Env,
   principal: Principal,
   workspace: WorkspaceRecord,
   expectedOrigin: string,
 ): Promise<Response> {
-  const url = new URL(request.url);
-  const path = url.pathname.replace(/^\/api\/document-previews/u, '') || '/';
-  if (url.search) throw new HTTPException(400, { message: 'Document preview queries are not supported.' });
-  if (path === '/' && request.method === 'POST') return createPreview(request, env, principal, workspace as PreviewWorkspace, expectedOrigin);
-  const status = /^\/([^/]+)$/u.exec(path);
-  if (status && request.method === 'GET') return previewStatus(request, env, principal, workspace as PreviewWorkspace, status[1]!);
-  const page = /^\/([^/]+)\/pages\/([^/]+)$/u.exec(path);
-  if (page && request.method === 'GET') return previewPage(request, env, principal, workspace as PreviewWorkspace, page[1]!, page[2]!);
-  const original = /^\/([^/]+)\/original$/u.exec(path);
-  if (original && request.method === 'GET') return previewOriginal(env, principal, workspace as PreviewWorkspace, original[1]!);
-  return new Response('Document preview route not found', { status: 404, headers: { 'cache-control': 'private, no-store' } });
+  return handlePreviewRequest(
+    request, env, principal, workspace, '/api/document-previews', 'browser', expectedOrigin,
+  );
+}
+
+/**
+ * Native bearer requests have no browser origin. The caller must run this only
+ * behind native authentication and organisation scoping; all source, revision
+ * and membership checks remain identical to the browser preview surface.
+ */
+export function handleNativeDocumentPreviewRequest(
+  request: Request,
+  env: Env,
+  principal: Principal,
+  workspace: WorkspaceRecord,
+): Promise<Response> {
+  return handlePreviewRequest(request, env, principal, workspace, '/api/mobile/v1/files/previews', 'native');
 }
 
 documentPreviews.all('*', async c => {

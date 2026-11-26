@@ -2,6 +2,7 @@ import { Context } from '@deepseek-ai/cordis';
 import { readFileSync } from 'node:fs';
 import { SessionId, SessionLogOffset, SessionSeq, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { LiveVoiceRuntime, recentVoiceContext } from '../packages/hosted-office/src/live-voice-runtime.js';
 import { RemotePersistence, VolatileHandle, VolatileSessionLimitError } from '../packages/hosted-office/src/persistence.js';
 
@@ -89,11 +90,137 @@ describe('temporary live voice persistence', () => {
 });
 
 describe('temporary live voice turn lifecycle', () => {
+  it('returns valuation intake questions, retains the spoken answer and offers a review handoff', async () => {
+    const events: SessionEvent[] = [];
+    const registered: ToolDefinition[] = [];
+    const prompts: unknown[] = [];
+    let turn = 0;
+    const agentContext = {
+      get: vi.fn((name: string) => name === 'agentPresets' ? { mount: vi.fn(async () => {}) } : undefined),
+      systemPrompt: { section: vi.fn(), getSectionOrder: vi.fn(() => 1) },
+      tools: { restrict: vi.fn(), get: vi.fn(), register: vi.fn((tool: ToolDefinition) => registered.push(tool)) },
+    };
+    const execution = { signal: new AbortController().signal } as ToolRunContext;
+    const agent = {
+      followup: vi.fn((message: unknown) => { prompts.push(message); turn += 1; }),
+      whenIdle: vi.fn(async () => {
+        if (turn === 1) {
+          const ask = registered.find(tool => tool.name === 'ask_voice_question');
+          if (!ask) throw new Error('Missing voice question tool');
+          events.push(event('tool/call', events.length, {
+            turn: 1, step: 1, callId: 'call-question', name: 'estate_valuation_property_search', arguments: '{"query":"W91 Y04D"}',
+          }));
+          await ask.execute({ questions: [
+            { id: 'valuation_purpose', question: 'What is the valuation for?', options: [{ label: 'Probate' }, { label: 'Sale' }] },
+            { id: 'inspection_scope', question: 'Should I treat this as a desktop valuation?' },
+          ] }, execution);
+          events.push(event('assistant/message', events.length, {
+            message: { role: 'assistant', content: [{ type: 'text', text: 'What is the valuation for, and should I treat it as a desktop valuation?' }] }, interrupted: false,
+          }));
+        } else {
+          const prepare = registered.find(tool => tool.name === 'prepare_voice_task');
+          if (!prepare) throw new Error('Missing review task tool');
+          await prepare.execute({ task: 'Use the property-valuation skill to prepare a probate desktop valuation for W91 Y04D.' }, execution);
+          events.push(event('assistant/message', events.length, {
+            message: { role: 'assistant', content: [{ type: 'text', text: 'I have prepared the valuation task for your review.' }] }, interrupted: false,
+          }));
+        }
+      }),
+      cancel: vi.fn(),
+    };
+    const dispose = vi.fn(async () => {});
+    const ctx = {
+      agents: { create: vi.fn(async (options: { setup: (value: typeof agentContext) => Promise<void> }) => {
+        await options.setup(agentContext);
+        return { agent, dispose };
+      }) },
+    } as unknown as Context;
+    const persistence = {
+      reserveVolatileSession: vi.fn(() => () => {}), readSavedEvents: vi.fn(async () => []),
+      readVolatileEvents: vi.fn(async () => events), isVolatileSessionFailed: vi.fn(() => false),
+    } as unknown as RemotePersistence;
+    const runtime = new LiveVoiceRuntime(ctx, persistence);
+    await runtime.start({ voiceId });
+
+    await expect(runtime.turn({ voiceId, turnId: 'turn-eircode', text: 'Value W91 Y04D' })).resolves.toEqual({
+      text: 'What is the valuation for, and should I treat it as a desktop valuation?', handoffs: [],
+      questions: [
+        { id: 'valuation_purpose', question: 'What is the valuation for?', options: [{ label: 'Probate' }, { label: 'Sale' }] },
+        { id: 'inspection_scope', question: 'Should I treat this as a desktop valuation?' },
+      ],
+    });
+    await expect(runtime.turn({
+      voiceId, turnId: 'turn-answer', text: 'It is for probate, and yes, use a desktop valuation.',
+    })).resolves.toEqual({
+      text: 'I have prepared the valuation task for your review.',
+      handoffs: [{ label: 'Review task in chat', destination: '#today', taskPrompt: 'Use the property-valuation skill to prepare a probate desktop valuation for W91 Y04D.' }],
+    });
+    expect(JSON.stringify(prompts[1])).toContain('It is for probate');
+  });
+
+  it('reports no stage for a queued turn and only reports allowlisted observed tool stages', async () => {
+    const events: SessionEvent[] = [];
+    let finish: (() => void) | undefined;
+    let idle = Promise.resolve();
+    const agent = {
+      followup: vi.fn(() => { idle = new Promise<void>(resolve => { finish = resolve; }); }),
+      whenIdle: vi.fn(() => idle), cancel: vi.fn(),
+    };
+    const agentContext = {
+      get: vi.fn((name: string) => name === 'agentPresets' ? { mount: vi.fn(async () => {}) } : undefined),
+      systemPrompt: { section: vi.fn(), getSectionOrder: vi.fn(() => 1) },
+      tools: { restrict: vi.fn(), get: vi.fn(), register: vi.fn() },
+    };
+    const ctx = { agents: { create: vi.fn(async (options: { setup: (value: typeof agentContext) => Promise<void> }) => {
+      await options.setup(agentContext); return { agent, dispose: vi.fn(async () => {}) };
+    }) } } as unknown as Context;
+    const persistence = {
+      reserveVolatileSession: vi.fn(() => () => {}), readSavedEvents: vi.fn(async () => []),
+      readVolatileEvents: vi.fn(async () => events), isVolatileSessionFailed: vi.fn(() => false),
+    } as unknown as RemotePersistence;
+    const runtime = new LiveVoiceRuntime(ctx, persistence);
+    await runtime.start({ voiceId });
+    const active = runtime.turn({ voiceId, turnId: 'turn-progress', text: 'Value W91 Y04D' });
+    const queued = runtime.turn({ voiceId, turnId: 'turn-queued', text: 'And use a desktop inspection' });
+    await vi.waitFor(() => expect(agent.followup).toHaveBeenCalledOnce());
+    await expect(runtime.progress({ voiceId, turnId: 'turn-queued' })).resolves.toEqual({ done: false });
+    await expect(runtime.progress({ voiceId, turnId: 'turn-progress' })).resolves.toEqual({ done: false });
+    events.push(event('tool/call', 0, {
+      turn: 1, step: 1, callId: 'call-property', name: 'estate_valuation_property_search', arguments: '{"query":"W91 Y04D"}',
+    }));
+    await expect(runtime.progress({ voiceId, turnId: 'turn-progress' })).resolves.toEqual({ stage: 'checking_property', done: false });
+    events.push(event('tool/call', 1, {
+      turn: 1, step: 2, callId: 'call-address', name: 'estate_valuation_search_price_register', arguments: '{"eircode":"W91 Y04D"}',
+    }));
+    await expect(runtime.progress({ voiceId, turnId: 'turn-progress' })).resolves.toEqual({ stage: 'looking_up_eircode', done: false });
+    events.push(event('tool/call', 2, {
+      turn: 1, step: 3, callId: 'call-comparables', name: 'estate_valuation_search_price_register', arguments: '{"locality":"Clane"}',
+    }));
+    await expect(runtime.progress({ voiceId, turnId: 'turn-progress' })).resolves.toEqual({ stage: 'checking_comparables', done: false });
+    events.push(event('tool/call', 3, {
+      turn: 1, step: 4, callId: 'call-review', name: 'prepare_voice_task', arguments: '{"task":"Prepare the draft"}',
+    }));
+    await expect(runtime.progress({ voiceId, turnId: 'turn-progress' })).resolves.toEqual({ stage: 'preparing_review', done: false });
+    events.push(event('assistant/message', 4, {
+      message: { role: 'assistant', content: [{ type: 'text', text: 'I found the property.' }] }, interrupted: false,
+    }));
+    finish?.();
+    await expect(active).resolves.toMatchObject({ text: 'I found the property.' });
+    await vi.waitFor(() => expect(agent.followup).toHaveBeenCalledTimes(2));
+    events.push(event('assistant/message', 5, {
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Desktop inspection noted.' }] }, interrupted: false,
+    }));
+    finish?.();
+    await expect(queued).resolves.toMatchObject({ text: 'Desktop inspection noted.' });
+  });
+
   it('expires an abandoned temporary session at the native lifetime backstop', async () => {
     vi.useFakeTimers();
     const dispose = vi.fn(async () => {});
     const agent = { followup: vi.fn(), whenIdle: vi.fn(async () => {}), cancel: vi.fn() };
+    const mount = vi.fn(async () => {});
     const agentContext = {
+      get: vi.fn((name: string) => name === 'agentPresets' ? { mount } : undefined),
       systemPrompt: { section: vi.fn(), getSectionOrder: vi.fn(() => 1) },
       tools: { restrict: vi.fn(), get: vi.fn(), register: vi.fn() },
     };
@@ -109,6 +236,11 @@ describe('temporary live voice turn lifecycle', () => {
     } as unknown as RemotePersistence;
     const runtime = new LiveVoiceRuntime(ctx, persistence);
     await runtime.start({ voiceId });
+    expect(mount).toHaveBeenCalledExactlyOnceWith(agentContext);
+    expect(agentContext.systemPrompt.section).toHaveBeenCalledWith(expect.objectContaining({
+      text: expect.stringContaining('Every model-invocable skill enabled in this tenant’s Workspace is available through the skill tool.'),
+    }));
+    expect(mount.mock.invocationCallOrder[0]).toBeLessThan(agentContext.tools.restrict.mock.invocationCallOrder[0]!);
 
     await vi.advanceTimersByTimeAsync(13 * 60 * 1_000);
     await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
@@ -121,6 +253,7 @@ describe('temporary live voice turn lifecycle', () => {
     const agent = { followup: vi.fn(), whenIdle: vi.fn(async () => {}), cancel: vi.fn() };
     let finishCreate: ((handle: { agent: typeof agent; dispose: typeof dispose }) => void) | undefined;
     const agentContext = {
+      get: vi.fn(),
       systemPrompt: { section: vi.fn(), getSectionOrder: vi.fn(() => 1) },
       tools: { restrict: vi.fn(), get: vi.fn(), register: vi.fn() },
     };
@@ -145,11 +278,25 @@ describe('temporary live voice turn lifecycle', () => {
     await expect(runtime.turn({ voiceId, turnId: 'turn-late', text: 'Must not run' })).rejects.toMatchObject({ status: 404 });
   });
 
+  it('fences a delayed start when Stop reaches the runtime first', async () => {
+    const create = vi.fn();
+    const reserve = vi.fn();
+    const runtime = new LiveVoiceRuntime(
+      { agents: { create } } as unknown as Context,
+      { reserveVolatileSession: reserve } as unknown as RemotePersistence,
+    );
+    await expect(runtime.stop({ voiceId })).resolves.toEqual({ ok: true });
+    await expect(runtime.start({ voiceId })).rejects.toMatchObject({ status: 409 });
+    expect(reserve).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('quiesces a pending start without waiting for uncancellable agent creation', async () => {
     const dispose = vi.fn(async () => {});
     const agent = { followup: vi.fn(), whenIdle: vi.fn(async () => {}), cancel: vi.fn() };
     let finishCreate: ((handle: { agent: typeof agent; dispose: typeof dispose }) => void) | undefined;
     const agentContext = {
+      get: vi.fn(),
       systemPrompt: { section: vi.fn(), getSectionOrder: vi.fn(() => 1) },
       tools: { restrict: vi.fn(), get: vi.fn(), register: vi.fn() },
     };
@@ -190,6 +337,7 @@ describe('temporary live voice turn lifecycle', () => {
     const dispose = vi.fn(async () => {});
     const agent = { followup, whenIdle: () => idle, cancel: vi.fn() };
     const agentContext = {
+      get: vi.fn(),
       systemPrompt: { section: vi.fn(), getSectionOrder: vi.fn(() => 1) },
       tools: { restrict: vi.fn(), get: vi.fn(), register: vi.fn() },
     };
@@ -231,6 +379,7 @@ describe('temporary live voice turn lifecycle', () => {
     const agent = { followup, whenIdle: vi.fn(async () => {}), cancel: vi.fn() };
     const dispose = vi.fn(async () => {});
     const agentContext = {
+      get: vi.fn(),
       systemPrompt: { section: vi.fn(), getSectionOrder: vi.fn(() => 1) },
       tools: { restrict: vi.fn(), get: vi.fn(), register: vi.fn() },
     };
@@ -260,6 +409,7 @@ describe('temporary live voice turn lifecycle', () => {
 
   it('becomes terminal after memory overflow even when agent disposal reports a prior failure', async () => {
     const agentContext = {
+      get: vi.fn(),
       systemPrompt: { section: vi.fn(), getSectionOrder: vi.fn(() => 1) },
       tools: { restrict: vi.fn(), get: vi.fn(), register: vi.fn() },
     };

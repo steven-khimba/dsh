@@ -1,6 +1,45 @@
 # Data ownership
 
-## Temporary workspace voice
+## Native iPhone sign-in
+
+The gateway owns native device sessions in its existing `sessions` table. The
+device identity belongs to one user and survives access and refresh credential
+rotation. The row refers to the currently selected organisation. Gateway reads
+recheck active membership and the native pilot allowlist. The browser cookie
+middleware accepts only browser session rows.
+
+The gateway stores only credential hashes and an encrypted rotation response.
+Use of the previous credential is limited to the original request and a
+60-second window. Maintenance clears expired recovery metadata. Device sessions
+expire after 30 days without refresh or 90 days from creation, whichever comes
+first. Revocation deletes the session. The signed-in app stores its credential
+pair and pending refresh request ID in one installation-local Keychain item.
+
+The gateway's existing `oauth_states` holds short-lived purpose-scoped provider
+attempts and app exchange codes. The existing `login_identities` owns the
+verified provider/issuer/subject mapping and sealed Apple revocation credentials.
+The approved `login_identities_ios_rebuild` helper exists only during the
+identity migration. Existing Google identities and user relationships are
+preserved. [Table approval](TABLE-APPROVALS.md#2026-11-17--native-ios-login-identity-migration)
+
+The account owner stores the native AI disclosure version and acceptance time
+in the existing `user_preferences` row. The version covers the configured model
+and processor. Native prompt admission requires a current acceptance. The
+native app can revoke it without altering the user's appearance preference or
+browser permissions. Workspace prompt authority and idempotency stay in the
+existing private workspace receipt stores. The durable native request ID
+retains the original client UUID with a namespace that identifies native
+requests when a run is resumed.
+
+The native chat composer keeps one unsent new-chat draft per user, organisation
+and private workspace in the existing encrypted device draft store. It has the
+same 30-day retention and account purge as other native drafts. After the
+workspace owner confirms the journalled creation, the app moves the text into
+the confirmed conversation’s draft slot without replacing another saved draft.
+The creation journal keeps its original request available until the transfer
+is confirmed. No server chat record stores the provisional text.
+
+## Workspace voice and opted-in transcripts
 
 The authorised user’s private workspace owns the live voice session. Its
 temporary Harness session can read an authorised source conversation and the
@@ -8,20 +47,37 @@ current property or instruction binding. This association confers no access to
 CRM or other records. The model gateway and each owning service recheck access
 as required by their existing contracts.
 
-Audio, captions, the temporary turn journal and unconfirmed handoffs are
-process-local. They are excluded from saved chat, workspace files, prompt
-receipts, checkpoints, traces and search. Ending capture allows an already
-admitted task to drain while the workspace and its authority remain live. The
-temporary journal is discarded at settlement or on process loss. A confirmed
-business action is retained by its existing owner, using that owner’s normal
-record, revision and recovery rules. A reviewed To-Do draft is a normal To-Do
-once staff save it. The draft carries no conversation message reference.
+Raw audio, the temporary turn journal and unconfirmed handoffs are process-local.
+Raw audio is never written to saved chat, workspace files, prompt receipts,
+checkpoints, traces or search. Ending capture allows an already admitted task to
+drain while the workspace and its authority remain live. A confirmed business
+action is retained by its existing owner, using that owner’s normal record,
+revision and recovery rules. A reviewed To-Do draft is a normal To-Do once staff
+save it. The draft carries no conversation message reference.
 
-Voice can use the existing workspace storage for bounded coordination metadata,
+When the user explicitly starts live voice with transcription enabled, the
+workspace owner writes the provider's completed user and assistant transcription
+segments asynchronously into a distinct ordinary private conversation in the
+existing `office_sessions` and `office_events` store. This write does not block
+audio playback. The session records whether capture completed or was incomplete;
+an interrupted segment is also marked incomplete. Calls started without that
+opt-in retain no transcript. The transcript is not injected into another
+conversation: the assistant can use it later only when the user explicitly
+selects that saved conversation.
+
+The transcript conversation is visible in the user's normal private history and
+can be read or deleted there. Conversation deletion removes its local events and
+trace archive; workspace deletion removes all of them. Where `TRACE_ARCHIVE` is
+configured, the transcript uses the same private EU archive and deletion fences
+as other private conversations. No raw audio is archived. Process loss can leave
+a capture marked in progress, which is deliberately distinguishable from a
+completed transcript rather than being represented as complete.
+
+Voice can use the existing workspace storage for the opted-in transcript and bounded coordination metadata,
 such as a quota or a content-free operation receipt. Any such state is scoped to
 the workspace principal, expires with its coordination purpose and contains no
-recording, transcript, model prompt or tool payload. No schema migration or new
-table is introduced. Provider processing and retention are governed by the
+recording, model prompt or tool payload. No schema migration or new table is
+introduced. Provider processing and retention are governed by the
 deployed speech and reasoning projects, separately from Reagent storage.
 
 ## Disposable document previews
@@ -37,6 +93,12 @@ organisation-scoped runtime. They live outside workspace file synchronisation
 and checkpointing, expire after one hour and may be evicted earlier to bound
 disk use. Runtime loss simply requires regeneration. No new database table,
 retained business document or persistent preview index is introduced.
+
+Native To-Do source inspection checks the stored task reference and revision
+against the owner before and after loading the linked record. A private file
+link resolves metadata for its exact ready artifact in the requesting user's
+workspace. The preview and download still require that artifact's version,
+digest and byte count. Source inspection creates no new persistence.
 
 ## Authority
 

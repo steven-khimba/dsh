@@ -132,7 +132,7 @@ await withFrontendBuildLock(async () => {
     const stored = await request(`${fixture}/fixture/live-voice-storage?id=${encodeURIComponent(voiceId)}`);
     assert.equal(stored.ok, true);
     assert.deepEqual(await stored.json(), { sessions: 0, events: 0, receipts: 0, records: 0 });
-    console.log('Temporary Harness voice turn, native To-Do handoff, replay and saved chat isolation verified.');
+    console.log('Temporary Harness voice tenant skill loading, exact W91 Y04D valuation lookup, native To-Do handoff, replay and saved chat isolation verified.');
   } catch (error) {
     console.error(output);
     throw error;

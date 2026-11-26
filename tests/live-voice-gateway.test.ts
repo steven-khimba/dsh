@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  completedLiveVoiceSpeechResponse, LiveVoiceConnection, liveVoiceEnabled, liveVoiceWorkspaceSurface,
+  LiveVoiceConnection, liveVoiceEnabled, liveVoiceWorkspaceSurface,
   normaliseLiveVoiceRuntimeReply, openProviderSocket,
   parseLiveVoiceClientEvent, reserveLiveVoiceAdmission, validLiveVoiceAudioFrame,
 } from '../apps/gateway/src/live-voice.js';
+import { baseConnection, liveVoiceTestEnv as enabled } from './live-voice-gateway-fixture.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
-const enabled = { LIVE_VOICE_OPENAI_API_KEY: 'server-secret', LIVE_VOICE_ORGANISATIONS: 'org-a, org-b' };
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('live voice provider upgrade', () => {
@@ -56,6 +56,8 @@ describe('live voice gateway surface', () => {
   it('requires trusted workspace and organisation context in the first command', () => {
     const start = { type: 'start', workspaceId: 'a'.repeat(32), organisationId: 'org-a', sourceSessionId: 'chat-1' };
     expect(parseLiveVoiceClientEvent(JSON.stringify(start))).toEqual(start);
+    expect(parseLiveVoiceClientEvent(JSON.stringify({ ...start, greet: true }))).toEqual({ ...start, greet: true });
+    expect(parseLiveVoiceClientEvent(JSON.stringify({ ...start, greet: 'true' }))).toBeUndefined();
     expect(parseLiveVoiceClientEvent(JSON.stringify({ ...start, workspaceId: 'b'.repeat(31) }))).toBeUndefined();
     expect(parseLiveVoiceClientEvent(JSON.stringify({ ...start, organisationId: '' }))).toBeUndefined();
     expect(parseLiveVoiceClientEvent(JSON.stringify({ ...start, extra: true }))).toBeUndefined();
@@ -93,13 +95,6 @@ describe('live voice gateway surface', () => {
     expect(() => normaliseLiveVoiceRuntimeReply({
       text: 'Secret model fallback', handoffs: [{ destination: 'https://evil.example/' }],
     })).toThrow(/permitted handoff/u);
-  });
-
-  it('accepts only a completed Realtime response as successful speech', () => {
-    expect(completedLiveVoiceSpeechResponse({ status: 'completed' })).toBe(true);
-    expect(completedLiveVoiceSpeechResponse({ status: 'failed' })).toBe(false);
-    expect(completedLiveVoiceSpeechResponse({ status: 'incomplete' })).toBe(false);
-    expect(completedLiveVoiceSpeechResponse(null)).toBe(false);
   });
 
   it('honours existing admissions and allows exactly 20 per UTC day', async () => {
@@ -253,134 +248,536 @@ describe('live voice connection races', () => {
     expect(browser.accept).toHaveBeenCalledOnce();
   });
 
-  it('does not let a duplicate provider item claim the next commit', () => {
-    const connection = Object.create(LiveVoiceConnection.prototype) as any;
-    Object.assign(connection, {
-      state: 'active', browserOpen: false,
-      pendingCommits: [{ turnId: 'one' }, { turnId: 'two' }],
-      completedTranscripts: new Map(), failedTranscripts: new Set(), processedItems: new Set(), queuedTurns: [],
+  const activeTurn = (overrides: Record<string, unknown> = {}) => {
+    let resolve!: () => void;
+    return {
+      id: 'commit-one', startedAt: Date.now(), index: 1, itemId: 'user-one', acceptedAt: Date.now(),
+      settled: new Promise<void>(done => { resolve = done; }), settle: () => resolve(),
+      responseCommandId: undefined as string | undefined,
+      responseId: undefined as string | undefined,
+      responseTimer: undefined as ReturnType<typeof setTimeout> | undefined,
+      audioBytes: 0, interrupted: undefined as boolean | undefined, items: ['user-one'], ...overrides,
+    };
+  };
+
+  const pendingCommit = (id: string, index: number) => {
+    let resolve!: () => void;
+    const acknowledge = vi.fn(() => resolve());
+    return {
+      id, startedAt: index, index,
+      acknowledged: new Promise<void>(done => { resolve = done; }), acknowledge,
+    };
+  };
+
+  const deferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    return { promise: new Promise<T>(done => { resolve = done; }), resolve };
+  };
+
+  it('streams provider PCM over the same socket without exposing transcript or reply text', () => {
+    const send = vi.fn();
+    const turn = activeTurn({ responseId: 'response-one' });
+    const { connection, browser } = baseConnection({ activeTurn: turn, send });
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.output_audio.delta', response_id: 'response-one', item_id: 'assistant-audio',
+      content_index: 2, delta: btoa(String.fromCharCode(1, 0, 2, 0)),
+    }));
+    expect(browser.send).toHaveBeenCalledOnce();
+    expect(browser.send.mock.calls[0]?.[0]).toEqual(new Uint8Array([1, 0, 2, 0]));
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      type: 'speaking', playbackSegment: expect.any(String),
     });
-    const committed = { data: JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'provider-item' }) };
-    connection.receiveProvider(committed);
-    connection.receiveProvider(committed);
-    expect(connection.pendingCommits).toEqual([
-      { turnId: 'one', itemId: 'provider-item', transcript: undefined, failed: false },
-      { turnId: 'two' },
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
+  });
+
+  it('runs only an exact validated workspace tool after a completed response and exposes handoffs only', async () => {
+    const send = vi.fn();
+    const turn = activeTurn({ responseId: 'response-one', firstAudioAt: Date.now() });
+    const { connection, provider, runtime } = baseConnection({ activeTurn: turn, send });
+    runtime.turn.mockResolvedValue({
+      text: '€510,000 synthetic indication', handoffs: [{ label: 'Open Properties', destination: '#properties' }],
+    });
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'response-one', status: 'completed', output: [{
+        id: 'tool-item', type: 'function_call', call_id: 'call-one', name: 'ask_reagent_workspace',
+        arguments: JSON.stringify({ request: 'Value 14 Example Road using current workspace facts' }),
+      }] },
+    }));
+    await vi.waitFor(() => expect(runtime.turn).toHaveBeenCalledOnce());
+    expect(send.mock.calls.slice(0, 3)).toEqual([
+      [{ type: 'idle' }], [{ type: 'thinking' }], [{ type: 'working', workspacePending: true }],
     ]);
+    expect(runtime.turn).toHaveBeenCalledWith({
+      voiceId: 'voice-test', turnId: 'commit-one', text: 'Value 14 Example Road using current workspace facts',
+    });
+    expect(send).toHaveBeenCalledWith({
+      type: 'reply', handoffs: [{ label: 'Open Properties', destination: '#properties' }],
+    });
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
+    await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(2));
+    const output = JSON.parse(provider.send.mock.calls[0]![0]);
+    expect(output).toMatchObject({
+      type: 'conversation.item.create', item: { type: 'function_call_output', call_id: 'call-one' },
+    });
+    expect(JSON.parse(output.item.output)).toEqual({ answer: '€510,000 synthetic indication', reviewOnScreen: true });
+    expect(JSON.parse(provider.send.mock.calls[1]![0])).toMatchObject({
+      type: 'response.create', response: { tool_choice: 'none' },
+    });
+    clearTimeout(connection.activeTurn?.responseTimer);
   });
 
-  it('does not let stale provider completions block the assigned item or surface stale deltas', () => {
+  const navigationDone = (args: Record<string, unknown>) => JSON.stringify({
+    type: 'response.done', response: { id: 'response-one', status: 'completed', output: [{
+      id: 'tool-item', type: 'function_call', call_id: 'call-one', name: 'open_reagent_workflow',
+      arguments: JSON.stringify(args),
+    }] },
+  });
+
+  it('offers the verified Valuations link without a workspace agent turn', async () => {
     const send = vi.fn();
-    const admitTurn = vi.fn();
-    const connection = Object.create(LiveVoiceConnection.prototype) as any;
-    Object.assign(connection, {
-      state: 'active', browserOpen: true, send, admitTurn,
-      pendingCommits: [{ turnId: 'one', itemId: 'assigned' }],
-      completedTranscripts: new Map(Array.from({ length: 8 }, (_, index) => [`stale-${index}`, 'stale'])),
-      failedTranscripts: new Set(), processedItems: new Set(), queuedTurns: [],
+    const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }), send });
+    const authorised = vi.fn(async () => true);
+    connection.options.authorised = authorised;
+    connection.receiveProvider(navigationDone({ workflow: 'valuations' }));
+    await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(2));
+    expect(authorised).toHaveBeenCalledOnce();
+    expect(runtime.turn).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith({ type: 'reply', handoffs: [{ label: 'Open Valuations', destination: '#properties/valuations' }] });
+    expect(JSON.parse(provider.send.mock.calls[1]![0])).toMatchObject({
+      type: 'response.create', response: { tool_choice: 'none', instructions: expect.stringContaining('one short sentence') },
     });
-    connection.receiveProvider({ data: JSON.stringify({
-      type: 'conversation.item.input_audio_transcription.delta', item_id: 'stale-0', delta: 'ignore',
-    }) });
-    connection.receiveProvider({ data: JSON.stringify({
-      type: 'conversation.item.input_audio_transcription.delta', item_id: 'assigned', delta: 'hel',
-    }) });
-    connection.receiveProvider({ data: JSON.stringify({
-      type: 'conversation.item.input_audio_transcription.completed', item_id: 'assigned', transcript: 'hello',
-    }) });
-    expect(send).toHaveBeenCalledWith({ type: 'transcript', text: 'hel', final: false });
-    expect(send).toHaveBeenCalledWith({ type: 'transcript', text: 'hello', final: true });
-    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ text: 'ignore' }));
-    expect(admitTurn).toHaveBeenCalledWith('one', 'hello');
+    clearTimeout(connection.activeTurn?.responseTimer);
   });
 
-  it('ends transcription cleanly when the provider returns an error event', () => {
-    const connection = Object.create(LiveVoiceConnection.prototype) as any;
-    Object.assign(connection, {
-      state: 'active', fail: vi.fn(), finish: vi.fn(), pendingCommits: [],
-      completedTranscripts: new Map(), failedTranscripts: new Set(), processedItems: new Set(), queuedTurns: [],
-    });
-    connection.receiveProvider({ data: JSON.stringify({ type: 'error', error: { message: 'internal detail' } }) });
-    expect(connection.fail).toHaveBeenCalledWith('Live transcription failed.');
-    expect(connection.finish).toHaveBeenCalledOnce();
-  });
-
-  it('removes only a rejected manual commit before assigning the next provider item', () => {
+  it('rejects a navigation workflow outside the allowlist', async () => {
     const send = vi.fn();
-    const admitTurn = vi.fn();
-    const provider = { send: vi.fn(), close: vi.fn() };
-    const connection = Object.create(LiveVoiceConnection.prototype) as any;
-    Object.assign(connection, {
-      state: 'active', browserOpen: true, bufferedAudio: true, committedTurns: 0, commitAttempts: 0,
-      send, admitTurn, finish: vi.fn(), provider, pendingCommits: [], queuedTurns: [],
-      completedTranscripts: new Map(), failedTranscripts: new Set(), processedItems: new Set(),
-      failedCommitEvents: new Set(),
+    const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }), send });
+    connection.receiveProvider(navigationDone({ workflow: 'https://untrusted.example/' }));
+    await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(2));
+    expect(runtime.turn).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reply' }));
+    expect(JSON.parse(JSON.parse(provider.send.mock.calls[0]![0]).item.output)).toEqual({
+      error: 'The workspace request could not be completed. Ask the user to try again.',
     });
-    connection.commit();
-    connection.bufferedAudio = true;
-    connection.commit();
-    const commits = provider.send.mock.calls.map(([raw]) => JSON.parse(raw));
-    expect(commits).toHaveLength(2);
-    expect(commits.every(commit => commit.type === 'input_audio_buffer.commit'
-      && /^commit-[0-9a-f-]{36}$/u.test(commit.event_id))).toBe(true);
-    const rejected = connection.pendingCommits[0];
-    const accepted = connection.pendingCommits[1];
-    const providerError = { data: JSON.stringify({
-      type: 'error', error: { event_id: rejected.commitEventId, message: 'buffer too small' },
-    }) };
-    connection.receiveProvider(providerError);
-    connection.receiveProvider(providerError);
-    expect(connection.pendingCommits).toEqual([accepted]);
-    expect(connection.finish).not.toHaveBeenCalled();
-    connection.receiveProvider({ data: JSON.stringify({
-      type: 'input_audio_buffer.committed', item_id: 'accepted-item',
-    }) });
-    connection.receiveProvider({ data: JSON.stringify({
-      type: 'conversation.item.input_audio_transcription.completed',
-      item_id: 'accepted-item', transcript: 'next request',
-    }) });
-    expect(admitTurn).toHaveBeenCalledWith(accepted.turnId, 'next request');
-    expect(connection.pendingCommits).toEqual([]);
-    expect(() => connection.receiveProvider({ data: 'null' })).not.toThrow();
+    clearTimeout(connection.activeTurn?.responseTimer);
   });
 
-  it('preserves accepted-turn capacity through more than 64 refused commit attempts', () => {
+  it('does not send the navigation link when the workspace lease has expired', async () => {
     const send = vi.fn();
-    const admitTurn = vi.fn();
-    const provider = { send: vi.fn(), close: vi.fn() };
-    const connection = Object.create(LiveVoiceConnection.prototype) as any;
-    Object.assign(connection, {
-      state: 'active', browserOpen: true, bufferedAudio: false, committedTurns: 0, commitAttempts: 0,
-      send, admitTurn, finish: vi.fn(), provider, pendingCommits: [], queuedTurns: [],
-      completedTranscripts: new Map(), failedTranscripts: new Set(), processedItems: new Set(),
-      failedCommitEvents: new Set(),
-    });
-    for (let index = 0; index < 65; index += 1) {
-      connection.bufferedAudio = true;
-      connection.commit();
-      const rejected = connection.pendingCommits[0];
-      connection.receiveProvider({ data: JSON.stringify({
-        type: 'error', error: { event_id: rejected.commitEventId, message: 'buffer too small' },
-      }) });
-      connection.receiveProvider({ data: JSON.stringify({
-        type: 'error', error: { event_id: rejected.commitEventId, message: 'duplicate' },
-      }) });
+    const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }), send });
+    connection.options.authorised = async () => false;
+    connection.receiveProvider(navigationDone({ workflow: 'valuations' }));
+    await vi.waitFor(() => expect(runtime.stop).toHaveBeenCalledOnce());
+    expect(runtime.turn).not.toHaveBeenCalled();
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reply' }));
+    expect(connection.state).toBe('closed');
+  });
+
+  it.each([
+    ['failed response', 'failed', [{ id: 'tool-item', type: 'function_call', call_id: 'call', name: 'ask_reagent_workspace', arguments: '{"request":"secret"}' }]],
+    ['wrong tool', 'completed', [{ id: 'tool-item', type: 'function_call', call_id: 'call', name: 'other_tool', arguments: '{"request":"secret"}' }]],
+    ['multiple tools', 'completed', [
+      { id: 'tool-one', type: 'function_call', call_id: 'call-one', name: 'ask_reagent_workspace', arguments: '{"request":"one"}' },
+      { id: 'tool-two', type: 'function_call', call_id: 'call-two', name: 'ask_reagent_workspace', arguments: '{"request":"two"}' },
+    ]],
+    ['malformed extra tool', 'completed', [
+      { id: 'tool-one', type: 'function_call', call_id: 'call-one', name: 'ask_reagent_workspace', arguments: '{"request":"one"}' },
+      { id: 'tool-two', type: 'function_call', call_id: 'call-two', name: 'ask_reagent_workspace', arguments: '' },
+    ]],
+    ['invalid arguments', 'completed', [{ id: 'tool-item', type: 'function_call', call_id: 'call', name: 'ask_reagent_workspace', arguments: '{"request":"ok","extra":true}' }]],
+  ])('fails safely without running a workspace request for %s', async (name, status, output) => {
+    const turn = activeTurn({ responseId: 'response-one' });
+    const { connection, runtime } = baseConnection({ activeTurn: turn, send: vi.fn() });
+    connection.receiveProvider(JSON.stringify({ type: 'response.done', response: { id: 'response-one', status, output } }));
+    await Promise.resolve();
+    expect(runtime.turn).not.toHaveBeenCalled();
+    if (name === 'invalid arguments') {
+      await vi.waitFor(() => expect(connection.activeTurn?.continuation).toBe(true));
+      clearTimeout(connection.activeTurn?.responseTimer);
+    } else {
+      expect(connection.activeTurn).toBeUndefined();
     }
-    expect(connection.commitAttempts).toBe(65);
-    expect(connection.committedTurns).toBe(0);
-    expect(connection.failedCommitEvents.size).toBe(65);
-    connection.bufferedAudio = true;
+  });
+
+  it('evicts complete old turns while bounding prior conversation references', () => {
+    const turn = activeTurn({ items: ['current-user', 'current-tool-output'], continuation: true });
+    const { connection, provider } = baseConnection({
+      activeTurn: turn,
+      contextTurns: [
+        ['evicted-user', 'evicted-tool-call', 'evicted-tool-result'],
+        ...Array.from({ length: 22 }, (_, index) => [`old-${index}-user`, `old-${index}-assistant`]),
+      ],
+      send: vi.fn(),
+    });
+    connection.settleTurn(turn, 'completed');
+    const retained = connection.contextTurns.flat();
+    expect(retained).toHaveLength(46);
+    expect(retained).not.toContain('evicted-user');
+    expect(retained).not.toContain('evicted-tool-call');
+    expect(retained).not.toContain('evicted-tool-result');
+    expect(connection.contextTurns.at(-1)).toEqual(['current-user', 'current-tool-output']);
+    const next = activeTurn({ id: 'commit-two', itemId: 'current-user-two', items: ['current-user-two'] });
+    connection.activeTurn = next;
+    connection.createResponse(next);
+    const event = JSON.parse(provider.send.mock.calls.at(-1)![0]);
+    expect(event.response.input).toHaveLength(47);
+    expect(event.response.input[0]).toEqual({ type: 'item_reference', id: 'old-0-user' });
+    expect(event.response.input.at(-1)).toEqual({ type: 'item_reference', id: 'current-user-two' });
+  });
+
+  it('treats a completed response with no delivered audio or tool as recoverable failure', () => {
+    const send = vi.fn();
+    const turn = activeTurn({ responseId: 'response-one' });
+    const { connection } = baseConnection({ activeTurn: turn, send });
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'response-one', status: 'completed', output: [] },
+    }));
+    expect(send).toHaveBeenCalledWith({
+      type: 'error', text: 'Reagent could not speak that reply. Please try again.',
+    });
+    expect(connection.activeTurn).toBeUndefined();
+  });
+
+  it('rejects duplicate or invalid commit acknowledgements without claiming another commit', () => {
+    const startNextTurn = vi.fn();
+    const first = pendingCommit('commit-one', 1);
+    const second = pendingCommit('commit-two', 2);
+    const { connection } = baseConnection({ pendingCommits: [first, second], startNextTurn });
+    const acknowledgement = JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'provider-item' });
+    connection.receiveProvider(acknowledgement);
+    connection.receiveProvider(acknowledgement);
+    connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: '' }));
+    expect(connection.pendingCommits).toEqual([second]);
+    expect(connection.queuedTurns).toEqual([{ ...first, itemId: 'provider-item', acceptedAt: expect.any(Number) }]);
+    expect(first.acknowledge).toHaveBeenCalledOnce();
+    expect(startNextTurn).toHaveBeenCalledOnce();
+  });
+
+  it('removes only the rejected commit and leaves the next acknowledgement assignable', () => {
+    const send = vi.fn();
+    const startNextTurn = vi.fn();
+    const first = pendingCommit('commit-one', 1);
+    const second = pendingCommit('commit-two', 2);
+    const { connection } = baseConnection({
+      pendingCommits: [first, second], committedTurns: 2, send, startNextTurn,
+    });
+    const rejection = JSON.stringify({
+      type: 'error', error: { event_id: 'commit-one', code: 'input_audio_buffer_commit_empty' },
+    });
+    connection.receiveProvider(rejection);
+    connection.receiveProvider(rejection);
+    expect(connection.pendingCommits).toEqual([second]);
+    expect(connection.committedTurns).toBe(1);
+    expect(first.acknowledge).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith({ type: 'error', text: 'I could not process that audio. Please try again.' });
+    connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'accepted-item' }));
+    expect(connection.queuedTurns[0]).toMatchObject({ id: 'commit-two', itemId: 'accepted-item' });
+    expect(startNextTurn).toHaveBeenCalledOnce();
+  });
+
+  it('lets an accepted verified handoff finish during graceful End without another response', async () => {
+    type PropertyHandoffReply = {
+      text: string;
+      handoffs: Array<{ label: 'Open Properties'; destination: '#properties' }>;
+    };
+    let release!: (value: PropertyHandoffReply) => void;
+    const workspace = new Promise<PropertyHandoffReply>(resolve => { release = resolve; });
+    const send = vi.fn();
+    const close = vi.fn(async () => undefined);
+    const turn = activeTurn({ responseId: 'response-one' });
+    const { connection, provider, runtime } = baseConnection({ activeTurn: turn, send, close });
+    runtime.turn.mockReturnValue(workspace);
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'response-one', status: 'completed', output: [{
+        id: 'tool-item', type: 'function_call', call_id: 'call-one', name: 'ask_reagent_workspace',
+        arguments: '{"request":"Prepare a property review handoff"}',
+      }] },
+    }));
+    await vi.waitFor(() => expect(runtime.turn).toHaveBeenCalledOnce());
+    connection.finish('client_end');
+    release({ text: 'Prepared for review', handoffs: [{ label: 'Open Properties', destination: '#properties' }] });
+    await connection.finalising;
+    expect(send).toHaveBeenCalledWith({
+      type: 'reply', handoffs: [{ label: 'Open Properties', destination: '#properties' }],
+    });
+    expect(provider.send.mock.calls.map(([raw]) => JSON.parse(raw).type)).toContain('conversation.item.create');
+    expect(provider.send.mock.calls.map(([raw]) => JSON.parse(raw).type)).not.toContain('response.create');
+    expect(runtime.end).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledWith(false);
+  });
+
+  it('starts a correction while an interrupted workspace lookup finishes in the background', async () => {
+    const workspace = deferred<{
+      text: string;
+      handoffs: Array<{ label: 'Open Properties'; destination: '#properties' }>;
+    }>();
+    const send = vi.fn();
+    const oldTurn = activeTurn({ responseId: 'old-response' });
+    const { connection, provider, browser, runtime } = baseConnection({ activeTurn: oldTurn, send });
+    runtime.turn.mockReturnValue(workspace.promise);
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'old-response', status: 'completed', output: [{
+        id: 'old-tool-item', type: 'function_call', call_id: 'old-call', name: 'ask_reagent_workspace',
+        arguments: '{"request":"Look up the saved property facts"}',
+      }] },
+    }));
+    await vi.waitFor(() => expect(runtime.turn).toHaveBeenCalledOnce());
+    connection.interrupt(0, true);
+
+    const correction = pendingCommit('correction-commit', 2);
+    connection.queuedTurns.push({ ...correction, itemId: 'correction-user', acceptedAt: Date.now() });
+    connection.startNextTurn();
+    const responseCreate = provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
+      .findLast(event => event.type === 'response.create');
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.created', response: {
+        id: 'correction-response', metadata: { voice_turn: responseCreate.event_id },
+      },
+    }));
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.output_audio.delta', response_id: 'correction-response', item_id: 'correction-audio',
+      content_index: 0, delta: btoa(String.fromCharCode(1, 0, 2, 0)),
+    }));
+    expect(browser.send).toHaveBeenCalledWith(new Uint8Array([1, 0, 2, 0]));
+    expect(connection.detachedToolWork.size).toBe(1);
+
+    const placeholders = provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
+      .filter(event => event.type === 'conversation.item.create');
+    expect(placeholders).toHaveLength(1);
+    expect(JSON.parse(placeholders[0].item.output)).toEqual({ status: 'accepted_in_background', interrupted: true });
+    const providerEvents = provider.send.mock.calls.map(([raw]) => JSON.parse(raw));
+    expect(providerEvents.findIndex(event => event.type === 'conversation.item.create'))
+      .toBeLessThan(providerEvents.findIndex(event => event.type === 'response.create'
+        && event.event_id === responseCreate.event_id));
+    const responseCount = providerEvents
+      .filter(event => event.type === 'response.create').length;
+
+    workspace.resolve({
+      text: 'The lookup finished',
+      handoffs: [{ label: 'Open Properties', destination: '#properties' }],
+    });
+    await vi.waitFor(() => expect(connection.detachedToolWork.size).toBe(0));
+    expect(send).toHaveBeenCalledWith({
+      type: 'reply', handoffs: [{ label: 'Open Properties', destination: '#properties' }],
+    });
+    expect(provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
+      .filter(event => event.type === 'conversation.item.create')).toHaveLength(1);
+    expect(provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
+      .filter(event => event.type === 'response.create')).toHaveLength(responseCount);
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
+    clearTimeout(connection.activeTurn?.responseTimer);
+  });
+
+  it('waits for detached workspace work before completing End', async () => {
+    const workspace = deferred<{ text: string }>();
+    const close = vi.fn(async () => undefined);
+    const oldTurn = activeTurn({ responseId: 'old-response' });
+    const { connection, runtime } = baseConnection({ activeTurn: oldTurn, send: vi.fn(), close });
+    runtime.turn.mockReturnValue(workspace.promise);
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'old-response', status: 'completed', output: [{
+        id: 'old-tool-item', type: 'function_call', call_id: 'old-call', name: 'ask_reagent_workspace',
+        arguments: '{"request":"Look up the saved property facts"}',
+      }] },
+    }));
+    await vi.waitFor(() => expect(runtime.turn).toHaveBeenCalledOnce());
+    connection.interrupt(0, true);
+    connection.finish('client_end');
+    await Promise.resolve();
+    expect(runtime.end).not.toHaveBeenCalled();
+    expect(connection.detachedToolWork.size).toBe(1);
+    workspace.resolve({ text: 'The lookup finished' });
+    await connection.finalising;
+    expect(runtime.end).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledWith(false);
+  });
+
+  it('suppresses a detached late handoff after Stop and clears its bookkeeping', async () => {
+    const workspace = deferred<{
+      text: string;
+      handoffs: Array<{ label: 'Open Properties'; destination: '#properties' }>;
+    }>();
+    const send = vi.fn();
+    const oldTurn = activeTurn({ responseId: 'old-response' });
+    const { connection, runtime } = baseConnection({ activeTurn: oldTurn, send });
+    runtime.turn.mockReturnValue(workspace.promise);
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'old-response', status: 'completed', output: [{
+        id: 'old-tool-item', type: 'function_call', call_id: 'old-call', name: 'ask_reagent_workspace',
+        arguments: '{"request":"Look up the saved property facts"}',
+      }] },
+    }));
+    await vi.waitFor(() => expect(runtime.turn).toHaveBeenCalledOnce());
+    connection.interrupt(0, true);
+    await connection.stop();
+    expect(connection.detachedToolWork.size).toBe(0);
+    workspace.resolve({
+      text: 'The lookup finished',
+      handoffs: [{ label: 'Open Properties', destination: '#properties' }],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reply' }));
+  });
+
+  it('drains a committed turn acknowledged after End through its verified handoff', async () => {
+    const send = vi.fn();
+    const close = vi.fn(async () => undefined);
+    const { connection, provider, runtime } = baseConnection({ bufferedAudio: true, send, close });
+    runtime.turn.mockResolvedValue({
+      text: 'Prepared for review',
+      handoffs: [{ label: 'Open Properties', destination: '#properties' }],
+    });
     connection.commit();
-    const accepted = connection.pendingCommits[0];
-    connection.receiveProvider({ data: JSON.stringify({
-      type: 'input_audio_buffer.committed', item_id: 'accepted-after-refusals',
-    }) });
-    connection.receiveProvider({ data: JSON.stringify({
-      type: 'conversation.item.input_audio_transcription.completed',
-      item_id: 'accepted-after-refusals', transcript: 'continue',
-    }) });
-    expect(admitTurn).toHaveBeenCalledWith(accepted.turnId, 'continue');
-    expect(connection.finish).not.toHaveBeenCalled();
+    const commitEvent = provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
+      .find(event => event.type === 'input_audio_buffer.commit');
+    connection.finish('client_end');
+    connection.receiveProvider(JSON.stringify({
+      type: 'input_audio_buffer.committed', item_id: 'late-user-item',
+    }));
+    const responseCommand = provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
+      .find(event => event.type === 'response.create');
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.created', response: {
+        id: 'late-response', metadata: { voice_turn: responseCommand.event_id },
+      },
+    }));
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'late-response', status: 'completed', output: [{
+        id: 'late-tool-item', type: 'function_call', call_id: 'late-call', name: 'ask_reagent_workspace',
+        arguments: '{"request":"Prepare the property review"}',
+      }] },
+    }));
+    await connection.finalising;
+    expect(commitEvent.event_id).toEqual(expect.any(String));
+    expect(runtime.turn).toHaveBeenCalledWith({
+      voiceId: 'voice-test', turnId: commitEvent.event_id, text: 'Prepare the property review',
+    });
+    expect(send).toHaveBeenCalledWith({
+      type: 'reply', handoffs: [{ label: 'Open Properties', destination: '#properties' }],
+    });
+    expect(runtime.end).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledWith(false);
+  });
+
+  it('closes a session when a committed audio buffer is never acknowledged', async () => {
+    vi.useFakeTimers();
+    try {
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const { connection, provider, runtime, browser } = baseConnection({ bufferedAudio: true });
+      connection.commit();
+      await vi.advanceTimersByTimeAsync(8_000);
+      await connection.finalising;
+      expect(warning).toHaveBeenCalledWith('live_voice_provider_status', { phase: 'commit', code: 'timeout' });
+      expect(provider.close).toHaveBeenCalledOnce();
+      expect(runtime.end).toHaveBeenCalledOnce();
+      expect(browser.close).toHaveBeenCalledOnce();
+      expect(connection.state).toBe('closed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels and truncates the precise playing PCM item on interruption', () => {
+    const send = vi.fn();
+    const turn = activeTurn({ responseId: 'response-one' });
+    const { connection, provider } = baseConnection({
+      activeTurn: turn,
+      playbackSegments: [{ segment: 'segment-one', turnId: 'commit-one', itemId: 'assistant-audio', contentIndex: 3, bytes: 4_800 }],
+      send,
+    });
+    connection.interrupt(40);
+    const events = provider.send.mock.calls.map(([raw]) => JSON.parse(raw));
+    expect(events[0]).toMatchObject({ type: 'response.cancel', response_id: 'response-one' });
+    expect(events[1]).toMatchObject({
+      type: 'conversation.item.truncate', item_id: 'assistant-audio', content_index: 3, audio_end_ms: 40,
+    });
+    expect(turn.interrupted).toBe(true);
+    expect(send).toHaveBeenCalledWith({ type: 'idle' });
+  });
+
+  it('does not cancel a newer response when delayed playback belongs to the prior turn', () => {
+    const send = vi.fn();
+    const turn = activeTurn({ id: 'commit-two', responseId: 'response-two' });
+    const { connection, provider } = baseConnection({
+      activeTurn: turn,
+      playbackSegments: [{ segment: 'segment-one', turnId: 'commit-one', itemId: 'prior-audio', contentIndex: 1, bytes: 4_800 }],
+      send,
+    });
+    connection.interrupt(40);
+    const events = provider.send.mock.calls.map(([raw]) => JSON.parse(raw));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: 'conversation.item.truncate', item_id: 'prior-audio', content_index: 1, audio_end_ms: 40,
+    });
+    expect(turn.interrupted).toBeUndefined();
+  });
+
+  it('truncates the acknowledged playback segment and every later queued segment', () => {
+    const send = vi.fn();
+    const turn = activeTurn({ id: 'commit-two', responseId: 'response-two' });
+    const { connection, provider } = baseConnection({
+      activeTurn: turn,
+      playbackSegments: [
+        { segment: 'segment-a', turnId: 'commit-one', itemId: 'audio-a', contentIndex: 0, bytes: 4_800 },
+        { segment: 'segment-b', turnId: 'commit-two', itemId: 'audio-b', contentIndex: 1, bytes: 2_400 },
+      ],
+      send,
+    });
+    connection.interrupt(40, false, 'segment-a');
+    const events = provider.send.mock.calls.map(([raw]) => JSON.parse(raw));
+    expect(events[0]).toMatchObject({ type: 'response.cancel', response_id: 'response-two' });
+    expect(events[1]).toMatchObject({
+      type: 'conversation.item.truncate', item_id: 'audio-a', content_index: 0, audio_end_ms: 40,
+    });
+    expect(events[2]).toMatchObject({
+      type: 'conversation.item.truncate', item_id: 'audio-b', content_index: 1, audio_end_ms: 0,
+    });
+    expect(turn.interrupted).toBe(true);
+    expect(connection.playbackSegments).toEqual([]);
+  });
+
+  it('keeps an actively progressing PCM response alive beyond the inactivity window', async () => {
+    vi.useFakeTimers();
+    try {
+      const turn = activeTurn();
+      const { connection, provider } = baseConnection({ activeTurn: turn, send: vi.fn() });
+      connection.createResponse(turn);
+      connection.receiveProvider(JSON.stringify({
+        type: 'response.created', response: {
+          id: 'response-one', metadata: { voice_turn: turn.responseCommandId },
+        },
+      }));
+      for (let index = 0; index < 4; index += 1) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        connection.receiveProvider(JSON.stringify({
+          type: 'response.output_audio.delta', response_id: 'response-one', item_id: 'audio-one',
+          content_index: 0, delta: btoa(String.fromCharCode(index, 0)),
+        }));
+      }
+      expect(provider.close).not.toHaveBeenCalled();
+      expect(connection.activeTurn).toBe(turn);
+      clearTimeout(turn.responseTimer);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels a pending user turn before playback and never creates its response', () => {
+    const send = vi.fn();
+    const { connection, provider } = baseConnection({ bufferedAudio: true, send });
+    connection.commit();
+    connection.interrupt(0, true);
+    expect(connection.pendingCommits[0]?.interrupted).toBe(true);
+    connection.receiveProvider(JSON.stringify({
+      type: 'input_audio_buffer.committed', item_id: 'interrupted-user-item',
+    }));
+    expect(provider.send.mock.calls.map(([raw]) => JSON.parse(raw).type)).toEqual([
+      'input_audio_buffer.commit',
+    ]);
+    expect(connection.activeTurn).toBeUndefined();
+    expect(send).toHaveBeenCalledWith({ type: 'idle' });
   });
 
   it('reports the hard session limit separately from temporary backpressure', () => {
@@ -399,62 +796,6 @@ describe('live voice connection races', () => {
     expect(connection.pendingCommits).toEqual([]);
   });
 
-  it('finishes accepted turns in order when End starts a graceful drain', async () => {
-    let releaseFirst!: (value: { text: string }) => void;
-    const first = new Promise<{ text: string }>(resolve => { releaseFirst = resolve; });
-    const runtime = {
-      turn: vi.fn(({ turnId }: { turnId: string }) => turnId === 'one'
-        ? first : Promise.resolve({ text: 'Second answer' })),
-      end: vi.fn(async () => ({ draining: false })),
-      stop: vi.fn(async () => undefined),
-    };
-    const events: Array<{ type: string; text?: string }> = [];
-    const provider = { send: vi.fn(), close: vi.fn() };
-    const onClosed = vi.fn();
-    const connection = Object.create(LiveVoiceConnection.prototype) as any;
-    Object.assign(connection, {
-      voiceId: 'voice-test', state: 'active', gracefulEnding: false, generation: 1, speechGeneration: 1,
-      browserOpen: true, browser: { send: vi.fn((value: string) => { events.push(JSON.parse(value)); }), close: vi.fn() },
-      bufferedAudio: false, committedAudioBytes: 0, committedTurns: 0,
-      pendingCommits: [], completedTranscripts: new Map(), failedTranscripts: new Set(), processedItems: new Set(),
-      failedCommitEvents: new Set(),
-      queuedTurns: [], provider, startedAt: Date.now(), options: {
-        env: { LIVE_VOICE_OPENAI_API_KEY: 'server-secret' }, runtime, authorised: async () => true, onClosed,
-      },
-    });
-    connection.speak = vi.fn();
-    connection.admitTurn('one', 'first');
-    connection.admitTurn('two', 'second');
-    connection.finish();
-    expect(connection.gracefulEnding).toBe(true);
-    expect(connection.queuedTurns).toEqual([{ turnId: 'two', text: 'second' }]);
-    releaseFirst({ text: 'First answer' });
-    await connection.finalising;
-    expect(runtime.turn.mock.calls.map(([input]) => input.turnId)).toEqual(['one', 'two']);
-    expect(events.filter(event => event.type === 'reply').map(event => event.text))
-      .toEqual(['First answer', 'Second answer']);
-    expect(connection.speak).not.toHaveBeenCalled();
-    expect(runtime.end).toHaveBeenCalledOnce();
-    expect(onClosed).toHaveBeenCalledOnce();
-  });
-
-  it('treats speech playback failure as recoverable after the text reply succeeds', async () => {
-    const send = vi.fn();
-    const connection = Object.create(LiveVoiceConnection.prototype) as any;
-    Object.assign(connection, {
-      voiceId: 'voice-test', state: 'active', gracefulEnding: false, send,
-      options: { runtime: { turn: vi.fn(async () => ({ text: 'The answer' })) } },
-      speak: vi.fn(async () => { throw new Error('TTS unavailable'); }),
-    });
-    await connection.runTurn('one', 'question');
-    expect(send.mock.calls.map(([event]) => event)).toEqual([
-      { type: 'thinking' },
-      { type: 'reply', text: 'The answer' },
-      { type: 'error', text: 'Voice playback was unavailable. The answer is on screen.' },
-      { type: 'idle' },
-    ]);
-  });
-
   it('closes the browser immediately when runtime cleanup is slow', async () => {
     let release!: () => void;
     const stopped = new Promise<void>(resolve => { release = resolve; });
@@ -462,9 +803,10 @@ describe('live voice connection races', () => {
     const onClosed = vi.fn();
     const connection = Object.create(LiveVoiceConnection.prototype) as any;
     Object.assign(connection, {
-      voiceId: 'voice-test', state: 'active', gracefulEnding: false, generation: 1, speechGeneration: 1,
-      browserOpen: true, browser, pendingCommits: [], queuedTurns: [],
-      completedTranscripts: new Map(), failedTranscripts: new Set(), failedCommitEvents: new Set(),
+      voiceId: 'voice-test', state: 'active', gracefulEnding: false, generation: 1,
+      browserOpen: true, browser, pendingCommits: [], queuedTurns: [], commitItems: new Set(),
+      ignoredProviderErrors: new Set(), detachedToolWork: new Map(),
+      contextItems: [], contextTurns: [], playbackSegments: [],
       options: { runtime: { stop: vi.fn(() => stopped) }, onClosed },
     });
     const closing = connection.close(true, 'Your workspace session ended.');
@@ -479,28 +821,33 @@ describe('live voice connection races', () => {
     expect(onClosed).toHaveBeenCalledOnce();
   });
 
-  it('fences audio and queued turns before awaiting Stop', async () => {
+  it('fences audio, queued turns and late provider events before awaiting Stop', async () => {
     let release!: () => void;
     const stopped = new Promise<void>(resolve => { release = resolve; });
     const provider = { send: vi.fn(), close: vi.fn() };
     const onClosed = vi.fn();
     const connection = Object.create(LiveVoiceConnection.prototype) as any;
     Object.assign(connection, {
-      state: 'active', generation: 1, speechGeneration: 1, browserOpen: false, bufferedAudio: true,
-      pendingCommits: [{ turnId: 'one' }], queuedTurns: [{ turnId: 'two', text: 'queued' }],
-      completedTranscripts: new Map(), failedTranscripts: new Set(), processedItems: new Set(), failedCommitEvents: new Set(),
+      voiceId: 'voice-test', state: 'active', generation: 1, browserOpen: false, bufferedAudio: true,
+      pendingCommits: [pendingCommit('one', 1)], queuedTurns: [{ id: 'two' }], activeTurn: undefined,
+      commitItems: new Set(), ignoredProviderErrors: new Set(), detachedToolWork: new Map(),
+      contextItems: [], contextTurns: [], playbackSegments: [],
       provider, browser: { close: vi.fn() }, options: {
         runtime: { stop: vi.fn(() => stopped) }, onClosed, authorised: async () => true,
       },
     });
     const stopping = connection.stop();
-    expect(connection.state).toBe('ending');
+    expect(connection.isClosed).toBe(true);
     expect(connection.bufferedAudio).toBe(false);
     expect(connection.pendingCommits).toEqual([]);
     expect(connection.queuedTurns).toEqual([]);
     expect(provider.close).toHaveBeenCalledOnce();
     await connection.receive({ data: new ArrayBuffer(2) });
-    expect(provider.send).toHaveBeenCalledTimes(1);
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.output_audio.delta', response_id: 'late-response', item_id: 'late-item',
+      content_index: 0, delta: btoa(String.fromCharCode(1, 0)),
+    }));
+    expect(provider.send).not.toHaveBeenCalled();
     release();
     await stopping;
     expect(connection.state).toBe('closed');
@@ -509,11 +856,12 @@ describe('live voice connection races', () => {
 
   it('does not resume an End drain after Stop closes the connection', async () => {
     let release!: () => void;
-    const activeTurn = new Promise<void>(resolve => { release = resolve; });
+    const settled = new Promise<void>(resolve => { release = resolve; });
     const runtime = { end: vi.fn(async () => ({ draining: false })) };
     const connection = Object.create(LiveVoiceConnection.prototype) as any;
     Object.assign(connection, {
-      state: 'ending', gracefulEnding: true, generation: 4, activeTurn, startedAt: Date.now(), options: { runtime },
+      state: 'ending', gracefulEnding: true, generation: 4, activeTurn: { settled },
+      detachedToolWork: new Map(), startedAt: Date.now(), options: { runtime },
     });
     const drain = connection.drain(4);
     connection.state = 'closed'; connection.generation = 5;
@@ -523,14 +871,47 @@ describe('live voice connection races', () => {
     expect(runtime.end).not.toHaveBeenCalled();
   });
 
+  it('does not start a graceful drain when the client disconnects during Stop', async () => {
+    const { connection, runtime } = baseConnection();
+    let completeStop!: () => void;
+    const stopped = new Promise<void>(resolve => { completeStop = resolve; });
+    runtime.stop.mockReturnValue(stopped);
+    const stopping = connection.stop();
+    connection.clientDisconnected('close', 1000);
+    await Promise.resolve();
+    expect(runtime.end).not.toHaveBeenCalled();
+    completeStop();
+    await stopping;
+    expect(runtime.stop).toHaveBeenCalledOnce();
+    expect(runtime.end).not.toHaveBeenCalled();
+  });
+
+  it('starts cleanup once if the client disconnects during the draining update', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const { connection, provider, browser, runtime } = baseConnection();
+    browser.send.mockImplementationOnce(() => { throw new Error('Socket disconnected'); });
+
+    await connection.receive({ data: JSON.stringify({ type: 'end' }) });
+    await connection.finalising;
+
+    expect(provider.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: 'input_audio_buffer.clear' }));
+    expect(runtime.end).toHaveBeenCalledExactlyOnceWith({ voiceId: 'voice-test' });
+    expect(connection.isClosed).toBe(true);
+    expect(info.mock.calls.filter(([tag, context]) => tag === 'live_voice_socket_status' && context.side === 'gateway'))
+      .toEqual([['live_voice_socket_status', {
+        side: 'gateway', event: 'client_end', phase: 'active', client: 'web', elapsedMs: expect.any(Number),
+      }]]);
+  });
+
   it('gives an accepted turn a separate settlement grace at the ten-minute capture limit', async () => {
     let release!: () => void;
-    const activeTurn = new Promise<void>(resolve => { release = resolve; });
+    const settled = new Promise<void>(resolve => { release = resolve; });
     const runtime = { end: vi.fn(async () => ({ draining: false })) };
     const connection = Object.create(LiveVoiceConnection.prototype) as any;
     Object.assign(connection, {
-      state: 'ending', gracefulEnding: true, generation: 4, activeTurn,
+      state: 'ending', gracefulEnding: true, generation: 4, activeTurn: { settled },
       startedAt: Date.now() - 10 * 60 * 1000, send: vi.fn(), close: vi.fn(),
+      pendingCommits: [], queuedTurns: [], playbackSegments: [], detachedToolWork: new Map(),
       options: { runtime, authorised: async () => true },
     });
     const drain = connection.drain(4);
@@ -540,5 +921,16 @@ describe('live voice connection races', () => {
     expect(runtime.end).toHaveBeenCalledOnce();
     expect(connection.send).toHaveBeenCalledWith({ type: 'done' });
     expect(connection.close).toHaveBeenCalledWith(false);
+  });
+
+  it('logs timing metadata without request, response or item content', () => {
+    const secret = 'private valuation for 14 Example Road';
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const turn = activeTurn({ items: [secret], request: secret, response: secret });
+    const { connection } = baseConnection({ activeTurn: turn, send: vi.fn() });
+    connection.settleTurn(turn, 'completed');
+    expect(info).toHaveBeenCalledOnce();
+    expect(JSON.stringify(info.mock.calls)).not.toContain(secret);
+    expect(info.mock.calls[0]?.[0]).toBe('live_voice_turn_timing');
   });
 });

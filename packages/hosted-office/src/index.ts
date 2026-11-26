@@ -26,6 +26,11 @@ import { installHelpTool } from './help-tool.js';
 import { apply as applyVisualize } from '@nagi-ovo/dsh-visualize';
 import { installDocumentPreviewRuntime } from './document-preview-runtime.js';
 import { installLiveVoiceRuntime } from './live-voice-runtime.js';
+import { installNativeSessionRename } from './native-session-rename.js';
+import { installNativeSessionCreate } from './native-session-create.js';
+import { installNativeSessionFork } from './native-session-fork.js';
+import { installNativeSessionCancel } from './native-session-cancel.js';
+import { installNativeSessionQueue } from './native-session-queue.js';
 export const name = 'hosted-office';
 export const inject = ['storage'];
 const SHUTDOWN_TIMEOUT_MS = 50_000;
@@ -62,7 +67,7 @@ export async function apply(ctx: Context) {
   await ctx.inject(['workspaceRegistry'], async ctx => {
     if (!ctx.workspaceRegistry.list().length) await ctx.workspaceRegistry.create(process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace', 'My workspace');
   });
-  await ctx.inject(['sessionPersistence', 'webServer', 'agents', 'subagents', 'tools', 'jobs'], ctx => {
+  await ctx.inject(['sessionPersistence', 'webServer', 'agents', 'subagents', 'tools', 'jobs'], async ctx => {
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const runGenerations = new Map<string, number>();
     const runOperations = new Map<string, Promise<void>>();
@@ -317,6 +322,13 @@ export async function apply(ctx: Context) {
       runOperations.clear();
       runCheckpoints.clear();
       observedJobs.clear();
+    });
+    await ctx.inject(['sessionController', 'sessionTitle', 'sessionQuery', 'workspaceRegistry'], renameContext => {
+      renameContext.effect(() => installNativeSessionRename(renameContext, persistence, () => quiescing));
+      renameContext.effect(() => installNativeSessionCreate(renameContext, persistence, () => quiescing));
+      renameContext.effect(() => installNativeSessionFork(renameContext, persistence, () => quiescing));
+      renameContext.effect(() => installNativeSessionCancel(renameContext, () => quiescing));
+      renameContext.effect(() => installNativeSessionQueue(renameContext, persistence, () => quiescing));
     });
   });
 }

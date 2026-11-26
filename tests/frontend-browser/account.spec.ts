@@ -255,6 +255,49 @@ test('standalone entry canonicalises a saved link and launches the workspace onc
   expect(launches).toBe(1);
 });
 
+test('standalone exact conversation handoff launches only that browser-authorised session and remains retryable', async ({ page }) => {
+  const route = `work/conversation/${Buffer.from('proof-org').toString('base64url')}/${Buffer.from('work/session-one').toString('base64url')}`;
+  const inputs: unknown[] = [];
+  await page.route('**/api/me', request => request.fulfill({ json: profile() }));
+  await page.route('**/api/workspace/launch', async request => {
+    inputs.push(request.request().postDataJSON());
+    if (inputs.length === 1) {
+      await request.fulfill({ status: 404, headers: { 'x-office-organisation': 'proof-org' }, json: { error: 'This conversation is no longer available' } });
+      return;
+    }
+    await request.fulfill({ headers: { 'x-office-organisation': 'proof-org' }, json: { url: '/exact-conversation' } });
+  });
+
+  await page.goto(`/account-proof#${route}`);
+  await expect(page.getByRole('alert')).toContainText('This conversation is no longer available');
+  expect(inputs).toEqual([{ sessionId: 'work/session-one' }]);
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page).toHaveURL(/\/exact-conversation$/u);
+  expect(inputs).toEqual([{ sessionId: 'work/session-one' }, { sessionId: 'work/session-one' }]);
+});
+
+test('signed-out exact conversation handoff survives the Google sign-in start', async ({ page }) => {
+  const route = `work/conversation/${Buffer.from('proof-org').toString('base64url')}/${Buffer.from('work/session-one').toString('base64url')}`;
+  await page.route('**/api/me', request => request.fulfill({ json: { authenticated: false } }));
+  await page.goto(`/account-proof#${route}`);
+  const href = await page.getByRole('link', { name: 'Continue with Google' }).getAttribute('href');
+  const signIn = new URL(href!, 'https://reagent.example');
+  expect(signIn.searchParams.get('returnTo')).toBe(route);
+});
+
+test('exact conversation handoff never posts from a different active organisation', async ({ page }) => {
+  const route = `work/conversation/${Buffer.from('another-org').toString('base64url')}/${Buffer.from('work/session-one').toString('base64url')}`;
+  let launches = 0;
+  await page.route('**/api/me', request => request.fulfill({ json: profile() }));
+  await page.route('**/api/workspace/launch', request => {
+    launches += 1;
+    return request.fulfill({ json: { url: '/must-not-open' } });
+  });
+  await page.goto(`/account-proof#${route}`);
+  await expect(page.getByRole('alert')).toContainText('belongs to another organisation');
+  expect(launches).toBe(0);
+});
+
 test('signed-out account accepts the real minimal profile shape', async ({ page }) => {
   await page.route('**/api/me', route => route.fulfill({ json: { authenticated: false } }));
   await page.goto('/account-proof');

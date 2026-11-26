@@ -1,33 +1,73 @@
 import { z } from 'zod';
 import { LiveVoiceConnection, liveVoiceEnabled, reserveLiveVoiceAdmission, type LiveVoiceRuntime } from './live-voice.js';
+import { nativeVoiceAIAllowed } from './native-ai.js';
+import { nativeError } from './native-errors.js';
+import { isNativeLiveVoiceRequest, nativeLiveVoiceAuthority, nativeLiveVoiceConsentRequired } from './native-live-voice.js';
+import { nativeWorkspaceAccessActive } from './native-prompt.js';
 import { boundedBody } from './security.js';
 import type { PropertySessionBinding } from './workspace-store.js';
 import { WorkspaceRuntime } from './workspace-runtime.js';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
+import type { LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
+import { createWorkspaceLiveVoiceTranscript } from './live-voice-transcript-store.js';
+import { workspaceProgress } from './live-voice-workspace-updates.js';
 
 export interface LiveVoiceLease {
   sourceSessionId?: string;
   authorised(): Promise<boolean>;
   lifetime: AbortController;
   epoch?: string;
+  runtimeReady?: true;
+  runtimeStart?: Promise<void>;
+  startInput: {
+    voiceId: string;
+    workspaceId: string;
+    organisationId: string;
+    sourceSessionId?: string;
+  };
 }
 
-const requestTimeoutSeconds = { start: 65, turn: 600, end: 30, stop: 30 } as const;
+const requestTimeoutSeconds = { start: 65, turn: 600, progress: 3, end: 30, stop: 30 } as const;
+
+type LiveVoiceAuthority = { kind: 'browser'; sessionHash: string; workspaceGrantHash: string }
+  | { kind: 'ios'; workspaceId: string; sessionHash: string; accessHash: string };
 
 export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
   private liveVoice?: LiveVoiceConnection;
+  private liveVoiceNativeSession?: { hash: string; revoked: boolean };
   private liveVoiceNegotiating = false;
   private browserRevocation = 0;
+  private readonly liveVoiceTranscripts = new Set<LiveVoiceTranscriptSink>();
   protected readonly liveVoiceRuns = new Map<string, LiveVoiceLease>();
 
-  override async revokeBrowserSessions(): Promise<void> {
+  protected get hasLiveVoiceActivity(): boolean {
+    return this.liveVoiceNegotiating || this.liveVoiceRuns.size !== 0 || this.liveVoiceTranscripts.size !== 0;
+  }
+
+  private createLiveVoiceTranscript(_voiceId: string): LiveVoiceTranscriptSink {
+    const available = () => !this.stopping && !this.deleting && !this.maintenanceOperations;
+    return createWorkspaceLiveVoiceTranscript({ store: this.store, available, admit: async () => { await this.record(); },
+      prepareArchive: async sessionId => { await this.prepareTrace(sessionId); await this.scheduleTraceDrain(); },
+    });
+  }
+
+  override async revokeBrowserSessions(includeNativeVoice = false): Promise<void> {
     this.browserRevocation += 1;
-    await Promise.all([super.revokeBrowserSessions(), this.liveVoice?.close(true, 'Please sign in again.')]);
+    if (includeNativeVoice && this.liveVoiceNativeSession) this.liveVoiceNativeSession.revoked = true;
+    const message = this.liveVoiceNativeSession ? 'Your workspace stopped.' : 'Please sign in again.';
+    const connection = includeNativeVoice || !this.liveVoiceNativeSession ? this.liveVoice : undefined;
+    await Promise.all([super.revokeBrowserSessions(), connection?.close(true, message)]);
+  }
+
+  revokeNativeLiveVoice(sessionHash: string): void {
+    const session = this.liveVoiceNativeSession;
+    if (session?.hash !== sessionHash) return;
+    session.revoked = true;
+    if (this.liveVoice) this.ctx.waitUntil(this.liveVoice.close(true, 'Your workspace session ended.'));
   }
 
   override async onActivityExpired(): Promise<void> {
     for (const [voiceId, lease] of this.liveVoiceRuns) {
-      if (!lease.epoch) continue;
       try { await this.assertLiveVoiceLease(voiceId, lease); }
       catch { continue; }
       this.renewActivityTimeout();
@@ -41,29 +81,62 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     for (const [voiceId, lease] of this.liveVoiceRuns) {
       if (lease.epoch !== epoch) continue;
       this.retireLiveVoice(voiceId, lease);
-      if (this.liveVoice) this.ctx.waitUntil(this.liveVoice.close(false, 'Your workspace restarted. Start voice again.'));
+      if (this.liveVoice?.voiceId === voiceId) {
+        this.ctx.waitUntil(this.liveVoice.close(false, 'Your workspace restarted. Start voice again.'));
+      }
     }
   }
 
-  protected override async liveVoiceRequest(request: Request, sessionHash: string, workspaceGrantHash: string): Promise<Response> {
-    const url = new URL(request.url);
-    if (url.search || request.method !== 'GET' || request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
-      return new Response('A WebSocket connection is required', { status: 426 });
+  override async fetch(request: Request): Promise<Response> {
+    if (!isNativeLiveVoiceRequest(new URL(request.url))) return super.fetch(request);
+    const authority = nativeLiveVoiceAuthority(request);
+    if (!authority) return nativeError(401, 'Sign in to continue');
+    return this.openLiveVoice(request, { kind: 'ios', ...authority });
+  }
+
+  protected override liveVoiceRequest(request: Request, sessionHash: string, workspaceGrantHash: string): Promise<Response> {
+    return this.openLiveVoice(request, { kind: 'browser', sessionHash, workspaceGrantHash });
+  }
+
+  private async nativeLiveVoiceGrant(workspaceId: string, sessionHash: string): Promise<boolean> {
+    const workspace = await this.record().catch(() => null);
+    return workspace?.id === workspaceId && liveVoiceEnabled(this.env, workspace.organisation_id)
+      && await nativeWorkspaceAccessActive(this.env, workspace, sessionHash) && await nativeVoiceAIAllowed(this.env, workspace.user_id);
+  }
+
+  private async openLiveVoice(request: Request, authority: LiveVoiceAuthority): Promise<Response> {
+    const native = authority.kind === 'ios';
+    const fail = (status: number, message: string) => native ? nativeError(status, message) : new Response(message, { status });
+    if ((!native && new URL(request.url).search) || request.method !== 'GET' || request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      return fail(426, 'A WebSocket connection is required');
     }
-    if (this.liveVoice || this.liveVoiceNegotiating) return new Response('Another live voice session is active', { status: 409 });
+    if ((this.liveVoice && !this.liveVoice.isClosed) || this.liveVoiceNegotiating) return fail(409, 'Another live voice session is active');
+    this.liveVoice = undefined;
     this.liveVoiceNegotiating = true;
+    const nativeSession = native ? { hash: authority.sessionHash, revoked: false } : undefined;
+    this.liveVoiceNativeSession = nativeSession;
     const revocation = this.browserRevocation;
     try {
       const workspace = await this.record();
-      if (!liveVoiceEnabled(this.env, workspace.organisation_id)) return new Response('Live voice is unavailable', { status: 404 });
-      if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
-      if (!await this.browserAuthorised(sessionHash, workspaceGrantHash)) return new Response('Session expired', { status: 401 });
-      if (revocation !== this.browserRevocation || this.stopping || this.deleting || this.maintenanceOperations) {
-        return new Response('Workspace connection expired', { status: 401 });
+      if (native && workspace.id !== authority.workspaceId) return nativeError(409, 'Your private workspace changed', 'workspace_changed');
+      if (!liveVoiceEnabled(this.env, workspace.organisation_id)) return fail(404, 'Live voice is unavailable');
+      if (this.stopping || this.deleting || this.maintenanceOperations) return fail(409, 'Workspace is stopping');
+      if (native) {
+        if (!await nativeWorkspaceAccessActive(this.env, workspace, authority.sessionHash, authority.accessHash)) return fail(401, 'Sign in to continue');
+        if (!await nativeVoiceAIAllowed(this.env, workspace.user_id)) return nativeLiveVoiceConsentRequired();
+      } else if (!await this.browserAuthorised(authority.sessionHash, authority.workspaceGrantHash)) {
+        return fail(401, 'Session expired');
+      }
+      if ((nativeSession?.revoked ?? revocation !== this.browserRevocation) || this.stopping || this.deleting || this.maintenanceOperations) {
+        return fail(401, 'Workspace connection expired');
       }
       const connectionLifetime = new AbortController();
-      const grant = async () => await this.browserAuthorised(sessionHash, workspaceGrantHash)
-        && revocation === this.browserRevocation && !connectionLifetime.signal.aborted;
+      // A negotiated native lease follows the device session across routine
+      // access-token rotation, with membership and consent checked for work.
+      const grant = async () => (native
+        ? await this.nativeLiveVoiceGrant(authority.workspaceId, authority.sessionHash) && !nativeSession?.revoked
+        : await this.browserAuthorised(authority.sessionHash, authority.workspaceGrantHash) && revocation === this.browserRevocation)
+        && !connectionLifetime.signal.aborted;
       let voiceId: string | undefined;
       const authorised = async () => {
         if (!voiceId) return grant();
@@ -74,18 +147,40 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
       };
       const runtime: LiveVoiceRuntime = {
         start: input => { voiceId = input.voiceId; return this.startLiveVoiceRun(input, grant); },
-        turn: input => this.liveVoiceRuntimeRequest('turn', input),
+        turn: input => this.liveVoiceRuntimeRequest('turn', { ...input, intakeQuestions: true }),
+        progress: async input => workspaceProgress.parse(await this.liveVoiceRuntimeRequest('progress', input)),
         end: input => this.liveVoiceRuntimeRequest('end', input), stop: input => this.liveVoiceRuntimeRequest('stop', input).then(() => undefined),
       };
       const connection = new LiveVoiceConnection({ env: this.env, runtime, authorised,
+        transcript: transcriptVoiceId => {
+          const sink = this.createLiveVoiceTranscript(transcriptVoiceId);
+          this.liveVoiceTranscripts.add(sink);
+          let finished = false;
+          return {
+            write: entry => sink.write(entry),
+            finish: async result => {
+              if (finished) return;
+              finished = true;
+              try { await sink.finish(result); }
+              finally { this.liveVoiceTranscripts.delete(sink); }
+            },
+          };
+        },
+        ...(native ? { nativeGreeting: true, responseHeaders: { 'X-Office-Organisation': workspace.organisation_id, 'Cache-Control': 'no-store' } } : {}),
         onClosed: () => {
           connectionLifetime.abort();
           if (voiceId) this.retireLiveVoice(voiceId, this.liveVoiceRuns.get(voiceId));
-          if (this.liveVoice === connection) this.liveVoice = undefined;
+          if (this.liveVoice === connection) {
+            this.liveVoice = undefined;
+            this.liveVoiceNativeSession = undefined;
+          }
         } });
       this.liveVoice = connection;
       return connection.response;
-    } finally { this.liveVoiceNegotiating = false; }
+    } finally {
+      this.liveVoiceNegotiating = false;
+      if (!this.liveVoice) this.liveVoiceNativeSession = undefined;
+    }
   }
   private async startLiveVoiceRun(input: {
     voiceId: string; workspaceId: string; organisationId: string; sourceSessionId?: string;
@@ -98,22 +193,36 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     if (!await authorised()) throw new Error('Live voice authority expired');
     if (input.sourceSessionId !== undefined) {
       const source = this.store.session(input.sourceSessionId);
-      if (!source || source.header.origin === 'subagent') throw new Error('The selected conversation is unavailable');
+      if (!source || source.header.origin === 'subagent' || isLiveVoiceIdentity(input.sourceSessionId)) throw new Error('The selected conversation is unavailable');
     }
     if (!await reserveLiveVoiceAdmission(this.ctx.storage)) return 'daily-limit';
     const lease: LiveVoiceLease = {
       ...(input.sourceSessionId === undefined ? {} : { sourceSessionId: input.sourceSessionId }),
-      authorised, lifetime: new AbortController(),
+      authorised, lifetime: new AbortController(), startInput: { ...input },
     };
     this.liveVoiceRuns.set(input.voiceId, lease);
-    try { await this.liveVoiceRuntimeRequest('start', input); }
+  }
+  private async startLiveVoiceRuntime(voiceId: string, lease: LiveVoiceLease): Promise<void> {
+    if (lease.runtimeStart) return lease.runtimeStart;
+    const starting = (async () => {
+      await this.assertLiveVoiceLease(voiceId, lease);
+      await this.launch();
+      await this.assertLiveVoiceLease(voiceId, lease);
+      const epoch = await this.ctx.storage.get<string>('epoch');
+      await this.assertLiveVoiceLease(voiceId, lease);
+      if (!epoch) throw new Error('Live voice runtime expired');
+      lease.epoch = epoch;
+      await this.liveVoiceRuntimeBridge('start', lease.startInput, lease);
+      lease.runtimeReady = true;
+    })();
+    lease.runtimeStart = starting;
+    try { await starting; }
     catch (error) {
-      await this.liveVoiceRuntimeRequest('stop', input).catch(() => undefined);
-      this.retireLiveVoice(input.voiceId, lease);
+      if (lease.runtimeStart === starting) lease.runtimeStart = undefined;
       throw error;
     }
   }
-  private async liveVoiceRuntimeRequest<T>(operation: 'start' | 'turn' | 'end' | 'stop', input: Record<string, unknown>): Promise<T> {
+  private async liveVoiceRuntimeRequest<T>(operation: 'turn' | 'progress' | 'end' | 'stop', input: Record<string, unknown>): Promise<T> {
     const voiceId = z.string().refine(isLiveVoiceIdentity).parse(input.voiceId);
     const lease = this.liveVoiceRuns.get(voiceId);
     if (!lease) throw new Error('Live voice session is unavailable');
@@ -121,40 +230,67 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     if (stopping) lease.lifetime.abort();
     try {
       if (this.stopping || this.deleting || this.maintenanceOperations) throw new Error('Workspace is stopping');
-      if (operation === 'start') {
-        await this.assertLiveVoiceLease(voiceId, lease);
-        await this.launch();
-        lease.epoch = await this.ctx.storage.get<string>('epoch');
+      if (operation === 'progress' && !lease.runtimeReady) throw new Error('Workspace is starting');
+      if (!lease.runtimeReady && operation === 'end') {
+        await lease.runtimeStart?.catch(() => undefined);
+        if (!lease.runtimeReady) {
+          if (lease.epoch) await this.liveVoiceRuntimeBridge('stop', input, lease).catch(() => undefined);
+          this.retireLiveVoice(voiceId, lease);
+          return { draining: false } as T;
+        }
       }
-      const timeout = AbortSignal.timeout(requestTimeoutSeconds[operation] * 1_000);
-      const signal = stopping ? timeout : AbortSignal.any([timeout, lease.lifetime.signal]);
-      if (!stopping) await this.assertLiveVoiceLease(voiceId, lease);
-      const epoch = stopping ? await this.ctx.storage.get<string>('epoch') : lease.epoch;
-      if (!lease.epoch || lease.epoch !== epoch || this.stopping || this.deleting || this.maintenanceOperations) {
-        throw new Error('Live voice runtime expired');
+      if (!lease.epoch && stopping) {
+        return undefined as T;
       }
-      const response = await this.checkpointRuntime(`http://container/__office/live-voice/${operation}`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), signal,
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error('Live voice runtime request failed');
+      if (stopping && lease.runtimeStart && !lease.runtimeReady) {
+        const startup = lease.runtimeStart;
+        try { return await this.liveVoiceRuntimeBridge<T>('stop', input, lease); }
+        catch {
+          // Older runtimes can reply before a delayed start is registered.
+          // Wait for that request to settle before trying cleanup again.
+          await startup.catch(() => undefined);
+        }
       }
-      let value: T;
-      try {
-        value = JSON.parse(new TextDecoder().decode(await boundedBody(response, 64 * 1024))) as T;
-      } catch (error) {
-        await response.body?.cancel().catch(() => undefined);
-        throw error;
-      }
-      if (!stopping) await this.assertLiveVoiceLease(voiceId, lease);
-      if (operation === 'end' && z.looseObject({ draining: z.boolean() }).parse(value).draining === false) {
-        this.retireLiveVoice(voiceId, lease);
-      }
-      return value;
+      if (operation === 'turn') await this.startLiveVoiceRuntime(voiceId, lease);
+      return await this.liveVoiceRuntimeBridge<T>(operation, input, lease);
     } finally {
       if (stopping) this.retireLiveVoice(voiceId, lease);
     }
+  }
+  private async liveVoiceRuntimeBridge<T>(
+    operation: keyof typeof requestTimeoutSeconds, input: Record<string, unknown>, lease: LiveVoiceLease,
+  ): Promise<T> {
+    const voiceId = z.string().refine(isLiveVoiceIdentity).parse(input.voiceId);
+    const stopping = operation === 'stop';
+    const timeout = AbortSignal.timeout(requestTimeoutSeconds[operation] * 1_000);
+    const signal = operation === 'start' || stopping ? timeout : AbortSignal.any([timeout, lease.lifetime.signal]);
+    if (!stopping) await this.assertLiveVoiceLease(voiceId, lease);
+    const epoch = stopping ? await this.ctx.storage.get<string>('epoch') : lease.epoch;
+    if (!lease.epoch || lease.epoch !== epoch || this.stopping || this.deleting || this.maintenanceOperations) {
+      throw new Error('Live voice runtime expired');
+    }
+    const response = await this.checkpointRuntime(`http://container/__office/live-voice/${operation}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), signal,
+    });
+    if (!response.ok) {
+      if (operation === 'start') {
+        console.warn('live_voice_runtime_status', { phase: 'workspace_bridge', code: `http_${response.status}` });
+      }
+      await response.body?.cancel();
+      throw new Error('Live voice runtime request failed');
+    }
+    let value: T;
+    try {
+      value = JSON.parse(new TextDecoder().decode(await boundedBody(response, 64 * 1024))) as T;
+    } catch (error) {
+      await response.body?.cancel().catch(() => undefined);
+      throw error;
+    }
+    if (!stopping) await this.assertLiveVoiceLease(voiceId, lease);
+    if (operation === 'end' && z.looseObject({ draining: z.boolean() }).parse(value).draining === false) {
+      this.retireLiveVoice(voiceId, lease);
+    }
+    return value;
   }
   private retireLiveVoice(voiceId: string, lease: LiveVoiceLease | undefined): void {
     if (lease && this.liveVoiceRuns.get(voiceId) === lease) {

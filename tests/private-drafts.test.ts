@@ -1,16 +1,123 @@
 import { describe, expect, it, vi } from 'vitest';
 import app from '../apps/gateway/src/index.js';
 import type { CrmPropertyRow } from '../apps/gateway/src/crm-property-store.js';
-import { purgeExpiredDrafts } from '../apps/gateway/src/drafts.js';
+import { purgeExpiredDrafts, workspaceDraftRequest } from '../apps/gateway/src/drafts.js';
+import { issueNativeSession } from '../apps/gateway/src/native-sessions.js';
 import { now } from '../apps/gateway/src/security.js';
 import { accountRequest, environment } from './helpers.js';
+import { createWorkspaceFixture } from './workspace-fixture.js';
 
 const path = '/api/drafts/chat:first';
 const draft = (data: string, revision: string | null = null, writeId = crypto.randomUUID()) => ({
   kind: 'chat', resourceId: 'first', baseRevision: null, revision, writeId, data: { text: data },
 });
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(complete => { resolve = complete; });
+  return { promise, resolve };
+}
+
 describe('private draft revisions', () => {
+  it('fences an in-flight browser autosave against native deletion and preserves pre-session drafts', async () => {
+    const { env, db, workspace, row } = await createWorkspaceFixture();
+    env.NATIVE_IOS_ORGANISATIONS = 'org-a';
+    env.WORKSPACES.getByName = id => {
+      expect(id).toBe(row.id);
+      return workspace as unknown as ReturnType<typeof env.WORKSPACES.getByName>;
+    };
+    const ownerWrite = await workspace.runtimeRequest(new Request('http://office.internal/sessions', {
+      method: 'POST', body: JSON.stringify({ header: { id: 'first', createdAt: 1 } }),
+    }), 'current');
+    expect(ownerWrite.status).toBe(200);
+    const pair = await issueNativeSession(env, 'alice');
+    const input = draft('In-flight browser draft');
+    const browserSave = (payload: ReturnType<typeof draft>) => workspaceDraftRequest(new Request('https://office.example/office-drafts/chat:first', {
+      method: 'PUT', body: JSON.stringify(payload), headers: { 'X-Office-Organisation': 'org-a' },
+    }), env, { userId: 'alice', organisationId: 'org-a' });
+    const nativeDelete = () => app.fetch(new Request(`${env.APP_ORIGIN}/api/mobile/v1/workspace/conversations/first`, {
+      method: 'DELETE', body: JSON.stringify({ expectedRevision: '0', expectedWorkspaceId: row.id }),
+      headers: { Authorization: `Bearer ${pair.accessToken}`, 'X-Office-Organisation': 'org-a', 'Content-Type': 'application/json' },
+    }), env);
+
+    const writeStarted = deferred();
+    const finishWrite = deferred();
+    const prepare = env.DB.prepare.bind(env.DB);
+    const prepared = vi.spyOn(env.DB, 'prepare').mockImplementation(query => {
+      const statement = prepare(query);
+      if (query.startsWith('INSERT INTO office_drafts')) {
+        const bind = statement.bind.bind(statement);
+        statement.bind = (...values: unknown[]) => {
+          const bound = bind(...values);
+          const first = bound.first.bind(bound);
+          bound.first = (async (column?: string) => {
+            writeStarted.resolve();
+            await finishWrite.promise;
+            return column === undefined ? first() : first(column);
+          }) as typeof bound.first;
+          return bound;
+        };
+      }
+      return statement;
+    });
+    const pendingSave = browserSave(input);
+    await writeStarted.promise;
+    const ownerCommit = vi.spyOn(workspace as unknown as {
+      withChatDraftWrite(id: string, operation: () => Promise<unknown>): Promise<unknown>;
+    }, 'withChatDraftWrite');
+    const pendingDeletion = nativeDelete();
+    try {
+      await vi.waitFor(() => expect(ownerCommit).toHaveBeenCalledOnce());
+      expect(workspace.deletedChatDraftResources(['first'])).toEqual([]);
+    } finally { finishWrite.resolve(); }
+    expect((await pendingSave).status).toBe(200);
+    expect((await pendingDeletion).status).toBe(204);
+    prepared.mockRestore();
+    expect(db.raw.prepare("SELECT id FROM office_drafts WHERE resource_id='first'").get()).toBeUndefined();
+
+    const late = draft('Late browser edit');
+    for (const response of [await browserSave(late), await app.fetch(accountRequest(path, 'PUT', late), env)]) {
+      expect(response.status).toBe(410);
+      expect(await response.json()).toMatchObject({ code: 'conversation_deleted' });
+    }
+    const nativeDraft = await app.fetch(new Request(`${env.APP_ORIGIN}/api/mobile/v1/drafts/chat:first`, {
+      headers: { Authorization: `Bearer ${pair.accessToken}`, 'X-Office-Organisation': 'org-a' },
+    }), env);
+    expect(nativeDraft.status).toBe(410);
+    expect(await nativeDraft.json()).toMatchObject({ code: 'conversation_deleted' });
+    const future = await app.fetch(accountRequest('/api/drafts/chat:future', 'PUT', { ...draft('Unsent'), resourceId: 'future' }), env);
+    expect(future.status).toBe(200);
+    expect(db.raw.prepare("SELECT id FROM office_drafts WHERE resource_id='first'").get()).toBeUndefined();
+    expect((await app.fetch(accountRequest(path), env)).status).toBe(410);
+
+    db.raw.prepare(`INSERT INTO office_drafts(organisation_id,user_id,id,kind,resource_id,base_revision,revision,data_json,updated_at)
+      VALUES('org-a','alice','chat:first','chat','first','null',?,?,?)`).run(input.writeId, JSON.stringify(input.data), now());
+    expect((await app.fetch(accountRequest(path), env)).status).toBe(410);
+    const drafts = await app.fetch(accountRequest('/api/drafts'), env);
+    expect(await drafts.json()).toMatchObject({ drafts: [{ id: 'chat:future' }] });
+    expect((await nativeDelete()).status).toBe(204);
+    expect(db.raw.prepare("SELECT id FROM office_drafts WHERE resource_id='first'").get()).toBeUndefined();
+  });
+
+  it('shares the draft owner between native and web and preserves the current draft on conflict', async () => {
+    const { env } = await environment();
+    env.NATIVE_IOS_ORGANISATIONS = 'org-a';
+    const pair = await issueNativeSession(env, 'alice');
+    const put = (body: ReturnType<typeof draft>) => app.fetch(new Request(`${env.APP_ORIGIN}/api/mobile/v1/drafts/chat:first`, {
+      method: 'PUT', body: JSON.stringify(body), headers: {
+        Authorization: `Bearer ${pair.accessToken}`, 'X-Office-Organisation': 'org-a', 'Content-Type': 'application/json',
+      },
+    }), env);
+    const original = draft('Native draft');
+    expect((await put(original)).status).toBe(200);
+    const web = await app.fetch(accountRequest(path), env);
+    expect(await web.json()).toMatchObject({ draft: { revision: original.writeId, data: original.data } });
+    const conflict = await put(draft('Conflicting edit'));
+    expect(conflict.status).toBe(409);
+    expect(conflict.headers.get('x-office-organisation')).toBe('org-a');
+    expect(await conflict.json()).toMatchObject({ code: 'draft_conflict', current: { revision: original.writeId, data: original.data } });
+  });
+
   it('authorises property drafts through CRM and fails closed when the canonical property disappears', async () => {
     const { env, db, stub } = await environment();
     const propertyId = '01944444-0040-7444-8444-004444444445';
