@@ -1,5 +1,6 @@
 import type { ModelStreamDiagnostic } from './model.js';
 import { boundedBody } from './security.js';
+import type { TraceArchive } from './trace-archive.js';
 
 export interface Artifact extends Record<string, SqlStorageValue> {
   id: string;
@@ -49,6 +50,22 @@ export function byteStream(source: ReadableStream<unknown>): ReadableStream<Uint
   // them as unknown here, so preserve the platform contract without adding a
   // transforming stream to every proxied response.
   return source as ReadableStream<Uint8Array>;
+}
+
+export async function recoverWorkspaceTraceSessions(
+  archive: Pick<TraceArchive, 'recoverInterruptedRequests'>, sessionIds: readonly string[],
+): Promise<void> {
+  let nextSession = 0;
+  const worker = async () => {
+    for (;;) {
+      const index = nextSession++;
+      if (index >= sessionIds.length) return;
+      try { await archive.recoverInterruptedRequests(sessionIds[index]!); }
+      catch { console.warn(JSON.stringify({ event: 'trace_recovery_pending' })); }
+    }
+  };
+  // Overlap remote waits without launching an R2 request for every retained session.
+  await Promise.all(Array.from({ length: Math.min(4, sessionIds.length) }, () => worker()));
 }
 
 export function isTurnEndEvent(value: unknown): boolean {

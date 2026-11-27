@@ -17,7 +17,8 @@ export async function createWorkspaceFixture({
   const values = new Map<string, unknown>([['epoch', 'current']]);
   const storage = withSerialTransactions({
     ...sql.storage,
-    get: async (key: string) => values.get(key),
+    get: async (key: string | string[]) => typeof key === 'string' ? values.get(key)
+      : new Map(key.filter(name => values.has(name)).map(name => [name, values.get(name)])),
     put: async (key: string, value: unknown) => { values.set(key, value); },
     delete: async (key: string) => values.delete(key),
     list: async ({ prefix = '', limit }: { prefix?: string; limit?: number } = {}) => new Map(

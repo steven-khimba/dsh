@@ -44,6 +44,33 @@ async function nextFrame(reader: ReadableStreamDefaultReader<Uint8Array>) {
   return parseSse(next.value);
 }
 
+async function openOwnedStreamFixture() {
+  const fixture = await createWorkspaceFixture();
+  fixture.env.NATIVE_IOS_ORGANISATIONS = 'org-a';
+  const credentials = await issueNativeSession(fixture.env, 'alice');
+  const principal = (await readNativePrincipal(fixture.env, credentials.accessToken))!;
+  await fixture.workspace.runtimeRequest(new Request('http://office.internal/sessions', {
+    method: 'POST', body: JSON.stringify({ header: { id: 'live-chat', createdAt: 1 } }),
+  }), 'current');
+  const socket = new FakeWebSocket();
+  vi.spyOn(fixture.workspace, 'launch').mockResolvedValue();
+  (fixture.workspace as any).containerFetch = vi.fn(async () => ({ status: 101, webSocket: socket }));
+  const read = fixture.db.d1.prepare;
+  const prepare = vi.spyOn(fixture.db.d1, 'prepare');
+  const response = await fixture.workspace.nativeConversationStream(
+    'live-chat', principal.sessionHash, principal.accessHash, principal.accessExpiresAt,
+  );
+  expect(response.status).toBe(200);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  prepare.mockClear();
+  return { fixture, principal, socket, prepare, read, reader: response.body!.getReader() };
+}
+
+const ownedStreamSnapshot = {
+  type: 'snapshot', header: { id: 'live-chat', version: 4, createdAt: 1 },
+  cursor: -1, records: [], hasMore: false, projections: { asOfSeq: -1, values: {} },
+};
+
 describe('native conversation stream', () => {
   it('opt-in controls expose the open turn beyond the history window and clear it before the next turn', async () => {
     const socket = new FakeWebSocket();
@@ -194,34 +221,32 @@ describe('native conversation stream', () => {
     expect(socket.sent.map(value => JSON.parse(value)).at(-1)).toMatchObject({ type: 'cancel', streamId: opening.streamId });
   });
 
-  it('rechecks the real native access and closes and cancels upstream after revocation', async () => {
-    const fixture = await createWorkspaceFixture();
-    fixture.env.NATIVE_IOS_ORGANISATIONS = 'org-a';
-    const credentials = await issueNativeSession(fixture.env, 'alice');
-    const principal = await readNativePrincipal(fixture.env, credentials.accessToken);
-    expect(principal).not.toBeNull();
-    await fixture.workspace.runtimeRequest(new Request('http://office.internal/sessions', {
-      method: 'POST', body: JSON.stringify({ header: { id: 'live-chat', createdAt: 1 } }),
-    }), 'current');
-    const socket = new FakeWebSocket();
-    vi.spyOn(fixture.workspace, 'launch').mockResolvedValue();
-    (fixture.workspace as any).containerFetch = vi.fn(async () => ({ status: 101, webSocket: socket }));
-
-    const response = await fixture.workspace.nativeConversationStream(
-      'live-chat', principal!.sessionHash, principal!.accessHash, principal!.accessExpiresAt,
-    );
-    expect(response.status).toBe(200);
-    const reader = response.body!.getReader();
-    mux(socket, {
-      type: 'snapshot', header: { id: 'live-chat', version: 4, createdAt: 1 },
-      cursor: -1, records: [], hasMore: false, projections: { asOfSeq: -1, values: {} },
-    });
+  it.each(['device', 'workspace', 'membership'] as const)('uses one D1 read and closes after %s revocation', async (revoked) => {
+    const { fixture, principal, socket, prepare, reader } = await openOwnedStreamFixture();
+    mux(socket, ownedStreamSnapshot);
     expect(await nextFrame(reader)).toMatchObject({ type: 'snapshot', cursor: -1 });
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('JOIN workspaces'));
 
-    fixture.db.raw.prepare('DELETE FROM sessions WHERE token_hash=?').run(principal!.sessionHash);
+    if (revoked === 'device') fixture.db.raw.prepare('DELETE FROM sessions WHERE token_hash=?').run(principal.sessionHash);
+    if (revoked === 'workspace') fixture.db.raw.prepare('UPDATE workspaces SET deleted_at=1 WHERE id=?').run(fixture.row.id);
+    if (revoked === 'membership') {
+      fixture.db.raw.prepare("UPDATE memberships SET status='revoked' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    }
     await vi.waitFor(() => expect(socket.closeCode).toBe(1000), { timeout: 3_000 });
     await expect(reader.read()).resolves.toMatchObject({ done: true });
     expect(socket.sent.map(value => JSON.parse(value))).toContainEqual(expect.objectContaining({ type: 'cancel' }));
+  });
+
+  it('does not publish a snapshot if local workspace deletion starts during the joined D1 read', async () => {
+    const { fixture, socket, prepare, read, reader } = await openOwnedStreamFixture();
+    prepare.mockImplementationOnce((query, bindings) => {
+      fixture.values.set('deletionPending', { workspaceId: fixture.row.id });
+      return read(query, bindings);
+    });
+    mux(socket, ownedStreamSnapshot);
+    await expect(reader.read()).resolves.toMatchObject({ done: true });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(socket.closeCode).toBe(1000);
   });
 
   it('pages before the oldest raw snapshot event even when projection hides it', async () => {

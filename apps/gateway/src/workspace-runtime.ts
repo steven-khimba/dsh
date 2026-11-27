@@ -15,7 +15,7 @@ import {
   type Artifact, type ArtifactHead, type SavedArtifact,
   type WorkspaceReadyFailure, WORKSPACE_INITIAL_READY_TIMEOUT_MS,
   WorkspaceAccessRevokedError, WorkspaceSaveIncompleteError, WorkspaceStartupTiming, WorkspaceUnavailableError,
-  byteStream, classifyWorkspaceReadyFailure, sendWebSocketMessage,
+  byteStream, classifyWorkspaceReadyFailure, recoverWorkspaceTraceSessions, sendWebSocketMessage,
 } from './workspace-runtime-support.js';
 
 type WorkspaceProxyAuthority =
@@ -433,10 +433,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       await this.ctx.storage.put('initialising', epoch);
       if (this.env.TRACE_ARCHIVE) {
         const archive = await this.traces();
-        for (const session of this.store.listSessions()) {
-          try { await archive.recoverInterruptedRequests(session.header.id); }
-          catch { console.warn(JSON.stringify({ event: 'trace_recovery_pending' })); }
-        }
+        await recoverWorkspaceTraceSessions(archive, this.store.listSessions().map(session => session.header.id));
         await this.scheduleTraceDrain();
       }
       await this.purgeDeleted();

@@ -3,8 +3,9 @@ import type { Handler } from 'hono';
 import { privateWorkspace } from './db.js';
 import { projectNativeTimeline, type NativeTimelineItem } from './native-workspace-history.js';
 import { nativeError } from './native-errors.js';
+import { readNativeWorkspaceAccess } from './native-prompt.js';
 import type { PropertyResultReference } from './workspace-store.js';
-import type { AppBindings } from './types.js';
+import type { AppBindings, Env, WorkspaceRecord } from './types.js';
 
 const maximumMuxFrameCharacters = 4 * 1024 * 1024;
 const maximumQueuedSseBytes = 3 * 1024 * 1024;
@@ -13,6 +14,21 @@ const maximumAssistantDeltaCharacters = 8_192;
 const reauthoriseIntervalMilliseconds = 2_000;
 const heartbeatIntervalMilliseconds = 15_000;
 const encoder = new TextEncoder();
+
+export async function readNativeStreamWorkspace(
+  env: Env, storage: Pick<DurableObjectStorage, 'get'>, sessionHash: string, accessHash: string,
+): Promise<WorkspaceRecord | null> {
+  const keys = ['workspaceId', 'deleted', 'deletionPending'];
+  const state = await storage.get(keys);
+  const id = state.get('workspaceId');
+  if (typeof id !== 'string' || state.get('deleted') || state.get('deletionPending')) return null;
+  const workspace = await readNativeWorkspaceAccess(env, id, sessionHash, accessHash);
+  if (!workspace) return null;
+  // Recheck the local lifecycle fence after the D1 read, which can overlap deletion.
+  const current = await storage.get(keys);
+  return current.get('workspaceId') === id && !current.get('deleted') && !current.get('deletionPending')
+    ? workspace : null;
+}
 
 const eventRecord = z.object({ type: z.literal('event'), event: z.unknown() }).loose();
 const assistantAttempt = z.object({

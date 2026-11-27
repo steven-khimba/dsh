@@ -32,9 +32,14 @@ function attachPropertyCrm(env: Awaited<ReturnType<typeof environment>>['env']) 
     const organisationId = request.headers.get('x-crm-agency-id')!;
     const body = await request.json() as { input:Record<string,unknown>; idempotencyKey?:string };
     const reply = (result:unknown, status=200) => Response.json(status<400?{ result }:{ error:result }, { status });
-    if (operation === 'property.marketing.list') {
+    if (operation === 'property.marketing.list' || operation === 'property.marketing.workflow.list') {
       const query = String(body.input.query??'').toLowerCase();
-      return reply({ properties:[...rows.values()].filter(row=>row.organisation_id===organisationId&&row.address.toLowerCase().includes(query)), next:null });
+      const matches=[...rows.values()].filter(row=>row.organisation_id===organisationId&&row.address.toLowerCase().includes(query));
+      return reply({ properties:operation==='property.marketing.workflow.list'
+        ?matches.map(({id,organisation_id,address,status,fact_suggestions_job_id,facts_status,revision,updated_at})=>({
+          id,organisation_id,address,status,fact_suggestions_job_id,facts_status,revision,updated_at,
+        }))
+        :matches, next:null });
     }
     if (operation === 'property.marketing.get') {
       const row = rows.get(String(body.input.id));
@@ -152,14 +157,12 @@ describe('guided agency workflow', () => {
     env.CRM = { fetch: async (request: Request) => {
       const operation = new URL(request.url).pathname.split('/').at(-1)!;
       operations.push(operation);
-      if (operation !== 'property.marketing.list') {
+      if (operation !== 'property.marketing.workflow.list') {
         return Response.json({ error: { message: 'CRM operation not found.' } }, { status: 404 });
       }
       return Response.json({ result: { properties: [{
-        id: 'property-1', organisation_id: 'org-a', category: 'residential', marketing_type: 'sale', is_auction: 0,
-        address: '18 Main Street, Dublin', price: 500000, price_qualifier: null, bedrooms: 3, bathrooms: 2,
-        status: 'facts_confirmed', facts_json: '{}', fact_suggestions_json: '[]', fact_suggestions_job_id: null,
-        facts_status: 'confirmed', revision: 2, created_at: 1, updated_at: 2,
+        id: 'property-1', organisation_id: 'org-a', address: '18 Main Street, Dublin', status: 'facts_confirmed',
+        fact_suggestions_job_id: null, facts_status: 'confirmed', revision: 2, updated_at: 2,
       }], next: null } });
     } } as Fetcher;
 
@@ -173,7 +176,7 @@ describe('guided agency workflow', () => {
       propertyId: 'property-1', address: '18 Main Street, Dublin',
       action: 'Review marketing pack', stage: 'campaign',
     }] });
-    expect(operations).toEqual(['property.marketing.list']);
+    expect(operations).toEqual(['property.marketing.workflow.list']);
   });
 
   it('keeps social videos out of the ordinary marketing-pack workflow', async () => {
@@ -219,15 +222,14 @@ describe('guided agency workflow', () => {
     db.raw.prepare("INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES('org-a',1,1,'alice')").run();
     env.ESTATE_GUIDED_ORGANISATIONS = 'org-a';
     const catalogue = Array.from({ length: 2_501 }, (_, index) => ({
-      id: `property-${String(index).padStart(4, '0')}`, organisation_id: 'org-a', category: 'residential' as const,
-      marketing_type: 'sale' as const, is_auction: 0, address: `${index} Main Street`, price: null,
-      price_qualifier: null, bedrooms: null, bathrooms: null, status: 'draft' as const,
-      facts_json: '{}', fact_suggestions_json: '[]', fact_suggestions_job_id: null,
-      facts_status: 'unconfirmed' as const, revision: 1, created_at: index, updated_at: index,
+      id: `property-${String(index).padStart(4, '0')}`, organisation_id: 'org-a', address: `${index} Main Street`,
+      status: 'draft' as const, fact_suggestions_job_id: null, facts_status: 'unconfirmed' as const,
+      revision: 1, updated_at: index,
     }));
     let calls = 0;
     env.CRM = { fetch: async (request: Request) => {
       calls += 1;
+      expect(new URL(request.url).pathname).toBe('/crm/v1/operations/property.marketing.workflow.list');
       expect(request.headers.get('x-crm-agency-id')).toBe('org-a');
       expect(request.headers.get('x-crm-user-id')).toBe('alice');
       const body = await request.json() as { input: { after?: string; limit?: number } };

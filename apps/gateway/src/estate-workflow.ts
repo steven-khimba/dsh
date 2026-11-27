@@ -1,4 +1,4 @@
-import { crmPropertyList, crmPropertyPageMaximum, type CrmPropertyRow } from './crm-property-store.js';
+import { crmPropertyPageMaximum, crmPropertyWorkflowList, type CrmPropertyWorkflowRow } from './crm-property-store.js';
 import { socialVideoFamilySql } from './social-video.js';
 import type { Env } from './types.js';
 import type { ServerTiming } from './server-timing.js';
@@ -104,7 +104,7 @@ export function estateWorkflowMatches(filter: string | undefined, row: EstateWor
   return state === filter;
 }
 
-export async function estateWorkflowRows(env: Env, organisationId: string, properties: readonly CrmPropertyRow[]) {
+export async function estateWorkflowRows(env: Env, organisationId: string, properties: readonly CrmPropertyWorkflowRow[]) {
   const result = new Map<string, EstateWorkflowRow>();
   if (!properties.length) return result;
   const ids = JSON.stringify(properties.map(property => property.id));
@@ -179,7 +179,7 @@ export async function estateTodayAttention(env: Env, organisationId: string, use
   // workflow state. Until that join has an owning server-side projection, one bounded
   // catalogue page is an explicitly partial preview rather than a falsely global rank.
   const measure = <T>(name: string, operation: () => Promise<T>) => timing?.measure(name, operation) ?? operation();
-  const page = await measure('today_crm', () => crmPropertyList(
+  const page = await measure('today_crm', () => crmPropertyWorkflowList(
     env, { organisationId, userId }, { limit: estateTodayAttentionCatalogueLimit },
   ));
   const properties = page.properties;

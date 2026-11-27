@@ -148,6 +148,39 @@ describe('ordered durable sessions', () => {
     const db = database(); const store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
     expect(() => store.append('a', [{ seq: 0 }, { seq: 1, text: 'x'.repeat(600000) }])).toThrow(); expect(store.readEvents('a')).toEqual([]);
   });
+  it('reserves one aggregate quota change and inserts a maximum batch within SQLite binding limits', () => {
+    const db = database();
+    const insertBindings: number[] = [];
+    let quotaReservations = 0;
+    const storage = {
+      ...db.storage,
+      sql: { exec: (query: string, ...bindings: any[]) => {
+        if (query.startsWith('INSERT INTO office_events')) insertBindings.push(bindings.length);
+        if (query.startsWith('UPDATE office_metadata_quota SET bytes=MAX')) quotaReservations += 1;
+        return db.storage.sql.exec(query, ...bindings);
+      } },
+    };
+    const store = new WorkspaceStore(storage as any); store.createSession({ header: { id: 'a' } });
+    insertBindings.length = 0;
+    quotaReservations = 0;
+
+    const events = Array.from({ length: 1000 }, (_, seq) => ({ seq, type: 'message', data: { text: String(seq) } }));
+    expect(store.append('a', events)?.eventCount).toBe(1000);
+    expect(insertBindings).toHaveLength(32);
+    expect(insertBindings.every(count => count <= 96 && count % 3 === 0)).toBe(true);
+    expect(quotaReservations).toBe(1);
+    expect(store.readEvents('a')).toEqual(events);
+  });
+  it('rolls back append state when an aggregate quota reservation fails', () => {
+    const db = database(); const store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } });
+    db.raw.prepare('UPDATE office_metadata_quota SET bytes=? WHERE id=1').run(256 * 1024 * 1024 - 1);
+    const before = Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes);
+
+    expect(() => store.append('a', [{ seq: 0, type: 'message' }, { seq: 1, type: 'message' }])).toThrow('storage limit');
+    expect(store.readEvents('a')).toEqual([]);
+    expect(store.session('a')?.eventCount).toBe(0);
+    expect(Number(db.raw.prepare('SELECT bytes FROM office_metadata_quota WHERE id=1').get()!.bytes)).toBe(before);
+  });
   it('prevents deleted history from being recreated by a stale runtime', () => {
     const db = database(); const store = new WorkspaceStore(db.storage as any); store.createSession({ header: { id: 'a' } }); store.deleteSession('a');
     expect(store.session('a')).toBeNull(); expect(() => store.createSession({ header: { id: 'a' } })).toThrow('deleted'); expect(() => store.append('a', [{ seq: 0 }])).toThrow();
@@ -181,6 +214,36 @@ describe('ordered durable sessions', () => {
       { header: { id: 'c', createdAt: 30 }, inheritedEventCount: 0, eventCount: 1, revision: '1', title: 'Current title' },
     ]);
     expect(executions).toBe(1);
+  });
+  it('additively installs event indexes and uses them for title and replacement lookups', () => {
+    const db = database();
+    new WorkspaceStore(db.storage as any);
+    db.raw.exec('DROP INDEX office_event_titles; DROP INDEX office_event_replacements');
+    const store = new WorkspaceStore(db.storage as any);
+    store.createSession({ header: { id: 'a' } });
+    store.append('a', [
+      { seq: 0, type: 'session/title', data: { title: 'Earlier title' } },
+      { seq: 1, type: 'message' },
+      { seq: 2, type: 'session/title', data: { title: 42 } },
+      { seq: 3, type: 'message' },
+      { seq: 4, surfaceOp: { op: 'replace', startSeq: 1, endSeq: 3 } },
+    ]);
+
+    const indexes = db.raw.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'office_event_%' ORDER BY name").all();
+    expect(indexes).toEqual([{ name: 'office_event_replacements' }, { name: 'office_event_titles' }]);
+    const titlePlan = db.raw.prepare(`EXPLAIN QUERY PLAN SELECT event FROM office_events
+      WHERE session_id=? AND json_extract(event,'$.type')='session/title' ORDER BY seq DESC LIMIT 1`).all('a');
+    const replacementPlan = db.raw.prepare(`EXPLAIN QUERY PLAN
+      SELECT json_extract(event,'$.surfaceOp.startSeq') AS start, json_extract(event,'$.surfaceOp.endSeq') AS end
+      FROM office_events WHERE session_id=? AND seq>? AND json_extract(event,'$.surfaceOp.op')='replace'
+        AND json_type(event,'$.surfaceOp.startSeq')='integer' AND json_type(event,'$.surfaceOp.endSeq')='integer'
+        AND start BETWEEN 0 AND ? AND end>=? AND end>=start AND end<seq ORDER BY start`).all('a', 1, 3, 1);
+    expect(titlePlan.some(row => String(row.detail).includes('office_event_titles'))).toBe(true);
+    expect(replacementPlan.some(row => String(row.detail).includes('office_event_replacements'))).toBe(true);
+    expect(store.sessionSummary('a')?.title).toBe('Untitled conversation');
+    expect([...store.replacedMessageSequences('a', [0, 1, 2, 3])]).toEqual([1, 2, 3]);
+    db.raw.exec('DROP INDEX office_event_titles; CREATE INDEX office_event_titles ON office_events(seq)');
+    expect(() => new WorkspaceStore(db.storage as any)).toThrow('event index is incompatible');
   });
   it('removes deleted conversation references while preserving the workspace and other conversations', () => {
     const store = new WorkspaceStore(database().storage as any);

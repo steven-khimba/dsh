@@ -222,7 +222,9 @@ describe('workspace lifecycle races', () => {
     timeout.mockRestore();
   });
   it('records non-overlapping cold-start stage durations once for a shared launch', async () => {
-    const { workspace } = await fixture();
+    const { workspace, request, env } = await fixture();
+    env.TRACE_ARCHIVE = {} as R2Bucket;
+    await request('/sessions', { header: { id: 'recovering', createdAt: 1 } });
     vi.spyOn(workspace as any, 'getState').mockResolvedValue({ status: 'stopped' });
     let clock = 0;
     const performanceNow = vi.spyOn(performance, 'now').mockImplementation(() => clock);
@@ -232,7 +234,11 @@ describe('workspace lifecycle races', () => {
       return originalRecord();
     });
     const diagnostic = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(workspace as any, 'traces').mockResolvedValue({
+      recoverInterruptedRequests: vi.fn(async () => { clock += 13; }),
+    });
     Object.assign(workspace, {
+      scheduleTraceDrain: vi.fn().mockResolvedValue(undefined),
       startAndWaitForPorts: vi.fn(async () => { clock += 30; }),
       checkpointRuntime: vi.fn(async () => { clock += 42; return new Response('ready'); }),
     });
@@ -245,13 +251,68 @@ describe('workspace lifecycle races', () => {
       .map(([message]) => JSON.parse(String(message)) as Record<string, unknown>)
       .filter(event => event.event === 'workspace_start_terminal');
     expect(events).toEqual([{
-      event: 'workspace_start_terminal', outcome: 'success', mode: 'cold', totalMs: 89,
-      preparationMs: 17, containerMs: 30, nativeReadyMs: 42,
+      event: 'workspace_start_terminal', outcome: 'success', mode: 'cold', totalMs: 102,
+      preparationMs: 30, containerMs: 30, nativeReadyMs: 42,
     }]);
     expect(Number(events[0]!.preparationMs) + Number(events[0]!.containerMs) + Number(events[0]!.nativeReadyMs))
       .toBe(events[0]!.totalMs);
     diagnostic.mockRestore();
     performanceNow.mockRestore();
+  });
+  it('bounds trace recovery and completes every session before cold container startup', async () => {
+    const { workspace, request, env } = await fixture();
+    env.TRACE_ARCHIVE = {} as R2Bucket;
+    for (let index = 0; index < 6; index += 1) {
+      await request('/sessions', { header: { id: `session-${index}`, createdAt: index } });
+    }
+    vi.spyOn(workspace as any, 'getState').mockResolvedValue({ status: 'stopped' });
+    const events: string[] = [];
+    let activeRecoveries = 0;
+    let maximumRecoveries = 0;
+    let firstRecovery = true;
+    let releaseRecoveries!: () => void;
+    const recoveriesHeld = new Promise<void>(resolve => { releaseRecoveries = resolve; });
+    const recoverInterruptedRequests = vi.fn(async (sessionId: string) => {
+      events.push(`recover:${sessionId}:start`);
+      activeRecoveries += 1;
+      maximumRecoveries = Math.max(maximumRecoveries, activeRecoveries);
+      try {
+        if (firstRecovery) {
+          firstRecovery = false;
+          throw new Error('session recovery unavailable');
+        }
+        await recoveriesHeld;
+      } finally {
+        activeRecoveries -= 1;
+        events.push(`recover:${sessionId}:end`);
+      }
+    });
+    vi.spyOn(workspace as any, 'traces').mockResolvedValue({ recoverInterruptedRequests });
+    const scheduleTraceDrain = vi.fn(async () => { events.push('trace-drain'); });
+    vi.spyOn(workspace, 'purgeDeleted').mockImplementation(async () => { events.push('purge'); });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const start = vi.fn(async () => { events.push('container-start'); });
+    Object.assign(workspace, {
+      scheduleTraceDrain,
+      startAndWaitForPorts: start,
+      checkpointRuntime: vi.fn().mockResolvedValue(new Response('ready')),
+    });
+
+    const launch = workspace.launch();
+    await vi.waitFor(() => expect(recoverInterruptedRequests).toHaveBeenCalledTimes(5));
+
+    expect(maximumRecoveries).toBe(4);
+    expect(activeRecoveries).toBe(4);
+    expect(start).not.toHaveBeenCalled();
+    releaseRecoveries();
+    await expect(launch).resolves.toBeUndefined();
+
+    expect(recoverInterruptedRequests).toHaveBeenCalledTimes(6);
+    expect(warning).toHaveBeenCalledOnce();
+    expect(warning).toHaveBeenCalledWith(JSON.stringify({ event: 'trace_recovery_pending' }));
+    expect(events.filter(event => event.endsWith(':end'))).toHaveLength(6);
+    expect(events.slice(-3)).toEqual(['trace-drain', 'purge', 'container-start']);
+    warning.mockRestore();
   });
   it('warms in the Durable Object lifetime without waiting and coalesces an overlapping launch', async () => {
     const { workspace } = await fixture();

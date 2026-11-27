@@ -15,6 +15,8 @@ export interface CrmPropertyRow {
   facts_status: 'unconfirmed' | 'confirmed' | 'conflicted'; revision: number; created_at: number; updated_at: number;
   archive_blocked_reason?: string | null;
 }
+export type CrmPropertyWorkflowRow = Pick<CrmPropertyRow,
+  'id' | 'organisation_id' | 'address' | 'status' | 'fact_suggestions_job_id' | 'facts_status' | 'revision' | 'updated_at'>;
 export interface CrmPropertyInput {
   address: string; category?: CrmPropertyCategory | null; marketingType: 'sale' | 'letting'; isAuction?: boolean;
   price?: number | null; priceQualifier?: string | null; bedrooms?: number | null; bathrooms?: number | null;
@@ -48,8 +50,21 @@ const propertyProjection = z.object({
   created_at: z.number().int().nonnegative(),
   updated_at: z.number().int().nonnegative(),
 });
+const propertyWorkflowProjection = z.object({
+  id: propertyIdentifier,
+  organisation_id: propertyIdentifier,
+  address: z.string(),
+  status: z.enum(['draft', 'facts_confirmed', 'campaign_ready', 'approved', 'archived']),
+  fact_suggestions_job_id: propertyIdentifier.nullable(),
+  facts_status: z.enum(['unconfirmed', 'confirmed', 'conflicted']),
+  revision: z.number().int().positive(),
+  updated_at: z.number().int().nonnegative(),
+});
 export const crmPropertyPageMaximum = 32;
 const propertyPage = z.object({ properties: z.array(propertyProjection).max(crmPropertyPageMaximum), next: propertyIdentifier.nullable() });
+const propertyWorkflowPage = z.object({
+  properties: z.array(propertyWorkflowProjection).max(crmPropertyPageMaximum), next: propertyIdentifier.nullable(),
+});
 const maximumPropertyErrorResponseBytes = 64 * 1024;
 const maximumPropertyResponseBytes = 2 * 1024 * 1024;
 // CRM permits 64 KiB of facts JSON and 128 KiB of suggestions JSON per row.
@@ -124,6 +139,18 @@ export async function crmPropertyList(env: Pick<Env, 'CRM'>, actor: CrmPropertyA
   input: { query?: string; after?: string; limit?: number; type?: 'sale' | 'letting' | 'auction';
     category?: CrmPropertyCategory; status?: CrmPropertyRow['status'] } = {}) {
   const parsed = propertyPage.safeParse(await operation(env, actor, 'property.marketing.list', {
+    ...input, limit: Math.min(input.limit ?? crmPropertyPageMaximum, crmPropertyPageMaximum),
+  }));
+  if (!parsed.success || parsed.data.properties.some(property => property.organisation_id !== actor.organisationId)) {
+    invalidPropertyResponse();
+  }
+  return parsed.data;
+}
+
+export async function crmPropertyWorkflowList(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor,
+  input: { query?: string; after?: string; limit?: number; type?: 'sale' | 'letting' | 'auction';
+    category?: CrmPropertyCategory; status?: CrmPropertyRow['status'] } = {}) {
+  const parsed = propertyWorkflowPage.safeParse(await operation(env, actor, 'property.marketing.workflow.list', {
     ...input, limit: Math.min(input.limit ?? crmPropertyPageMaximum, crmPropertyPageMaximum),
   }));
   if (!parsed.success || parsed.data.properties.some(property => property.organisation_id !== actor.organisationId)) {

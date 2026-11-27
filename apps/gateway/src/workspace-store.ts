@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
+import { encodeWorkspaceEvents, ensureSqliteIndexes, ensureWorkspaceEventIndexes, insertWorkspaceEvents, MAX_WORKSPACE_EVENT_BYTES } from './workspace-event-storage.js';
 import { TODO_RECEIPT_CREATED_INDEX_SQL, TODO_RECEIPT_CREATED_SQL, TODO_RECEIPT_DOMAIN_SQL, TODO_RECEIPT_EXPIRY_SQL, TODO_RECEIPT_INDEX_SQL } from './todo-receipts.js';
 
 export interface SqlExecutor { exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[] }; }
@@ -33,7 +34,8 @@ const metadataAccountingKey = 'workspace:metadata-quota:version';
 const metadataAccountingVersion = 1;
 const MAX_PROMPT_RECEIPTS = 100_000;
 const MAX_STORAGE_UNITS = 64;
-const utf8Bytes = (value: string | null | undefined): number => value === null || value === undefined ? 0 : new TextEncoder().encode(value).length;
+const textEncoder = new TextEncoder();
+const utf8Bytes = (value: string | null | undefined): number => value === null || value === undefined ? 0 : textEncoder.encode(value).length;
 const parseJson = (value: string): unknown => JSON.parse(value) as unknown;
 const emptyRecord = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
 const object = (value: unknown): Record<string, unknown> | undefined =>
@@ -249,6 +251,7 @@ export class WorkspaceStore {
       if (!columns.has(name)) this.db.sql.exec(`ALTER TABLE office_sessions ADD COLUMN ${name} ${declaration}`);
     }
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_events (session_id TEXT NOT NULL,seq INTEGER NOT NULL,event TEXT NOT NULL,PRIMARY KEY(session_id,seq))');
+    ensureWorkspaceEventIndexes(db.sql);
     db.sql.exec("CREATE TABLE IF NOT EXISTS office_prompt_receipts (session_id TEXT NOT NULL,request_id TEXT NOT NULL,fingerprint TEXT NOT NULL,owner TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','complete')),status INTEGER,response TEXT,content_type TEXT,claimed_at INTEGER,PRIMARY KEY(session_id,request_id))");
     const receiptColumns = new Set(this.db.sql.exec<{ name: string }>('PRAGMA table_info(office_prompt_receipts)').toArray().map(row => row.name));
     if (!receiptColumns.has('claimed_at')) this.db.sql.exec('ALTER TABLE office_prompt_receipts ADD COLUMN claimed_at INTEGER');
@@ -257,12 +260,8 @@ export class WorkspaceStore {
     // Additively index only existing To-Do receipt records. A guarded JSON
     // expression permits historical malformed values and supports bounded GC
     // even when the workspace metadata quota is completely full.
-    const normaliseIndex = (value: string) => value.replace(/\bIF\s+NOT\s+EXISTS\b/iu, '').replace(/\s+/gu, ' ').trim().toLowerCase();
-    for (const [name, declaration] of [['office_todo_receipt_expiry', TODO_RECEIPT_INDEX_SQL], ['office_todo_receipt_created', TODO_RECEIPT_CREATED_INDEX_SQL]] as const) {
-      db.sql.exec(declaration);
-      const storedIndex = db.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type='index' AND name=?", name).toArray()[0]?.sql;
-      if (storedIndex === undefined || normaliseIndex(storedIndex) !== normaliseIndex(declaration)) throw new Error('Workspace To-Do receipt index is incompatible.');
-    }
+    ensureSqliteIndexes(db.sql, [['office_todo_receipt_expiry', TODO_RECEIPT_INDEX_SQL],
+      ['office_todo_receipt_created', TODO_RECEIPT_CREATED_INDEX_SQL]], 'Workspace To-Do receipt index is incompatible.');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_tombstones (kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(kind,id))');
     db.sql.exec('CREATE TABLE IF NOT EXISTS office_metadata_quota (id INTEGER PRIMARY KEY CHECK(id=1),bytes INTEGER NOT NULL)');
     if (db.kv?.get(metadataAccountingKey) === metadataAccountingVersion
@@ -769,26 +768,27 @@ export class WorkspaceStore {
       if (!events.length) return stored;
       const first = events[0]!.seq;
       for (let i = 0; i < events.length; i++) if (events[i]!.seq !== first + i) throw new Error('Non-contiguous session events');
+      const encoded = encodeWorkspaceEvents(events);
       // A lost HTTP response may retry an already committed prefix. New
       // presentation events are reserved for the exact-byte atomic command.
+      let offset = 0;
       if (first < stored.eventCount) {
         const overlap = Math.min(stored.eventCount - first, events.length);
         const previous = this.readEvents(id, first, overlap);
-        if (previous.length !== overlap || previous.some((v, i) => JSON.stringify(v) !== JSON.stringify(events[i]))) throw new Error('Session history conflict');
-        events.splice(0, overlap);
-        if (!events.length) return stored;
+        if (previous.length !== overlap || previous.some((value, index) => JSON.stringify(value) !== encoded[index]!.json)) throw new Error('Session history conflict');
+        offset = overlap;
+        if (offset === events.length) return stored;
       }
-      if (events[0]!.seq !== stored.eventCount) throw new Error('Session sequence gap');
-      if (events.some(item => (item as { type?: unknown }).type === 'deliverables/presented')) {
+      const pending = encoded.slice(offset);
+      if (pending[0]!.item.seq !== stored.eventCount) throw new Error('Session sequence gap');
+      if (pending.some(({ item }) => (item as { type?: unknown }).type === 'deliverables/presented')) {
         throw new Error('Presented results require the exact-byte presentation command');
       }
-      if (stored.eventCount + events.length > 50000) throw new Error('Conversation event limit reached. Start a new conversation');
-      for (const item of events) {
-        const json = JSON.stringify(item); if (new TextEncoder().encode(json).length > 512 * 1024) throw new Error('Session event is too large');
-        this.reserveMetadata(new TextEncoder().encode(json).length);
-        this.db.sql.exec('INSERT INTO office_events VALUES(?,?,?)', id, item.seq, json);
-      }
-      this.db.sql.exec('UPDATE office_sessions SET next_seq=? WHERE id=?', stored.eventCount + events.length, id);
+      if (stored.eventCount + pending.length > 50000) throw new Error('Conversation event limit reached. Start a new conversation');
+      if (pending.some(item => item.bytes > MAX_WORKSPACE_EVENT_BYTES)) throw new Error('Session event is too large');
+      this.reserveMetadata(pending.reduce((total, item) => total + item.bytes, 0));
+      insertWorkspaceEvents(this.db.sql, id, pending);
+      this.db.sql.exec('UPDATE office_sessions SET next_seq=? WHERE id=?', stored.eventCount + pending.length, id);
       return this.session(id);
     });
   }

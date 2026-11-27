@@ -20,7 +20,7 @@ import { validateTodoSources, type TodoSource } from './todo-sources.js';
 import { resolveTodoWorkspaceSource, todoMessagePageResponse } from './todo-workspace-sources.js';
 import { readNativeConversationHistory } from './native-workspace-history.js';
 import { readOwnedNativeConversationResult, type NativeConversationResultInput } from './native-workspace-results.js';
-import { nativeConversationSse } from './native-workspace-stream.js';
+import { nativeConversationSse, readNativeStreamWorkspace } from './native-workspace-stream.js';
 import { activePromptAuthority, claimPromptReceipt, nativePromptInput, nativePromptNamespace, submitThroughPromptBridge,
   nativeWorkspaceAccessActive, nativeWorkspaceAuthorised, type NativePromptInput } from './native-prompt.js';
 import { nativeError } from './native-errors.js';
@@ -314,10 +314,14 @@ export class Workspace extends WorkspaceVoiceRuntime {
       || !Number.isSafeInteger(accessExpiresAt) || accessExpiresAt <= now()) {
       return nativeError(400, 'Invalid conversation stream request');
     }
-    const workspace = await this.record().catch(() => null);
-    if (!workspace || !await nativeWorkspaceAccessActive(this.env, workspace, sessionHash, accessHash)) {
-      return nativeError(401, 'Sign in to continue');
-    }
+    const readAuthority = () => readNativeStreamWorkspace(this.env, this.ctx.storage, sessionHash, accessHash);
+    const workspace = await readAuthority();
+    if (!workspace) return nativeError(401, 'Sign in to continue');
+    const authorised = async () => {
+      const current = await readAuthority();
+      return current?.id === workspace.id && current.user_id === workspace.user_id
+        && current.organisation_id === workspace.organisation_id;
+    };
     const session = this.store.session(conversationId);
     if (!session || session.header.origin === 'subagent' || session.header.blank === true
       || isLiveVoiceIdentity(conversationId)) return nativeError(404, 'Conversation is unavailable');
@@ -326,7 +330,7 @@ export class Workspace extends WorkspaceVoiceRuntime {
     }
     await this.launch();
     if (this.stopping || this.deleting || this.maintenanceOperations
-      || !await nativeWorkspaceAccessActive(this.env, workspace, sessionHash, accessHash)) {
+      || !await authorised()) {
       return nativeError(401, 'Sign in to continue');
     }
     const upstream = await this.containerFetch(new Request('http://office.internal/__office/native-session-follow', {
@@ -336,11 +340,6 @@ export class Workspace extends WorkspaceVoiceRuntime {
       await upstream.body?.cancel();
       return nativeError(503, 'Conversation updates are unavailable');
     }
-    const authorised = async () => {
-      const current = await this.record().catch(() => null);
-      return current?.id === workspace.id
-        && await nativeWorkspaceAccessActive(this.env, workspace, sessionHash, accessHash);
-    };
     return nativeConversationSse(upstream.webSocket, {
       conversationId,
       accessExpiresAt,

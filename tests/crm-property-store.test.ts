@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { crmPropertyGet, crmPropertyList, crmPropertyPageMaximum } from '../apps/gateway/src/crm-property-store.js';
+import {
+  crmPropertyGet, crmPropertyList, crmPropertyPageMaximum, crmPropertyWorkflowList,
+} from '../apps/gateway/src/crm-property-store.js';
 
 const actor = { organisationId: 'org-a', userId: 'alice' };
 
@@ -46,5 +48,28 @@ describe('CRM property response limits', () => {
     const result = await crmPropertyList({ CRM: { fetch } } as never, actor, { limit: 200 });
     expect(result.properties).toHaveLength(crmPropertyPageMaximum);
     expect(result.next).toBe('property-next');
+  });
+
+  it('uses the explicit compact workflow contract and retains agency-scope validation', async () => {
+    const fetch = vi.fn(async (request: Request) => {
+      expect(new URL(request.url).pathname).toBe('/crm/v1/operations/property.marketing.workflow.list');
+      expect(request.headers.get('x-crm-agency-id')).toBe(actor.organisationId);
+      expect(await request.json()).toEqual({ input: { limit: crmPropertyPageMaximum } });
+      return Response.json({ result: { properties: [{
+        id: 'property-1', organisation_id: actor.organisationId, address: '1 Main Street', status: 'draft',
+        fact_suggestions_job_id: null, facts_status: 'unconfirmed', revision: 3, updated_at: 10,
+      }], next: null } });
+    });
+    const result = await crmPropertyWorkflowList({ CRM: { fetch } } as never, actor, { limit: 200 });
+    expect(result.properties).toEqual([{ id: 'property-1', organisation_id: actor.organisationId,
+      address: '1 Main Street', status: 'draft', fact_suggestions_job_id: null,
+      facts_status: 'unconfirmed', revision: 3, updated_at: 10 }]);
+
+    const wrongAgency = vi.fn(async () => Response.json({ result: { properties: [{
+      id: 'property-1', organisation_id: 'org-b', address: '1 Main Street', status: 'draft',
+      fact_suggestions_job_id: null, facts_status: 'unconfirmed', revision: 3, updated_at: 10,
+    }], next: null } }));
+    await expect(crmPropertyWorkflowList({ CRM: { fetch: wrongAgency } } as never, actor))
+      .rejects.toMatchObject({ status: 502 });
   });
 });

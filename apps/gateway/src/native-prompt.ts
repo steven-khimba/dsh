@@ -44,17 +44,34 @@ export async function activePromptAuthority(store: WorkspaceStore, sessionId: st
   return parsed.success && parsed.data.sessionId === sessionId ? { ...parsed.data, requestId } : undefined;
 }
 
+const nativeWorkspaceSession = `FROM sessions s
+  JOIN memberships m ON m.organisation_id=s.organisation_id AND m.user_id=s.user_id
+  JOIN organisations o ON o.id=m.organisation_id AND o.deleted_at IS NULL`;
+const activeNativeWorkspaceSession = `s.token_kind='ios' AND s.token_hash=?
+  AND m.status='active' AND m.role IN ('owner','admin','member') AND s.expires_at>? AND s.absolute_expires_at>?
+  AND (? IS NULL OR (s.access_hash=? AND s.access_expires_at>?))`;
+
+function nativeWorkspaceSessionBindings(sessionHash: string, accessHash?: string) {
+  const time = now();
+  return [sessionHash, time, time, accessHash ?? null, accessHash ?? null, time];
+}
+
 export async function nativeWorkspaceAccessActive(env: Env, workspace: WorkspaceRecord, sessionHash: string, accessHash?: string): Promise<boolean> {
   if (!nativeOrganisationEnabled(env, workspace.organisation_id)) return false;
-  const time = now();
-  const live = await env.DB.prepare(`SELECT s.token_hash FROM sessions s
-    JOIN memberships m ON m.organisation_id=s.organisation_id AND m.user_id=s.user_id
-    JOIN organisations o ON o.id=m.organisation_id AND o.deleted_at IS NULL
-    WHERE s.token_kind='ios' AND s.token_hash=? AND s.user_id=? AND s.organisation_id=?
-      AND m.status='active' AND m.role IN ('owner','admin','member') AND s.expires_at>? AND s.absolute_expires_at>?
-      AND (? IS NULL OR (s.access_hash=? AND s.access_expires_at>?))`)
-    .bind(sessionHash, workspace.user_id, workspace.organisation_id, time, time, accessHash ?? null, accessHash ?? null, time).first();
+  const live = await env.DB.prepare(`SELECT s.token_hash ${nativeWorkspaceSession}
+    WHERE ${activeNativeWorkspaceSession} AND s.user_id=? AND s.organisation_id=?`)
+    .bind(...nativeWorkspaceSessionBindings(sessionHash, accessHash), workspace.user_id, workspace.organisation_id).first();
   return Boolean(live);
+}
+
+export async function readNativeWorkspaceAccess(
+  env: Env, workspaceId: string, sessionHash: string, accessHash: string,
+): Promise<WorkspaceRecord | null> {
+  const row = await env.DB.prepare(`SELECT w.* ${nativeWorkspaceSession}
+    JOIN workspaces w ON w.user_id=s.user_id AND w.organisation_id=s.organisation_id
+    WHERE ${activeNativeWorkspaceSession} AND w.id=? AND w.deleted_at IS NULL`)
+    .bind(...nativeWorkspaceSessionBindings(sessionHash, accessHash), workspaceId).first<WorkspaceRecord>();
+  return row && nativeOrganisationEnabled(env, row.organisation_id) ? row : null;
 }
 
 export async function nativeWorkspaceAuthorised(env: Env, workspace: WorkspaceRecord, sessionHash: string, accessHash?: string): Promise<boolean> {
