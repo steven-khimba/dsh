@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { liveVoiceWorkflow, liveVoiceWorkflows } from '@dsh-office/hosted-office/live-voice-workflows';
-import { CHAT_HISTORY_VOICE_TOOL, greetingResponse, HANG_UP_VOICE_TOOL, NAVIGATION_VOICE_TOOL, parseRealtimeVoiceEvent, REALTIME_VOICE_URL, sendRealtimeToolOutput, sessionUpdate, START_VALUATION_VOICE_TOOL, WORKSPACE_STATUS_VOICE_TOOL, WORKSPACE_VOICE_TOOL, type RealtimeVoiceEvent, type RealtimeVoiceOutput } from './live-voice-realtime.js';
+import { ANSWER_VALUATION_VOICE_TOOL, CHAT_HISTORY_VOICE_TOOL, greetingResponse, HANG_UP_VOICE_TOOL, NAVIGATION_VOICE_TOOL, parseRealtimeVoiceEvent, REALTIME_VOICE_URL, sendRealtimeToolOutput, sessionUpdate, START_VALUATION_VOICE_TOOL, WORKSPACE_STATUS_VOICE_TOOL, WORKSPACE_VOICE_TOOL, valuationVoiceTools, type RealtimeVoiceEvent, type RealtimeVoiceOutput } from './live-voice-realtime.js';
 import { configureVoiceProvider, openProviderSocket, providerFailureCode, voiceStartup } from './live-voice-startup.js';
 import { MAX_ACTIVE_MS, MAX_DRAIN_MS, IDLE_MS, AUTHORITY_MS, MAX_TURNS, MAX_COMMIT_ATTEMPTS, MAX_PENDING_COMMITS, MAX_SPEECH_BYTES, MAX_GREETING_BYTES, MAX_CONTEXT_ITEMS, MAX_PLAYBACK_SEGMENTS, PROVIDER_COMMIT_MS, PROVIDER_RESPONSE_IDLE_MS, PROVIDER_RESPONSE_MAX_MS, PROVIDER_WATCHDOG_REFRESH_MS, WORKSPACE_AUDIO_REPLY_CHARS, TRANSCRIPT_GRACE_MS, MAX_HANG_UP_PLAYBACK_MS, buildAddressChoiceTurn, encodeAudio, makeAddressReview, parseLiveVoiceClientEvent, validLiveVoiceAudioFrame, type AcceptedTurn, type ActiveGreeting, type ActiveTurn, type AddressChoiceEvent, type ClientEvent, type LiveVoiceConnectionOptions, type LiveVoiceEvent, type PendingCommit, type Playback, type TurnOutcome, type VoiceEndTrigger } from './live-voice-protocol.js';
 import { MAX_DAILY_ADMISSIONS } from './live-voice-admission.js';
@@ -8,7 +8,7 @@ import { LiveVoiceTranscriptCapture } from './live-voice-transcript-capture.js';
 import { LiveVoiceToolWait, logBackgroundWorkspaceResult, logLiveVoiceTurn } from './live-voice-tool-wait.js';
 import { HISTORY_SPOKEN_RESULT, LiveVoiceWorkspaceUpdates, normaliseLiveVoiceRuntimeReply, WORKSPACE_SPOKEN_RESULT, type WorkspaceResult } from './live-voice-workspace-updates.js';
 import { voiceChatHistoryRequest } from './live-voice-chat-history.js';
-import { voiceValuationIntake } from './live-voice-valuation-job.js';
+import { prepareVoiceValuationIntake, type VoicePropertyLookup } from './live-voice-valuation-job.js';
 import { confirmVoiceEircodeAddress, prepareVoiceWorkspaceRequest } from './live-voice-workspace-request.js';
 
 export { liveVoiceEnabled, liveVoiceWorkletResponse, liveVoiceWorkspaceSurface } from './live-voice-surface.js';
@@ -45,7 +45,7 @@ export class LiveVoiceConnection {
   private commitItems = new Set<string>();
   private ignoredProviderErrors = new Set<string>();
   private activeTurn?: ActiveTurn;
-  private lastCheckedEircode?: string;
+  private lastCheckedProperty?: VoicePropertyLookup;
   private greeting?: ActiveGreeting;
   private queuedTurns: AcceptedTurn[] = [];
   private contextTurns: string[][] = [];
@@ -466,7 +466,7 @@ export class LiveVoiceConnection {
     if (this.pendingCommits.length + this.queuedTurns.length + this.detachedToolWork.size >= MAX_PENDING_COMMITS - (this.activeTurn ? 1 : 0))
       return this.fail('Please wait for the current voice tasks to finish.');
     this.clearAddressReview();
-    if (input.addressChoice === 'correct') this.lastCheckedEircode = undefined;
+    if (input.addressChoice === 'correct') this.lastCheckedProperty = undefined;
     const { commit, message, transcriptText } = buildAddressChoiceTurn(input.addressChoice, ++this.commitAttempts);
     this.workspaceUpdates?.pauseAnnouncement();
     this.provider.send(JSON.stringify(message));
@@ -506,7 +506,8 @@ export class LiveVoiceConnection {
       type: 'response.create', event_id: commandId,
       response: {
         metadata: { voice_turn: commandId },
-        input: [...this.contextTurns.flat(), ...turn.items].map(id => ({ type: 'item_reference', id })),
+        input: [...[...this.contextTurns.flat(), ...turn.items].map(id => ({ type: 'item_reference', id })),
+          ...(turn.continuation ? [] : this.workspaceUpdates?.valuationResponseInput() ?? [])],
         ...(turn.addressCorrection ? { tool_choice: 'none', instructions: 'Ask exactly “What’s the correct address or Eircode?”' } : turn.continuation ? {
           tool_choice: 'none',
           instructions: turn.toolRoute === 'history' ? HISTORY_SPOKEN_RESULT : turn.toolRoute === 'navigation'
@@ -593,7 +594,7 @@ export class LiveVoiceConnection {
     }
     const history = tool.name === CHAT_HISTORY_VOICE_TOOL.name && this.options.runtime.chatHistory;
     if (!history && tool.name !== WORKSPACE_VOICE_TOOL.name && tool.name !== NAVIGATION_VOICE_TOOL.name
-      && !(this.supportsValuationJobs && tool.name === START_VALUATION_VOICE_TOOL.name)) {
+      && !(this.supportsValuationJobs && valuationVoiceTools.some(candidate => candidate.name === tool.name))) {
       return this.failTurn(turn);
     }
     if (history) turn.historyContextStart = turn.items.length;
@@ -634,10 +635,12 @@ export class LiveVoiceConnection {
     try {
       const input: unknown = JSON.parse(tool.arguments);
       if (tool.name === START_VALUATION_VOICE_TOOL.name) {
-        const intake = voiceValuationIntake.parse(input);
+        const intake = prepareVoiceValuationIntake(input, this.lastCheckedProperty);
         const valuationJob = await this.options.runtime.startValuation!({ voiceId: this.voiceId, turnId: turn.id, intake });
         if (this.state === 'active' && this.canDeliverTool(turn)) this.updates.trackValuation(valuationJob, turn.id, turn.index);
         result = { valuationJob };
+      } else if (tool.name === ANSWER_VALUATION_VOICE_TOOL.name) {
+        result = await this.updates.submitSpokenValuationAnswers(input);
       } else if (turn.toolRoute === 'history') {
         const request = voiceChatHistoryRequest.parse(input);
         result = { chatHistory: await this.options.runtime.chatHistory!({ voiceId: this.voiceId, request }) };
@@ -652,8 +655,9 @@ export class LiveVoiceConnection {
         this.send({ type: 'reply', handoffs: [liveVoiceWorkflow(workflow)] });
         result = { answer: 'The requested screen is available from the on-screen link.', reviewOnScreen: true };
       } else {
-        const prepared = prepareVoiceWorkspaceRequest(input, this.lastCheckedEircode);
+        const prepared = prepareVoiceWorkspaceRequest(input, this.lastCheckedProperty?.eircode);
         if ('eircode' in prepared) {
+          this.lastCheckedProperty = undefined;
           const lookup = turn.addressLookup = new AbortController();
           const authorised = await this.options.authorised().catch(() => false);
           if (!this.canDeliverTool(turn)) return;
@@ -681,7 +685,8 @@ export class LiveVoiceConnection {
     }
     if (!this.provider) return this.settleTurn(turn, 'failed');
     if (turn.toolRoute === 'history' && (turn.interrupted || this.state !== 'active')) return this.settleTurn(turn, 'interrupted');
-    if (result.validatedEircode) this.lastCheckedEircode = result.validatedEircode;
+    if (result.eircodeCorrection) this.lastCheckedProperty = undefined;
+    if (result.validatedEircode) this.lastCheckedProperty = { eircode: result.validatedEircode, address: result.verifiedAddress };
     const addressReview = this.supportsAddressReview && this.state === 'active' && !turn.interrupted
       && result.verifiedAddress && makeAddressReview(result.verifiedAddress);
     if (addressReview) {

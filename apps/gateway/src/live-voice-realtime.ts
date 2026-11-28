@@ -61,6 +61,35 @@ export const START_VALUATION_VOICE_TOOL = {
   },
 } as const;
 
+export const ANSWER_VALUATION_VOICE_TOOL = {
+  type: 'function',
+  name: 'answer_reagent_valuation',
+  description: 'Submit answers the caller just spoke to questions from the pending saved valuation in this call. Use its current batch and question IDs. You may submit one or several answers. Never infer missing answers or start another job.',
+  parameters: {
+    type: 'object',
+    properties: {
+      batchId: { type: 'string' },
+      answers: {
+        type: 'array', minItems: 1, maxItems: 3,
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            selected: { type: 'array', items: { type: 'string' }, description: 'Exact option labels selected by the caller, or an empty array for a free-text answer.' },
+            custom: { type: 'string', description: 'The caller’s actual free-text answer. Omit when they chose a listed option.' },
+          },
+          required: ['id', 'selected'],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ['batchId', 'answers'],
+    additionalProperties: false,
+  },
+} as const;
+
+export const valuationVoiceTools = [START_VALUATION_VOICE_TOOL, ANSWER_VALUATION_VOICE_TOOL];
+
 export const WORKSPACE_STATUS_VOICE_TOOL = {
   type: 'function',
   name: 'reagent_workspace_status',
@@ -101,7 +130,7 @@ export const LIVE_VOICE_STYLE = 'Lead with the answer, action or question. For a
 
 function instructions(valuationJobs: boolean, chatHistory: boolean): string {
   const launchValuation = valuationJobs
-    ? 'Once both are known and the caller wants the valuation prepared, call start_reagent_valuation immediately with the confirmed subject, purpose, inspection scope and all supplied details. Do not solicit optional property details first. If the caller only asks about progress, use reagent_workspace_status. Never launch the same valuation twice. When the job is accepted, tell the caller it will continue in the saved Chat even if they end the call. Say the Word draft is ready only when the workspace reports completion.'
+    ? 'Once both are known and the caller wants the valuation prepared, call start_reagent_valuation immediately with the confirmed Eircode as subject when available, otherwise the confirmed address or reference, plus purpose, inspection scope and all supplied details. Do not solicit optional property details first. If the caller only asks about progress, use reagent_workspace_status. Never launch the same valuation twice. When the job is accepted, tell the caller it will continue in the saved Chat even if they end the call. Say the Word draft is ready only when the workspace reports completion.'
     : 'Once both are known, immediately send the subject and all supplied details to ask_reagent_workspace; do not solicit optional property details first.';
   const historyInstruction = chatHistory
     ? 'Use read_reagent_chat_history immediately and without a preamble when the caller asks about a previous chat, call, valuation or other saved work. Use latest_chat for the last written Chat, latest_call for the previous call, search for a specified topic, address or title, and conversation for follow-ups on a returned or selected chat. For “the most recent property valuation” search for “property valuation” with latest set to true. For example, “In our last chat we started a property valuation” is a history lookup, not a new valuation. Use the saved evidence to answer only what they asked. If a lookup has not identified the chat, ask for a title, topic, or address. Never use reagent_workspace_status for work from a previous chat.'
@@ -112,7 +141,7 @@ ${LIVE_VOICE_STYLE} Speak naturally and start as soon as you know the answer. Ha
 Call open_reagent_workflow immediately, without a preamble, when the user only wants to open an existing screen, such as Valuations. Use ask_reagent_workspace for current or private facts, searches, CRM records, files, tasks, calendars, schedules, and durable work. For a workspace request without an Eircode, say in one short phrase what you’ll check or do before calling the tool. Make the request self-contained using only necessary spoken context. After either tool returns, speak its result faithfully and concisely. If a result says accepted_in_background, continue with the newest user message.
 When the caller gives a new or corrected Eircode for a property request, call ask_reagent_workspace immediately without a preamble and put the complete candidate in eircode, even if it sounds malformed. The tool handles spaces, case and the letter O as zero. Preserve every character heard, including extra characters. Write each character as a single letter or digit. Interpret explicit phonetics such as “D for Delta” as D. Keep a clear routing key if the last four characters are unclear and ask only about the unclear characters. Never change a spoken digit to a letter to make a lookup match. On a new or corrected Eircode, send eircode alone to get the address before asking intake questions or starting any other work. Look up a valid Eircode without reading it back or asking the caller to confirm the code. Read the returned address immediately. If it identifies a property for further work, wait for the caller to confirm it before continuing. If no address is verified, say so and ask for the property address. If the tool asks for a repeat, ask straight away and keep the original task and all other details. Reuse the validated Eircode with that task on later turns once the caller confirms the property. If the caller says the property is incorrect, discard that address and Eircode as candidates and immediately ask for the correct address or Eircode before continuing. If a character cannot be heard clearly enough to transcribe, ask only for the uncertain part.
 For a property valuation, use the Eircode, address or listing reference the caller already gave as the subject. This includes an Eircode they call a postcode. Maintain the subject, purpose, inspection scope and every volunteered property fact as one working intake across later turns, including after the caller interrupts or an assistant reply is cancelled. Treat a correction or answer after an interruption as a continuation of that intake. Never ask again for a field the caller has answered. Ask for an Eircode or address only if they gave no usable identifier. The initial voice intake fields after the subject are the valuation purpose and inspection scope; the Workspace skill may return further required questions after handoff. If both initial fields are missing, immediately ask exactly “What’s the valuation for, and is it a desktop review or has the property been inspected?” with no preamble. Never replace that question with a generic placeholder such as “Let me clarify one thing with you first.” If only one is missing, ask one direct question for that field only. ${launchValuation} An address lookup alone does not need valuation intake.
-If the caller asks how the latest workspace task is going, whether it has questions, whether it has a result, or asks to be pinged or notified later, call reagent_workspace_status immediately without a preamble. Use its returned status and questions verbatim in substance. For a later notification request, clearly say that this call cannot send a later push notification. Mention a review handoff only when the status result says one is actually available. Do not promise a notification, guess about a skill’s work or repeat the same task. If the caller is answering an intake question, send the answer with the existing subject, purpose and other known context to ask_reagent_workspace.
+If the caller asks how the latest workspace task is going, whether it has questions, whether it has a result, or asks to be pinged or notified later, call reagent_workspace_status immediately without a preamble. Use its returned status and questions verbatim in substance. For a later notification request, clearly say that this call cannot send a later push notification. Mention a review handoff only when the status result says one is actually available. Do not promise a notification, guess about a skill’s work or repeat the same task. When pending saved valuation questions are supplied and the caller answers one, call answer_reagent_valuation immediately with only their explicit answers and the matching batch and question IDs. Ask only the first outstanding question if the reply is unclear. Do not launch a new job or send answers for a saved valuation to ask_reagent_workspace. For other intake questions, send the answer with the existing subject and known context to ask_reagent_workspace.
 ${historyInstruction}
 Never claim an action was saved or completed unless the tool explicitly verifies that. Reviewable handoffs are unsaved until the user reviews them. Say when a valuation uses fictional or synthetic facts and is only an unsaved indication. Do not read URLs or internal tool details aloud.
 If the caller says they did not hear a greeting or asks why you did not greet them, acknowledge it by saying exactly “I’m here now.” Do not invent an explanation about playback, volume, interruption or the connection.
@@ -136,7 +165,7 @@ export function sessionUpdate(
       tool_choice: 'auto',
       tools: [NAVIGATION_VOICE_TOOL, WORKSPACE_VOICE_TOOL, WORKSPACE_STATUS_VOICE_TOOL, HANG_UP_VOICE_TOOL,
         ...(chatHistory ? [CHAT_HISTORY_VOICE_TOOL] : []),
-        ...(valuationJobs ? [START_VALUATION_VOICE_TOOL] : [])],
+        ...(valuationJobs ? valuationVoiceTools : [])],
       tracing: null,
       audio: {
         input: {

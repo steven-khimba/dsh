@@ -115,7 +115,7 @@ describe('live voice Eircode address confirmation', () => {
 
   it('passes the checked Eircode to the workspace for follow-up work', async () => {
     const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }) });
-    connection.lastCheckedEircode = 'W91 Y04D';
+    connection.lastCheckedProperty = { eircode: 'W91 Y04D' };
     runtime.turn.mockResolvedValue({ text: 'A verified result.' });
     connection.receiveProvider(workspaceDone({ eircode: 'W91 YO4D', request: 'Prepare a valuation.' }));
     expect(runtime.turn).toHaveBeenCalledExactlyOnceWith({
@@ -191,10 +191,10 @@ describe('live voice Eircode address confirmation', () => {
 
   it('asks for a corrected address without reusing the previous Eircode or calling a tool', async () => {
     const { connection, id, readMessages, pressAddress, finishPrevious } = await addressReviewCall();
-    expect(connection.lastCheckedEircode).toBe('W91 Y04D');
+    expect(connection.lastCheckedProperty?.eircode).toBe('W91 Y04D');
     finishPrevious();
     await pressAddress(id, 'correct');
-    expect(connection.lastCheckedEircode).toBeUndefined();
+    expect(connection.lastCheckedProperty?.eircode).toBeUndefined();
     expect(readMessages().at(-1)?.response).toMatchObject({
       tool_choice: 'none', instructions: 'Ask exactly “What’s the correct address or Eircode?”',
     });

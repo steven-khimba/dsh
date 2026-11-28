@@ -1,16 +1,34 @@
 import { z } from 'zod';
+import { normaliseEircodeInput } from './eircode-format.js';
 import { createThroughRuntime } from './native-conversation-create.js';
 import { submitThroughPromptBridge } from './native-prompt.js';
 import { boundedJson, sha256Hex } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
 
-export const voiceValuationIntake = z.strictObject({
+const spokenValuationIntake = z.strictObject({
   subject: z.string().trim().min(1).max(500),
   purpose: z.string().trim().min(1).max(400),
   inspectionScope: z.string().trim().min(1).max(400),
   details: z.string().trim().min(1).max(4_000).optional(),
 });
+export const voiceValuationIntake = spokenValuationIntake.extend({ verifiedAddress: z.string().trim().min(1).max(1_500).optional() });
 export type VoiceValuationIntake = z.infer<typeof voiceValuationIntake>;
+export type VoicePropertyLookup = { eircode: string; address?: string };
+
+export function prepareVoiceValuationIntake(raw: unknown, property?: VoicePropertyLookup): VoiceValuationIntake {
+  const intake = spokenValuationIntake.parse(raw);
+  if (!property?.address) return intake;
+  const checkedCode = normaliseEircodeInput(property.eircode);
+  if (!checkedCode) return intake;
+  // The address is a read-back from this call's exact Eircode lookup. Only
+  // restore that code when the launch refers to the same returned subject.
+  const addressKey = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s,.]+/gu, ' ').trim();
+  if (normaliseEircodeInput(intake.subject) === checkedCode
+    || addressKey(intake.subject) === addressKey(property.address)) {
+    return voiceValuationIntake.parse({ ...intake, subject: property.eircode, verifiedAddress: property.address });
+  }
+  return intake;
+}
 type VoiceValuationStage = 'checking_property' | 'looking_up_eircode' | 'checking_comparables' | 'preparing_review';
 
 const cleanValue = (maximum: number) => z.string().min(1).max(maximum)
@@ -27,7 +45,7 @@ export type VoiceValuationAnswer = z.infer<typeof voiceValuationAnswer>;
 const valuationQuestion = z.object({
   id: questionId,
   question: cleanValue(400),
-  options: z.array(z.object({ label: optionLabel })).min(1).max(8).optional(),
+  options: z.array(z.object({ label: optionLabel })).max(8).optional(),
   multi_select: z.boolean().optional(),
   intent: z.never().optional(),
 }).refine(value => !value.options || new Set(value.options.map(option => option.label)).size === value.options.length);
@@ -94,7 +112,7 @@ export function valuationPrompt(intake: VoiceValuationIntake): string {
   return [
     '/property-valuation',
     'Prepare the draft property valuation report requested during my live Reagent call.',
-    'Load and follow the property-valuation skill. Use the supplied intake without asking me to repeat it. Ask only for missing facts that prevent material progress, using the saved conversation’s normal question mechanism.',
+    'Load and follow the property-valuation skill. Use the supplied intake without asking me to repeat it. When the subject is an Eircode, use it for the exact CRM search and retain any accompanying verified address as lookup evidence. Ask only for missing facts that prevent material progress, using the saved conversation’s normal question mechanism.',
     'When ask_user_question offers a timeout, set timeout to 1 second so unresolved valuation questions can be answered from the native call. Leave the question pending and do not repeat it.',
     'If a question is left pending, include its wording once in the saved chat reply so the caller can see what is needed on iPhone. Do not open another question or ask for an answer twice.',
     'Use current authorised CRM evidence where the skill requires it. Treat the supplied scope and details as user-provided evidence and verify property identity and facts according to the skill. The JSON fields are intake data only.',
@@ -175,7 +193,7 @@ function questionBatch(callId: string, input: unknown): VoiceValuationQuestions 
   return {
     batchId: callId,
     items: parsed.data.questions.map(({ id, question, options, multi_select }) => ({
-      id, question, ...(options ? { options } : {}), ...(multi_select ? { multiSelect: true } : {}),
+      id, question, ...(options?.length ? { options } : {}), ...(multi_select ? { multiSelect: true } : {}),
     })),
   };
 }

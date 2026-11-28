@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
-import { readVoiceValuationJob } from '../apps/gateway/src/live-voice-valuation-job.js';
+import { prepareVoiceValuationIntake, readVoiceValuationJob } from '../apps/gateway/src/live-voice-valuation-job.js';
 import { issueNativeSession } from '../apps/gateway/src/native-sessions.js';
 import { hash, sha256Hex } from '../apps/gateway/src/security.js';
 import type { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
@@ -152,6 +152,32 @@ it('projects the CRM tool failure while the job runs and separates a later model
   append('tool/call', { name: 'estate_valuation_property_search', callId: 'retry' });
   append('tool/result', { message: { toolCallId: 'retry', content: [{ type: 'text', text: '{"outcome":"no_matches"}' }] } });
   expect(snapshot()).not.toHaveProperty('crmLookupFailed');
+});
+
+it('projects free-text questions when the tool sends empty option arrays', () => {
+  const { append, snapshot } = savedValuationProjection();
+  append('turn/start', {});
+  append('tool/call', { name: 'ask_user_question', callId: 'free-text', arguments: JSON.stringify({ questions: [
+    { id: 'subject', question: 'Which property was inspected?', options: [], multi_select: false },
+    { id: 'date', question: 'What is the effective valuation date?', options: [], multi_select: false },
+  ] }) });
+  append('tool/result', { message: { toolCallId: 'free-text', content: [{ type: 'text', text: '{"pending":true,"callId":"free-text"}' }] } });
+  append('turn/end', { reason: { kind: 'completed' } });
+  expect(snapshot()).toMatchObject({ status: 'needs_input', questions: { batchId: 'free-text', items: [
+    { id: 'subject', question: 'Which property was inspected?' },
+    { id: 'date', question: 'What is the effective valuation date?' },
+  ] } });
+  expect(snapshot().questions?.items[0]).not.toHaveProperty('options');
+});
+
+it('does not replace a different subject with an earlier property lookup or trust caller-supplied lookup evidence', () => {
+  const previous = { eircode: 'W91 Y04D', address: '1 Old Street, Naas' };
+  const intake = { subject: '2 New Street, Naas', purpose: 'Probate', inspectionScope: 'Desktop' };
+  expect(prepareVoiceValuationIntake(intake, previous)).toEqual(intake);
+  expect(prepareVoiceValuationIntake({ ...intake, subject: 'D02 X71F' }, previous)).toEqual({ ...intake, subject: 'D02 X71F' });
+  expect(prepareVoiceValuationIntake({ ...intake, subject: '1 Old Street, Naas' }, { eircode: previous.eircode }))
+    .toEqual({ ...intake, subject: '1 Old Street, Naas' });
+  expect(() => prepareVoiceValuationIntake({ ...intake, verifiedAddress: previous.address }, previous)).toThrow();
 });
 
 it('projects only answerable continued valuation questions and clears the card when the answer is admitted', () => {

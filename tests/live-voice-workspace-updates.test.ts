@@ -264,6 +264,27 @@ describe('live workspace skill updates', () => {
     updates.end();
   });
 
+  it('asks the saved valuation question aloud without a status request or a trip to Chat', async () => {
+    vi.useFakeTimers();
+    const queued = { conversationId: 'chat-1', status: 'queued' } as const;
+    const questions = { batchId: 'date-batch', items: [{ id: 'date', question: 'What effective valuation date should the probate report use?' }] };
+    const waiting: VoiceValuationJob = { ...queued, status: 'needs_input', questions };
+    const monitor = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>().mockResolvedValue(waiting);
+    const { io, updates } = updatesFixture(monitor);
+    try {
+      updates.trackValuation(queued, 'valuation-turn', 4);
+      updates.valuationActivity('chat-1');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(io.publishValuation).toHaveBeenCalledWith(waiting);
+      expect(io.send).toHaveBeenCalledOnce();
+      const response = io.send.mock.calls[0]![0].response;
+      expect(response).toMatchObject({ conversation: 'none', tool_choice: 'none', instructions: expect.stringContaining('Ask only the first unanswered valuation question') });
+      expect(JSON.parse(response.input[0].content[0].text)).toEqual({ pendingSavedValuationQuestions: questions });
+    } finally {
+      updates.end();
+    }
+  });
+
   it('reports a saved CRM failure at the next quiet moment without waiting for a caller question', async () => {
     vi.useFakeTimers();
     const queued = { conversationId: 'chat-1', status: 'queued' } as const;

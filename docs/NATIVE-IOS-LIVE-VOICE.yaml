@@ -76,11 +76,13 @@ session:
       A failed CRM property check is reported with crmLookupFailed and can
       be announced while the job is still running.
       Progress can include counts of observed valuation tool steps and the
-      state of delegated comparable research. When questions are present,
-      submit the complete batch in valuation_answer with conversationId,
-      batchId and answers. Each answer identifies its question and supplies
-      selected option labels or custom text. The gateway reports whether the
-      current batch was accepted in valuation_answer_result.
+      state of delegated comparable research. Reagent asks pending valuation
+      questions aloud and can collect answers over several turns. Spoken and
+      on-screen answers use the owning conversation's question batch. For
+      on-screen answers, submit the complete batch in valuation_answer with
+      conversationId, batchId and answers. Each answer identifies its question
+      and supplies selected option labels or custom text. The gateway reports
+      whether a card submission was accepted in valuation_answer_result.
       Use the authenticated conversation history and result endpoints to
       open it. Ending voice stops the live updates. The valuation continues
       in the saved private conversation under ordinary workspace limits.
