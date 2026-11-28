@@ -39,6 +39,15 @@ the confirmed conversation’s draft slot without replacing another saved draft.
 The creation journal keeps its original request available until the transfer
 is confirmed. No server chat record stores the provisional text.
 
+## Native chat activity
+
+The private workspace owns chat activity as part of its existing conversation
+events. Native rows derive their identity from the conversation and the
+recorded action sequence. Hosted web request counts are stored as bounded
+metadata on the assistant event that observed them. They follow the same
+workspace access, retention and deletion rules as that conversation. Existing
+events remain readable without a migration or backfill.
+
 ## Workspace voice and opted-in transcripts
 
 The authorised user’s private workspace owns the live voice session. Its
@@ -85,6 +94,32 @@ the workspace principal, expires with its coordination purpose and contains no
 recording, model prompt or tool payload. No schema migration or new table is
 introduced. Provider processing and retention are governed by the
 deployed speech and reasoning projects, separately from Reagent storage.
+
+An opted-in valuation Live Activity is bounded coordination metadata in the
+same private workspace owner. It contains the ActivityKit push token, activity
+identifier, native device-session hash, saved valuation conversation reference,
+last published generic state and an eight-hour expiry. The saved valuation
+events remain the only job truth. The owner rechecks the native session and
+agency membership before each APNs update, publishes no property or client
+facts, and removes revoked, expired and terminal registrations. This adds no
+database table or independent valuation record. A stopped activity also leaves
+a bounded ten-minute cancellation receipt in the same owner so a late token
+registration cannot restart it; the receipt contains no push token.
+
+## RoomPlan valuation evidence
+
+The iPhone holds the captured room in memory until staff review and save it.
+Export uses a protected temporary file, which is removed after the app reads it.
+The private workspace verifies the reviewed CRM revision and atomically binds
+the new conversation to that property using its existing conversation store.
+Retries recover the same conversation, and the iPhone rechecks the revision
+before upload and draft persistence.
+The private workspace then owns the USDZ as an ordinary user-uploaded source
+artefact, using existing file quotas, versioning and deletion. The encrypted
+Chat draft records that exact file's identity, version and digest alongside
+the CRM property ID, source revision and indicative measurements. The scan
+is evidence for staff review. CRM remains authoritative for property facts
+and formal valuation records. This flow uses existing file and draft stores.
 
 ## Disposable document previews
 

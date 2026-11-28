@@ -329,7 +329,7 @@ export class WorkspaceStore {
       VALUES(?,?,?,?,?,?,?,?,?,?,?)`, value.header.id, header, value.inheritedEventCount, context?.propertyId ?? null, context?.instructionId ?? null, context?.propertyRevision ?? null, context?.instructionRevision ?? null, boundAt, context ? 0 : null, context?.receipt ?? null, context?.bindingMode ?? null);
     return this.session(value.header.id);
   }
-  createSession(input: unknown) { return this.db.transactionSync(() => this.insertSession(input)); }
+  createSession(input: unknown, binding?: unknown) { return this.db.transactionSync(() => this.insertSession(input, binding)); }
   commitNativeFork(input: unknown) {
     const parsed = nativeForkInput.safeParse(input);
     if (!parsed.success) return { state: 'fork_unavailable' as const };

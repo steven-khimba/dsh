@@ -163,6 +163,32 @@ final class AccountCompositionTests: XCTestCase {
         )
     }
 
+    private func accountModel(
+        configuration: AppConfiguration,
+        initialOrganisation: String? = "org-a",
+        failFirstProfile: Bool = false,
+        sessionStore: AccountMemorySessionStore? = nil
+    ) throws -> AppModel {
+        let store = sessionStore ?? AccountMemorySessionStore(session: session)
+        let transport = AccountTransport(initialOrganisation: initialOrganisation, failFirstProfile: failFirstProfile)
+        let api = APIClient(baseURL: configuration.apiOrigin, transport: transport)
+        let authentication = AuthenticationClient(
+            api: api,
+            store: store,
+            authorizer: AccountGoogleAuthorizer(),
+            callbackURL: configuration.callbackURL,
+            now: { Date(timeIntervalSince1970: 500) }
+        )
+        return try AppModel(
+            configuration: configuration,
+            api: api,
+            authentication: authentication,
+            operationJournal: operationJournal(),
+            documentStore: documentStore(),
+            draftStore: draftStore()
+        )
+    }
+
     private func operationJournal() throws -> OperationJournal {
         try OperationJournal(
             directory: FileManager.default.temporaryDirectory
@@ -184,6 +210,172 @@ final class AccountCompositionTests: XCTestCase {
                 .appending(path: UUID().uuidString, directoryHint: .isDirectory),
             keyStore: AccountMemoryKeyStore()
         )
+    }
+}
+
+extension AccountCompositionTests {
+    func testColdValuationLinkWaitsForAuthenticationAndExactWorkspace() async throws {
+        let configuration = try AppConfiguration(origin: "https://reagent.khimba.ai")
+        let store = AccountMemorySessionStore(session: nil)
+        let model = try accountModel(configuration: configuration, sessionStore: store)
+        let route = try XCTUnwrap(AppRouteURL.conversation(
+            conversationID: "conversation-one", organisationID: "org-a",
+            workspaceID: "workspace-org-a", origin: configuration.apiOrigin
+        ))
+        model.acceptIncomingURL(route)
+        await model.bootstrap()
+        XCTAssertEqual(model.phase, .signedOut)
+        XCTAssertNil(model.navigationRequest)
+
+        try store.save(session)
+        await model.retry()
+
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.navigationRequest?.scopedRoute.route, .conversation(id: "conversation-one"))
+    }
+
+    func testConfigurationAcceptsOnlyCanonicalScopedConversationRoutes() throws {
+        let configuration = try AppConfiguration(origin: "https://reagent.khimba.ai")
+        let route = try XCTUnwrap(AppRouteURL.conversation(
+            conversationID: "ios-conversation_one",
+            organisationID: "org-a",
+            workspaceID: "workspace-org-a",
+            origin: configuration.apiOrigin
+        ))
+
+        XCTAssertEqual(configuration.route(from: route), ScopedAppRoute(
+            organisationID: "org-a",
+            workspaceID: "workspace-org-a",
+            route: .conversation(id: "ios-conversation_one")
+        ))
+        XCTAssertNil(configuration.route(from: try XCTUnwrap(URL(
+            string: "https://lookalike.example/ios/open/organisations/org-a/workspaces/workspace-org-a/"
+                + "conversations/ios-conversation_one"
+        ))))
+        XCTAssertNil(AppRouteURL.conversation(
+            conversationID: "conversation/one",
+            organisationID: "org-a",
+            workspaceID: "workspace-org-a",
+            origin: configuration.apiOrigin
+        ))
+    }
+
+    func testColdLaunchRouteOpensOnlyInItsAuthorisedWorkspace() async throws {
+        let configuration = try AppConfiguration(origin: "https://reagent.khimba.ai")
+        let model = try accountModel(configuration: configuration)
+        let route = try XCTUnwrap(AppRouteURL.conversation(
+            conversationID: "conversation-one",
+            organisationID: "org-a",
+            workspaceID: "workspace-org-a",
+            origin: configuration.apiOrigin
+        ))
+
+        model.acceptIncomingURL(route)
+        await model.bootstrap()
+
+        XCTAssertEqual(model.navigationRequest?.scopedRoute.route, .conversation(id: "conversation-one"))
+        XCTAssertEqual(model.selectedDestination, .work)
+    }
+
+    func testColdLaunchRouteFailsClosedForAnotherWorkspace() async throws {
+        let configuration = try AppConfiguration(origin: "https://reagent.khimba.ai")
+        let model = try accountModel(configuration: configuration)
+        let route = try XCTUnwrap(AppRouteURL.conversation(
+            conversationID: "conversation-one",
+            organisationID: "org-a",
+            workspaceID: "workspace-org-b",
+            origin: configuration.apiOrigin
+        ))
+
+        model.acceptIncomingURL(route)
+        await model.bootstrap()
+
+        XCTAssertNil(model.navigationRequest)
+    }
+
+    func testValuationLinkSurvivesTemporaryProfileFailureAndRetry() async throws {
+        let configuration = try AppConfiguration(origin: "https://reagent.khimba.ai")
+        let model = try accountModel(configuration: configuration, failFirstProfile: true)
+        let route = try XCTUnwrap(AppRouteURL.conversation(
+            conversationID: "conversation-one", organisationID: "org-a",
+            workspaceID: "workspace-org-a", origin: configuration.apiOrigin
+        ))
+        await model.bootstrap()
+        XCTAssertEqual(model.phase, .unavailable)
+
+        model.acceptIncomingURL(route)
+        XCTAssertNil(model.navigationRequest)
+        await model.retry()
+
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.navigationRequest?.scopedRoute.route, .conversation(id: "conversation-one"))
+    }
+
+    func testColdLaunchRouteSurvivesInitialMatchingOrganisationSelection() async throws {
+        let configuration = try AppConfiguration(origin: "https://reagent.khimba.ai")
+        let model = try accountModel(configuration: configuration, initialOrganisation: nil)
+        let route = try XCTUnwrap(AppRouteURL.conversation(
+            conversationID: "conversation-one",
+            organisationID: "org-a",
+            workspaceID: "workspace-org-a",
+            origin: configuration.apiOrigin
+        ))
+
+        model.acceptIncomingURL(route)
+        await model.bootstrap()
+        XCTAssertEqual(model.phase, .selectingOrganisation)
+
+        await model.selectOrganisation("org-a")
+
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.navigationRequest?.scopedRoute, ScopedAppRoute(
+            organisationID: "org-a",
+            workspaceID: "workspace-org-a",
+            route: .conversation(id: "conversation-one")
+        ))
+    }
+
+    func testRouteOpenedAtOrganisationPickerRequiresMatchingSelection() async throws {
+        let configuration = try AppConfiguration(origin: "https://reagent.khimba.ai")
+        let model = try accountModel(configuration: configuration, initialOrganisation: nil)
+        let route = try XCTUnwrap(AppRouteURL.conversation(
+            conversationID: "conversation-one",
+            organisationID: "org-a",
+            workspaceID: "workspace-org-a",
+            origin: configuration.apiOrigin
+        ))
+
+        await model.bootstrap()
+        model.acceptIncomingURL(route)
+        await model.selectOrganisation("org-b")
+
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertNil(model.navigationRequest)
+        XCTAssertEqual(model.workspaceScope?.organisationId, "org-b")
+    }
+
+    func testMismatchedReadyRouteDoesNotErasePendingValidRequest() async throws {
+        let configuration = try AppConfiguration(origin: "https://reagent.khimba.ai")
+        let model = try accountModel(configuration: configuration)
+        await model.bootstrap()
+        let valid = try XCTUnwrap(AppRouteURL.conversation(
+            conversationID: "conversation-one",
+            organisationID: "org-a",
+            workspaceID: "workspace-org-a",
+            origin: configuration.apiOrigin
+        ))
+        let mismatched = try XCTUnwrap(AppRouteURL.conversation(
+            conversationID: "conversation-two",
+            organisationID: "org-b",
+            workspaceID: "workspace-org-b",
+            origin: configuration.apiOrigin
+        ))
+
+        model.acceptIncomingURL(valid)
+        let acceptedRequest = model.navigationRequest
+        model.acceptIncomingURL(mismatched)
+
+        XCTAssertEqual(model.navigationRequest, acceptedRequest)
     }
 }
 
@@ -225,21 +417,27 @@ private final class AccountGoogleAuthorizer: GoogleAuthorizing {
 }
 
 private actor AccountTransport: HTTPTransport {
-    private let initialOrganisation: String
+    private let initialOrganisation: String?
     private let gateSelection: Bool
+    private var failFirstProfile: Bool
     private var selectionStarted = false
     private var selectionStartWaiter: CheckedContinuation<Void, Never>?
     private var selectionWaiter: CheckedContinuation<Void, Never>?
     private var settingRequests: [(path: String, organisation: String?)] = []
 
-    init(initialOrganisation: String, gateSelection: Bool = false) {
+    init(initialOrganisation: String?, gateSelection: Bool = false, failFirstProfile: Bool = false) {
         self.initialOrganisation = initialOrganisation
         self.gateSelection = gateSelection
+        self.failFirstProfile = failFirstProfile
     }
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         switch (request.httpMethod, request.url?.path) {
         case ("GET", "/api/mobile/v1/profile"):
+            if failFirstProfile {
+                failFirstProfile = false
+                throw URLError(.notConnectedToInternet)
+            }
             return try response(request: request, organisationId: initialOrganisation)
         case ("POST", "/api/mobile/v1/organisation"):
             let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String]
@@ -297,12 +495,11 @@ private actor AccountTransport: HTTPTransport {
 
     private func response(
         request: URLRequest,
-        organisationId: String
+        organisationId: String?
     ) throws -> (Data, HTTPURLResponse) {
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "authenticated": true,
             "user": ["id": "user-one", "email": "agent@example.com", "name": "Agent"],
-            "organisationId": organisationId,
             "organisations": [
                 ["id": "org-a", "name": "Agency A", "role": "owner"],
                 ["id": "org-b", "name": "Agency B", "role": "member"],
@@ -312,18 +509,24 @@ private actor AccountTransport: HTTPTransport {
             "crmPeopleEnabled": true,
             "estateAgents": ["enabled": true, "voiceEnabled": true],
             "theme": ["appearance": "dark"],
-            "workspaceId": "workspace-\(organisationId)",
             "deviceId": currentDeviceID,
         ]
+        if let organisationId {
+            payload["organisationId"] = organisationId
+            payload["workspaceId"] = "workspace-\(organisationId)"
+        }
         let url = try XCTUnwrap(request.url)
+        let responseHeaders = if request.httpMethod == "POST", let organisationId {
+            ["X-Office-Organisation": organisationId]
+        } else {
+            [String: String]()
+        }
         let response = try XCTUnwrap(
             HTTPURLResponse(
                 url: url,
                 statusCode: 200,
                 httpVersion: "HTTP/2",
-                headerFields: request.httpMethod == "POST"
-                    ? ["X-Office-Organisation": organisationId]
-                    : [:]
+                headerFields: responseHeaders
             )
         )
         return try (JSONSerialization.data(withJSONObject: payload), response)

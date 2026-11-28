@@ -66,6 +66,30 @@ struct ConversationFollowTests {
         #expect(state.nextBefore == nil)
     }
 
+    @Test func assistantActivityResnapshotsAndClearsWithoutLosingText() throws {
+        let baseline = """
+            {"attemptId":"a","startedAfterSequence":4,"text":"","textTruncated":false,
+             "activity":{"id":"thought-a","kind":"thinking","state":"running","title":"Thinking"}}
+            """
+        let activeSnapshot = snapshot.replacingOccurrences(
+            of: "\"assistant\":null", with: "\"assistant\":\(baseline)"
+        )
+        var state = try ConversationFollowState(conversationId: "work", snapshot: frame(activeSnapshot))
+        #expect(state.liveActivity?.state == .running)
+        #expect(state.liveActivity?.sequence == 5)
+        try state.apply(frame("""
+            {"type":"assistant","epoch":"one","revision":2,"phase":"delta","attemptId":"a",
+             "text":"Checking", "truncated":false}
+            """))
+        #expect(state.liveActivity?.id == "thought-a")
+        try state.apply(frame("""
+            {"type":"assistant","epoch":"one","revision":3,"phase":"delta","attemptId":"a",
+             "text":" CRM", "truncated":false,"activity":null}
+            """))
+        #expect(state.liveActivity == nil)
+        #expect(state.assistant?.text == "Checking CRM")
+    }
+
     @Test func rejectsABaselineForAnotherConversationAndOverlongSSELines() throws {
         #expect(throws: ConversationStreamError.invalidFrame) {
             try ConversationFollowState(conversationId: "other", snapshot: frame(snapshot))

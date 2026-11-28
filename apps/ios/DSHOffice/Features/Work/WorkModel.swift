@@ -33,7 +33,7 @@ final class WorkModel {
     private(set) var renameRecoveryFailure: String?
     var renameIssue: ConversationRenameIssue?
     private(set) var isCreatingConversation = false
-    private var pendingCreations: [PendingConversationCreation] = []
+    private(set) var pendingCreations: [PendingConversationCreation] = []
     private(set) var creationRecoveryFailure: String?
     var creationIssue: ConversationCreationIssue?
     let newChatDraft: NewChatDraft
@@ -367,14 +367,18 @@ extension WorkModel {
 
 extension WorkModel {
     var supportsConversationCreation: Bool { repository is any ConversationCreating && creationJournal != nil }
-    var pendingCreation: PendingConversationCreation? { pendingCreations.first { $0.source == nil } }
+    var supportsPropertyConversationCreation: Bool {
+        repository is any PropertyConversationCreating && creationJournal != nil
+    }
+    var pendingCreation: PendingConversationCreation? {
+        pendingCreations.first { $0.source == nil && $0.property == nil }
+    }
     var pendingForks: [PendingConversationCreation] { pendingCreations.filter { $0.source != nil } }
 
     var canCreateConversation: Bool {
         supportsConversationCreation && !isLoading && !isMutatingConversation
             && pendingCreation == nil && creationRecoveryFailure == nil
     }
-
     func createConversation() async -> ConversationSummary? {
         guard canCreateConversation else { return nil }
         return await performCreation { journal in try await journal.begin() }
@@ -419,7 +423,9 @@ extension WorkModel {
         guard let creationJournal else { return }
         do {
             let pendingNew = try await creationJournal.pending()
-            pendingCreations = try await creationJournal.pendingForks() + (pendingNew.map { [$0] } ?? [])
+            let pendingForks = try await creationJournal.pendingForks()
+            let pendingProperties = try await creationJournal.pendingProperties()
+            pendingCreations = pendingForks + pendingProperties + (pendingNew.map { [$0] } ?? [])
             creationRecoveryFailure = nil
         } catch {
             creationRecoveryFailure = "The saved conversation request could not be read. Refresh Work to try again."
@@ -484,6 +490,10 @@ extension WorkModel {
         if let source = creation.source, let service = repository as? any ConversationForking {
             return try await service.forkConversation(sourceID: source.id, requestBody: creation.requestBody)
         }
+        if creation.source == nil, creation.property != nil,
+           let service = repository as? any PropertyConversationCreating {
+            return try await service.createPropertyConversation(requestBody: creation.requestBody)
+        }
         if creation.source == nil, let service = repository as? any ConversationCreating {
             return try await service.createConversation(requestBody: creation.requestBody)
         }
@@ -507,6 +517,8 @@ extension WorkModel {
         case (409, "workspace_changed", _):
             creationIssue = .notice("Reopen the original workspace to review the saved conversation request.")
             return
+        case (409, "property_context_changed", _) where creation.property != nil:
+            issue = .notice(envelope.message)
         default:
             creationIssue = .retry(creation, envelope.message)
             return

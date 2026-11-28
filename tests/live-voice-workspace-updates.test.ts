@@ -96,6 +96,196 @@ describe('live workspace skill updates', () => {
     updates.end();
   });
 
+  it('announces a backgrounded lookup once and keeps later progress silent', async () => {
+    vi.useFakeTimers();
+    const { io, updates } = updatesFixture();
+    updates.begin('lookup', 3);
+    io.canSpeak.mockReturnValueOnce(false);
+    updates.announceBackground('lookup');
+    await vi.advanceTimersByTimeAsync(900);
+    expect(io.send).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    const command = io.send.mock.calls[0]![0];
+    expect(command.response).toMatchObject({
+      conversation: 'none', tool_choice: 'none',
+      instructions: 'Say exactly: “I’m still checking. You can keep talking while I finish.”',
+    });
+    expect(updates.receive({ type: 'responseCreated', turnKey: command.event_id, responseId: 'background-response' })).toBe(true);
+    expect(updates.receive({
+      type: 'done', responseId: 'background-response', status: 'completed', items: [],
+    })).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(io.progress).toHaveBeenCalled();
+    expect(updates.status()).toEqual({ status: 'working', stage: 'I’m checking the property records.' });
+    expect(io.send).toHaveBeenCalledOnce();
+    updates.end();
+  });
+
+  it('skips a queued background notice when the result becomes available first', async () => {
+    vi.useFakeTimers();
+    const { io, updates } = updatesFixture();
+    updates.begin('lookup', 3);
+    updates.announceBackground('lookup');
+    updates.finish('lookup', { answer: 'The lookup is complete.' }, true);
+
+    await vi.advanceTimersByTimeAsync(900);
+    expect(io.send).toHaveBeenCalledOnce();
+    const command = io.send.mock.calls[0]![0];
+    expect(command.response.instructions).toContain('Give the caller the result of their background task now.');
+    expect(command.response.instructions).not.toContain('I’m still checking.');
+    updates.end();
+  });
+
+  it('replaces an in-flight background notice with the completed result', async () => {
+    vi.useFakeTimers();
+    const { io, updates } = updatesFixture();
+    updates.begin('lookup', 3);
+    updates.announceBackground('lookup');
+    await vi.advanceTimersByTimeAsync(900);
+    const background = io.send.mock.calls[0]![0];
+    expect(updates.receive({
+      type: 'responseCreated', turnKey: background.event_id, responseId: 'background-response',
+    })).toBe(true);
+
+    updates.finish('lookup', { answer: 'The lookup is complete.' }, true);
+    expect(io.cancel).toHaveBeenCalledExactlyOnceWith('background-response');
+    await vi.advanceTimersByTimeAsync(900);
+    expect(io.send).toHaveBeenCalledTimes(2);
+    expect(io.send.mock.calls[1]![0].response.instructions).toContain('Give the caller the result of their background task now.');
+    updates.end();
+  });
+
+  it('retries a terminal result paused by caller speech after the call becomes quiet', async () => {
+    vi.useFakeTimers();
+    const { io, updates } = updatesFixture();
+    updates.begin('lookup', 3);
+    updates.finish('lookup', { answer: 'The lookup is complete.' }, true);
+    await vi.advanceTimersByTimeAsync(900);
+    const first = io.send.mock.calls[0]![0];
+    expect(updates.receive({ type: 'responseCreated', turnKey: first.event_id, responseId: 'first-result' })).toBe(true);
+
+    io.canSpeak.mockReturnValueOnce(false);
+    updates.pauseAnnouncement();
+    expect(io.cancel).toHaveBeenCalledExactlyOnceWith('first-result');
+    await vi.advanceTimersByTimeAsync(900);
+    expect(io.send).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(io.send).toHaveBeenCalledTimes(2);
+    expect(io.send.mock.calls[1]![0].response.instructions).toContain('Give the caller the result of their background task now.');
+    updates.end();
+  });
+
+  it('delivers an auto-detached result after a newer workspace task starts', async () => {
+    vi.useFakeTimers();
+    const { io, updates } = updatesFixture();
+    io.progress.mockResolvedValue({ stage: 'checking_property', done: true });
+    updates.begin('older', 3);
+    updates.announceBackground('older');
+    updates.begin('newer', 4);
+    updates.finish('older', { answer: 'The older lookup is complete.' }, true);
+
+    expect(updates.status()).toEqual({ status: 'working' });
+    await vi.advanceTimersByTimeAsync(900);
+    expect(io.send).toHaveBeenCalledOnce();
+    const command = io.send.mock.calls[0]![0];
+    expect(command.response.input[0].content[0].text).toContain('The older lookup is complete.');
+    expect(command.response.instructions).toContain('Give the caller the result of their background task now.');
+    updates.end();
+  });
+
+  it('keeps latest-only delivery for a task detached by caller interruption', async () => {
+    vi.useFakeTimers();
+    const { io, updates } = updatesFixture();
+    io.progress.mockResolvedValue({ stage: 'checking_property', done: true });
+    updates.begin('older', 3);
+    updates.begin('newer', 4);
+    updates.finish('older', { answer: 'This superseded lookup is complete.' }, true);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(updates.status()).toEqual({ status: 'working' });
+    expect(io.send).not.toHaveBeenCalled();
+    updates.end();
+  });
+
+  it('drops a queued interruption result when a newer workspace task starts', async () => {
+    vi.useFakeTimers();
+    const { io, updates } = updatesFixture();
+    io.progress.mockResolvedValue({ stage: 'checking_property', done: true });
+    updates.begin('older', 3);
+    updates.finish('older', { answer: 'This interrupted lookup is complete.' }, true);
+    updates.begin('newer', 4);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(updates.status()).toEqual({ status: 'working' });
+    expect(io.send).not.toHaveBeenCalled();
+    updates.end();
+  });
+
+  it('requeues an older terminal result once when caller speech interrupts it', async () => {
+    vi.useFakeTimers();
+    const { io, updates } = updatesFixture();
+    io.progress.mockResolvedValue({ stage: 'checking_property', done: true });
+    updates.begin('older', 3);
+    updates.announceBackground('older');
+    updates.begin('newer', 4);
+    updates.finish('older', { answer: 'The older lookup is complete.' }, true);
+    await vi.advanceTimersByTimeAsync(900);
+    const first = io.send.mock.calls[0]![0];
+    expect(updates.receive({ type: 'responseCreated', turnKey: first.event_id, responseId: 'older-result' })).toBe(true);
+
+    io.canSpeak.mockReturnValueOnce(false);
+    updates.pauseAnnouncement();
+    updates.pauseAnnouncement();
+    await vi.advanceTimersByTimeAsync(900);
+    expect(io.send).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(io.send).toHaveBeenCalledTimes(2);
+    const second = io.send.mock.calls[1]![0];
+    expect(second.response.input[0].content[0].text).toContain('The older lookup is complete.');
+    expect(updates.receive({ type: 'responseCreated', turnKey: second.event_id, responseId: 'older-result-retry' })).toBe(true);
+    expect(updates.receive({ type: 'done', responseId: 'older-result-retry', status: 'completed', items: [] })).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(io.send).toHaveBeenCalledTimes(2);
+    updates.end();
+  });
+
+  it('does not retry a terminal result rejected by the provider', async () => {
+    vi.useFakeTimers();
+    const { io, updates } = updatesFixture();
+    updates.begin('lookup', 3);
+    updates.finish('lookup', { answer: 'The lookup is complete.' }, true);
+    await vi.advanceTimersByTimeAsync(900);
+    const command = io.send.mock.calls[0]![0];
+    expect(updates.receive({ type: 'error', requestEventId: command.event_id, code: 'server_error' })).toBe(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(io.send).toHaveBeenCalledOnce();
+    updates.end();
+  });
+
+  it('retries a paused terminal valuation update after caller speech settles', async () => {
+    vi.useFakeTimers();
+    const queued = { conversationId: 'chat-1', status: 'queued' } as const;
+    const completed = { ...queued, status: 'completed', filename: 'Draft valuation.docx' } as const;
+    const monitor = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>().mockResolvedValue(completed);
+    const { io, updates } = updatesFixture(monitor);
+    updates.trackValuation(queued, 'valuation-turn', 4);
+    await vi.advanceTimersByTimeAsync(2_500);
+    const first = io.send.mock.calls[0]![0];
+    expect(updates.receive({ type: 'responseCreated', turnKey: first.event_id, responseId: 'valuation-result' })).toBe(true);
+
+    io.canSpeak.mockReturnValueOnce(false);
+    updates.pauseAnnouncement();
+    expect(io.cancel).toHaveBeenCalledExactlyOnceWith('valuation-result');
+    await vi.advanceTimersByTimeAsync(900);
+    expect(io.send).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(io.send).toHaveBeenCalledTimes(2);
+    expect(io.send.mock.calls[1]![0].response.instructions).toContain('The draft Word report is ready.');
+    updates.end();
+  });
+
   it('publishes changed valuation progress during speech and announces a ready report once the call is quiet', async () => {
     vi.useFakeTimers();
     const queued = { conversationId: 'chat-1', status: 'queued' } as const;

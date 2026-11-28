@@ -3,10 +3,23 @@ import {
   CHAT_HISTORY_VOICE_TOOL,
   HANG_UP_VOICE_TOOL,
   parseRealtimeVoiceEvent,
+  REALTIME_VOICE_URL,
   sessionUpdate,
 } from '../apps/gateway/src/live-voice-realtime.js';
 
 describe('live voice Realtime protocol', () => {
+  it('starts the full Realtime model with high reasoning and gateway-controlled replies', () => {
+    expect(new URL(REALTIME_VOICE_URL).searchParams.get('model')).toBe('gpt-realtime-2.1');
+    expect(sessionUpdate({ serverTurns: true, transcription: true })).toMatchObject({
+      session: {
+        model: 'gpt-realtime-2.1',
+        reasoning: { effort: 'high' },
+        audio: { input: { turn_detection: { type: 'semantic_vad', eagerness: 'medium',
+          create_response: false, interrupt_response: false } } },
+      },
+    });
+  });
+
   it('offers a tightly-scoped hang-up tool without enabling input transcription by default', () => {
     const update = sessionUpdate();
     expect(update).toMatchObject({
@@ -25,17 +38,17 @@ describe('live voice Realtime protocol', () => {
     });
   });
 
+  it('opts disclosed callers into asynchronous committed-turn transcription', () => {
+    expect(sessionUpdate({ transcription: true })).toMatchObject({
+      session: { audio: { input: { transcription: { model: 'gpt-transcribe' } } } },
+    });
+  });
+
   it('offers a saved history lookup only when the gateway can read the caller’s workspace', () => {
     expect(sessionUpdate().session).toMatchObject({ tools: expect.not.arrayContaining([CHAT_HISTORY_VOICE_TOOL]) });
     expect(sessionUpdate({ chatHistory: true }).session).toMatchObject({
       tools: expect.arrayContaining([CHAT_HISTORY_VOICE_TOOL]),
       instructions: expect.stringMatching(/the most recent property valuation[\s\S]+latest set to true[\s\S]+is a history lookup/u),
-    });
-  });
-
-  it('opts disclosed callers into asynchronous committed-turn transcription', () => {
-    expect(sessionUpdate({ transcription: true })).toMatchObject({
-      session: { audio: { input: { transcription: { model: 'gpt-transcribe' } } } },
     });
   });
 

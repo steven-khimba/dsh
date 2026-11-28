@@ -8,7 +8,8 @@ const MAX_TRANSCRIPT_CHARS = 128 * 1024;
 const MAX_TRANSCRIPT_DELTA_CHARS = 32 * 1024;
 const MAX_RESPONSE_ITEMS = 8;
 
-export const REALTIME_VOICE_URL = 'https://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini';
+export const REALTIME_VOICE_MODEL = 'gpt-realtime-2.1';
+export const REALTIME_VOICE_URL = `https://api.openai.com/v1/realtime?model=${REALTIME_VOICE_MODEL}`;
 
 export const NAVIGATION_VOICE_TOOL = {
   type: 'function',
@@ -126,11 +127,11 @@ export function sessionUpdate(
     type: 'session.update',
     session: {
       type: 'realtime',
-      model: 'gpt-realtime-2.1-mini',
+      model: REALTIME_VOICE_MODEL,
       instructions: instructions(valuationJobs, chatHistory),
       output_modalities: ['audio'],
       parallel_tool_calls: false,
-      reasoning: { effort: 'minimal' },
+      reasoning: { effort: 'high' },
       max_output_tokens: 2_048,
       tool_choice: 'auto',
       tools: [NAVIGATION_VOICE_TOOL, WORKSPACE_VOICE_TOOL, WORKSPACE_STATUS_VOICE_TOOL, HANG_UP_VOICE_TOOL,

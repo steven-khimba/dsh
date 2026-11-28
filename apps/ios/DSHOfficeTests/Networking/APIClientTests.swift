@@ -125,6 +125,36 @@ final class APIClientTests: XCTestCase {
         )
         XCTAssertEqual(request.httpBody, body)
     }
+
+    func testValuationActivityRegistrationUsesScopedStableIdentityAndHexToken() async throws {
+        let transport = SingleResponseTransport(
+            status: 200, headers: ["X-Office-Organisation": "org-one"], body: Data(#"{"status":"queued"}"#.utf8)
+        )
+        let api = try APIClient(baseURL: XCTUnwrap(URL(string: "https://office.example")), transport: transport)
+        let repository = ValuationActivityRepository(api: api, tokens: ActivityTestTokens())
+        let attributes = ValuationActivityAttributes(
+            id: UUID(), scope: .init(userID: "person-one", organisationID: "org-one", workspaceID: "workspace-one"),
+            conversationID: "valuation-one"
+        )
+
+        try await repository.register(attributes, pushToken: Data([0x00, 0xb7, 0x0e]))
+
+        let capturedRequest = await transport.request()
+        let request = try XCTUnwrap(capturedRequest)
+        XCTAssertEqual(request.httpMethod, "PUT")
+        XCTAssertEqual(request.url?.path, "/api/mobile/v1/workspace/valuations/valuation-one/live-activity")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Office-Organisation"), "org-one")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access")
+        let json = try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody))
+        let body = try XCTUnwrap(json as? [String: String])
+        XCTAssertEqual(body, [
+            "activityId": attributes.id.uuidString, "expectedWorkspaceId": "workspace-one", "pushToken": "00b70e"
+        ])
+    }
+}
+
+private struct ActivityTestTokens: AccessTokenProviding {
+    func validAccessToken() async throws -> String { "access" }
 }
 
 private struct ValueResponse: Codable {

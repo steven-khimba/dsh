@@ -31,6 +31,7 @@ final class LiveVoiceSession {
     @ObservationIgnored private var requestsValuationJobs = false
     @ObservationIgnored private var eventFailure: String?
     @ObservationIgnored private var workspacePending = false
+    @ObservationIgnored private var activitySound: Bool?
 
     private(set) var state = State.idle
     private(set) var message: String?
@@ -190,6 +191,10 @@ final class LiveVoiceSession {
         }
     }
 
+    func beginGreetingLatency(_ origin: LiveVoiceGreetingLatencyOrigin) { audio.beginGreetingLatency(origin) }
+
+    func cancelGreetingLatency() { audio.cancelGreetingLatency() }
+
     func chooseAddress(_ choice: LiveVoiceAddressChoice) {
         guard canChooseAddress, let id = attempt, let review = addressReview else { return }
         addressChoicePending = true
@@ -276,6 +281,7 @@ final class LiveVoiceSession {
         playbackSegment = nil
         playbackTiming = false
         workspacePending = false
+        activitySound = nil
     }
 
     private func finish(_ id: UUID, failure: String? = nil, notice: String? = nil) {
@@ -355,19 +361,13 @@ private extension LiveVoiceSession {
             providerSpeechActive = false
             state = .working
             updateActivitySound()
-        case .transcript:
-            if event.final == true, state == .listening {
-                state = .working
-                updateActivitySound()
-            }
-        case .thinking:
-            if state == .listening {
-                state = .working
-                updateActivitySound()
-            }
-        case .working:
-            workspacePending = event.workspacePending == true
+        case .transcript where event.final == true && state == .listening,
+             .thinking where state == .listening:
+            state = .working
             updateActivitySound()
+        case .transcript, .thinking:
+            break
+        case .working: updateWorkspaceActivity(event)
         case .reply: addHandoffs(event.handoffs)
         case .valuationJob:
             valuationJob = event.valuationJob
@@ -407,6 +407,12 @@ private extension LiveVoiceSession {
         }
     }
 
+    func updateWorkspaceActivity(_ event: LiveVoiceServerEvent) {
+        workspacePending = event.workspacePending == true
+        activitySound = event.activitySound
+        updateActivitySound()
+    }
+
     func addHandoffs(_ additions: [LiveVoiceHandoff]) {
         guard state != .connecting else { return }
         for handoff in additions {
@@ -431,6 +437,8 @@ private extension LiveVoiceSession {
         eventFailure = failure
         message = failure
         addressChoicePending = false
+        activitySound = false
+        audio.stopActivitySound()
         acceptsPlayback = false
         playbackSegment = nil
         audio.clearPlayback()
@@ -495,8 +503,10 @@ private extension LiveVoiceSession {
     func playbackDrained(_ id: UUID) {
         guard attempt == id else { return }
         isPlayingReply = false
-        guard !acceptsPlayback, state == .greeting || state == .speaking else { return }
-        listen()
+        if !acceptsPlayback, state == .greeting || state == .speaking {
+            listen()
+        }
+        updateActivitySound()
     }
 
     func input(_ pcm: Data, id: UUID) {
@@ -508,7 +518,9 @@ private extension LiveVoiceSession {
 
     func updateActivitySound() {
         let canPlay = state == .working || state == .listening
-        let shouldPlay = activitySoundsEnabled && workspacePending && canPlay && !providerSpeechActive
+        let serverRequestsSound = activitySound ?? workspacePending
+        let shouldPlay = activitySoundsEnabled && serverRequestsSound && canPlay && !providerSpeechActive
+            && !isPlayingReply && !audio.isPlaying
         if shouldPlay { audio.startActivitySound() } else { audio.stopActivitySound() }
     }
 

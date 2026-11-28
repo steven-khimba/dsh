@@ -6,12 +6,16 @@ import { privateWorkspace } from './db.js';
 import { handleNativeDocumentPreviewRequest } from './document-previews.js';
 import { nativeError } from './native-errors.js';
 import { nativeWorkspaceAccessActive } from './native-prompt.js';
-import { now, seal, unseal } from './security.js';
+import {
+  boundedBody, decodeURIComponentHeader, now, safeFilename, seal, sha256Hex, unseal,
+} from './security.js';
 import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
+import { isValidUsdzArchive } from './usdz.js';
 
 const maximumPageSize = 100;
 const maximumCursorAgeSeconds = 60 * 60;
 const maximumNativeFileBytes = 50 * 1024 * 1024;
+const maximumRoomPlanEvidenceBytes = 20 * 1024 * 1024;
 const fileId = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const listQuery = z.object({
@@ -108,6 +112,55 @@ async function ownerFailure(response: Response): Promise<Response> {
 
 /** Read-only native adapter for user-visible files in the principal's private workspace. */
 export const nativeFiles = new Hono<AppBindings>();
+
+nativeFiles.post('/roomplan', async c => {
+  const principal = c.get('nativePrincipal');
+  if (!principal) return nativeError(401, 'Sign in to continue');
+  if (c.req.header('content-type')?.toLowerCase() !== 'model/vnd.usdz+zip') {
+    return nativeError(415, 'RoomPlan evidence must be a USDZ file');
+  }
+  let filename: string;
+  try { filename = safeFilename(decodeURIComponentHeader(c.req.header('x-filename'), 'filename')); }
+  catch (error) {
+    if (error instanceof URIError) return nativeError(400, 'The RoomPlan filename is invalid');
+    throw error;
+  }
+  if (!filename.toLowerCase().endsWith('.usdz')) return nativeError(400, 'The RoomPlan filename is invalid');
+  const declaredBytes = z.coerce.number().int().positive().max(maximumRoomPlanEvidenceBytes)
+    .safeParse(c.req.header('x-file-bytes'));
+  const declaredDigest = digest.safeParse(c.req.header('x-file-digest'));
+  if (!declaredBytes.success || !declaredDigest.success) {
+    return nativeError(400, 'The RoomPlan file identity is invalid');
+  }
+  const { workspace, stub } = await workspaceOwner(c.env, principal);
+  if (c.req.header('x-office-workspace') !== workspace.id) {
+    return nativeError(409, 'Your private workspace changed', 'workspace_changed');
+  }
+  if (!await nativeWorkspaceAccessActive(c.env, workspace, principal.sessionHash, principal.accessHash)) {
+    return nativeError(401, 'Sign in to continue');
+  }
+  const bytes = await boundedBody(c.req.raw, maximumRoomPlanEvidenceBytes);
+  if (bytes.length !== declaredBytes.data || await sha256Hex(bytes) !== declaredDigest.data) {
+    return nativeError(409, 'The RoomPlan file changed before it was saved');
+  }
+  if (!isValidUsdzArchive(bytes)) {
+    return nativeError(422, 'The RoomPlan file is not a USDZ archive');
+  }
+  if (!await nativeWorkspaceAccessActive(c.env, workspace, principal.sessionHash, principal.accessHash)) {
+    return nativeError(401, 'Sign in to continue');
+  }
+  const saved = await stub.putArtifact(filename, bytes, 'model/vnd.usdz+zip', 'source');
+  const file = ownerFile.parse(await stub.nativeFileMetadata(saved.id));
+  if (file.filename !== filename || file.bytes !== bytes.length || file.digest !== declaredDigest.data
+    || file.contentType !== 'model/vnd.usdz+zip' || file.kind !== 'source' || file.id !== saved.id
+    || file.version !== saved.version) {
+    throw new HTTPException(502, { message: 'The private file owner returned an invalid RoomPlan receipt.' });
+  }
+  if (!await nativeWorkspaceAccessActive(c.env, workspace, principal.sessionHash, principal.accessHash)) {
+    return nativeError(401, 'Sign in to continue');
+  }
+  return c.json({ file }, 200, { 'cache-control': 'private, no-store' });
+});
 
 nativeFiles.get('/', async c => {
   const query = listQuery.safeParse(c.req.query());

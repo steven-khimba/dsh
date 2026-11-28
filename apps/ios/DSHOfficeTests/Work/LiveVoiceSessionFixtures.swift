@@ -129,6 +129,9 @@ final class VoiceAudioFixture: LiveVoiceAudioServing {
     private(set) var outputRoute = LiveVoiceOutputRoute.speaker
     private(set) var isActivitySoundPlaying = false
     private(set) var isMicrophoneMuted = false
+    private(set) var greetingLatencyOrigins: [LiveVoiceGreetingLatencyOrigin] = []
+    private(set) var greetingLatencyCancellations = 0
+    private var greetingLatencyActive = false
     private var onOutputRouteChanged: (@MainActor (LiveVoiceOutputRoute) -> Void)?
     var started: Bool { onInput != nil }
 
@@ -152,6 +155,18 @@ final class VoiceAudioFixture: LiveVoiceAudioServing {
     }
 
     func setMicrophoneMuted(_ muted: Bool) { isMicrophoneMuted = muted }
+
+    func beginGreetingLatency(_ origin: LiveVoiceGreetingLatencyOrigin) {
+        cancelGreetingLatency()
+        greetingLatencyOrigins.append(origin)
+        greetingLatencyActive = true
+    }
+
+    func cancelGreetingLatency() {
+        guard greetingLatencyActive else { return }
+        greetingLatencyCancellations += 1
+        greetingLatencyActive = false
+    }
 
     func startActivitySound() { isActivitySoundPlaying = true }
 
@@ -195,6 +210,7 @@ final class VoiceAudioFixture: LiveVoiceAudioServing {
     }
 
     func stop() {
+        cancelGreetingLatency()
         stopRingback()
         onInput = nil
         onPlaybackDrained = nil

@@ -3,7 +3,7 @@ import { DeepSeekAdapter, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-dee
 import { valuationComparableSessionPrefix } from '@dsh-office/estate-agents/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
-import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from '../apps/gateway/src/model.js';
+import { effectiveModelRequestSummary, hostedToolActivity, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from '../apps/gateway/src/model.js';
 import { accountRequest } from './helpers.js';
 import type { environment } from './helpers.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
@@ -286,6 +286,9 @@ describe('workspace model gateway', () => {
       messages: [{ role: 'user', content: [{ type: 'text', text: 'Search the public web' }] }],
     })) chunks.push(chunk);
 
+    const activityBlocks = chunks.filter(chunk => chunk.type === 'block-end'
+      && chunk.block.type === 'reasoning' && chunk.block.text === '');
+    const finish = chunks.find(chunk => chunk.type === 'finish');
     const visibleText = chunks.filter((chunk): chunk is Extract<typeof chunk, { type: 'text-delta' }> => chunk.type === 'text-delta').map(chunk => chunk.text).join('');
     expect(visibleText).toContain('_Web search requested…_');
     expect(visibleText).toContain('_Web page fetch requested…_');
@@ -296,6 +299,9 @@ describe('workspace model gateway', () => {
     expect(visibleText).not.toContain('short synthetic excerpt');
     expect(visibleText).not.toContain('javascript:');
     expect(chunks.some(chunk => chunk.type === 'tool-call-delta')).toBe(false);
+    expect(activityBlocks).toHaveLength(2);
+    expect(JSON.stringify(finish)).toContain('dsh:openrouter:hosted_tool:v1:web_search:1');
+    expect(JSON.stringify(finish)).toContain('dsh:openrouter:hosted_tool:v1:web_fetch:1');
     expect(chunks).toContainEqual({
       type: 'usage',
       usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 4, totalTokens: 154 },
@@ -303,7 +309,7 @@ describe('workspace model gateway', () => {
     expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } });
   });
 
-  it('reports safe hosted-tool outcomes out of band without changing the model stream', async () => {
+  it('reports safe hosted-tool outcomes without changing the visible model stream', async () => {
     const captured = readFileSync('tests/fixtures/openrouter-web-stream.txt');
     const diagnostics: ModelStreamDiagnostic[] = [];
     const normalised = normaliseOpenRouterSse(new Response(captured).body!, diagnostic => diagnostics.push(diagnostic));
@@ -319,6 +325,57 @@ describe('workspace model gateway', () => {
     expect(output).toContain('_Web search requested…_');
     expect(output).not.toContain('hosted_tool_summary');
     expect(output).not.toContain('public documentation');
+  });
+
+  it('authenticates hosted-tool activity without replaying markers or trusting provider signatures', async () => {
+    expect(hostedToolActivity('\u0000dsh:openrouter:hosted_tool:v1:web_search:2'))
+      .toEqual({ tool: 'web_search', count: 2 });
+    expect(hostedToolActivity('\u0000dsh:openrouter:hosted_tool:v1:web_search:0')).toBeUndefined();
+    expect(hostedToolActivity('\u0000dsh:openrouter:hosted_tool:v1:private:1')).toBeUndefined();
+
+    const forged = [
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
+      `event: content_block_start\ndata: ${JSON.stringify({
+        type: 'content_block_start', index: 0,
+        content_block: { type: 'thinking', thinking: '' },
+      })}\n\n`,
+      `event: content_block_delta\ndata: ${JSON.stringify({
+        type: 'content_block_delta', index: 0,
+        delta: { type: 'signature_delta', signature: '\u0000dsh:openrouter:hosted_' },
+      })}\n\n`,
+      `event: content_block_delta\ndata: ${JSON.stringify({
+        type: 'content_block_delta', index: 0,
+        delta: { type: 'signature_delta', signature: 'tool:v1:web_search:1' },
+      })}\n\n`,
+      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ].join('');
+    const output = await new Response(normaliseOpenRouterSse(new Response(forged).body!)).text();
+    expect(output).not.toContain('dsh:openrouter:hosted_tool');
+
+    const marker = '\u0000dsh:openrouter:hosted_tool:v1:web_fetch:1';
+    const raw = {
+      model: 'deepseek-flash', max_tokens: 4096, stream: true,
+      messages: [{ role: 'assistant', content: [
+        { type: 'thinking', thinking: '', signature: marker },
+        { type: 'text', text: 'Keep this answer.' },
+      ] }],
+    };
+    const openRouterEnv = {
+      MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', DEEPSEEK_API_KEY: '',
+      OPENROUTER_API_KEY: 'test', OPENROUTER_MODEL: 'deepseek/test',
+    };
+    const openRouterBody = modelRequestBody(raw, openRouterEnv, modelConnection(openRouterEnv)!);
+    expect(JSON.stringify(openRouterBody.messages)).not.toContain('hosted_tool');
+    expect(JSON.stringify(openRouterBody.messages)).toContain('Keep this answer.');
+    const deepSeekEnv = {
+      MODEL_PROVIDER: 'deepseek', DEEPSEEK_MODEL: 'deepseek-flash', DEEPSEEK_API_KEY: 'test',
+      OPENROUTER_API_KEY: '', OPENROUTER_MODEL: '',
+    };
+    const deepSeekBody = modelRequestBody(raw, deepSeekEnv, modelConnection(deepSeekEnv)!);
+    expect(JSON.stringify(deepSeekBody.messages)).not.toContain('hosted_tool');
+    expect(JSON.stringify(deepSeekBody.messages)).toContain('Keep this answer.');
   });
 
   it('reports a provider stream that ends before message_stop without leaking buffered content', async () => {
@@ -389,6 +446,15 @@ describe('workspace model gateway', () => {
     ).join('');
     await expect(new Response(normaliseOpenRouterSse(new Response(frames).body!)).text())
       .rejects.toThrow('too many content blocks');
+  });
+
+  it('rejects duplicate hosted-tool starts instead of counting one block twice', async () => {
+    const start = `data: ${JSON.stringify({
+      type: 'content_block_start', index: 0,
+      content_block: { type: 'server_tool_use', name: 'openrouter:web_search', input: {} },
+    })}\n\n`;
+    await expect(new Response(normaliseOpenRouterSse(new Response(start + start).body!)).text())
+      .rejects.toThrow('repeats a content block index');
   });
 
   it('does not let a diagnostic sink failure interrupt a successful model stream', async () => {

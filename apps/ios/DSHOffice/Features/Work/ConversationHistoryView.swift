@@ -57,6 +57,10 @@ struct ConversationHistoryView: View {
         }
         .toolbar {
             if !model.isAccessUnavailable {
+                ToolbarItem(placement: .principal) {
+                    ConversationNavigationTitle(title: model.conversation.displayTitle,
+                                                isReconnecting: model.isReconnecting)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     LiveVoiceButton(sourceSessionID: model.conversation.id)
                 }
@@ -191,36 +195,51 @@ struct ConversationHistoryView: View {
 
     @ViewBuilder
     private var transcriptContents: some View {
+        let items = model.transcriptItems
         if model.displayedBefore != nil {
             Button("Load earlier history") { Task { await model.load(reset: false) } }
                 .frame(minHeight: OfficeTheme.minimumTarget)
                 .disabled(model.isLoading)
         }
-        ForEach(model.transcriptItems) { item in
-            TimelineItemView(
-                item: item, resultTransfer: resultTransfer, captureMessage: captureAction(for: item), webURL: webURL
-            )
+        ForEach(ConversationTranscriptBlock.group(items)) { block in
+            switch block {
+            case let .item(item):
+                TimelineItemView(
+                    item: item,
+                    resultTransfer: resultTransfer,
+                    captureMessage: captureAction(for: item),
+                    webURL: webURL
+                )
+            case let .activity(items):
+                ConversationActivityTimeline(items: items)
+            }
         }
         if let assistant = model.followState?.assistant, !assistant.text.isEmpty {
             LiveAssistantRow(assistant: assistant, webURL: webURL)
         } else if model.followState?.activeTurn != nil || model.followState?.assistant != nil {
-            ProgressView(model.isStoppingResponse ? "Stopping response…" : "Reagent is working…")
-                .font(.footnote)
-                .foregroundStyle(OfficeTheme.secondaryText)
+            if let notice = workingNotice(lastItem: items.last) {
+                ProgressView(notice).font(.footnote).foregroundStyle(OfficeTheme.secondaryText)
+            }
         } else if model.hasUnavailableTranscriptTail {
             if let webURL { ConversationWebLink(url: webURL) }
-        } else if model.hasLoaded, model.transcriptItems.isEmpty, model.displayedBefore == nil, model.failure == nil {
+        } else if model.hasLoaded, items.isEmpty, model.displayedBefore == nil, model.failure == nil {
             Text("What can Reagent help with?")
                 .font(.title2.weight(.semibold))
                 .padding(.top, 24)
         }
-        if let notice = model.followNotice { conversationNotice(notice) }
+        if let notice = model.followNotice, !model.isReconnecting { conversationNotice(notice) }
         if let notice = model.stopNotice { conversationNotice(notice) }
         if let failure = model.failure {
             conversationNotice(failure)
             Button("Try again") { Task { await model.load(reset: model.items.isEmpty) } }
                 .frame(minHeight: OfficeTheme.minimumTarget)
         }
+    }
+
+    private func workingNotice(lastItem: ConversationTimelineItem?) -> String? {
+        if model.isStoppingResponse { return "Stopping response…" }
+        if case let .activity(activity) = lastItem, activity.state == .running { return nil }
+        return "Reagent is working…"
     }
 
     private func conversationNotice(_ text: String) -> some View {
@@ -232,7 +251,7 @@ struct ConversationHistoryView: View {
         if let composeModel {
             ConversationComposer(
                 model: composeModel,
-                steeringAvailable: model.followState?.activeTurn != nil,
+                steeringAvailable: model.followState?.activeTurn != nil && !model.isReconnecting,
                 isStopping: model.isStoppingResponse,
                 stopResponse: stopResponseAction,
                 focusOnOpen: focusComposerOnOpen
@@ -300,103 +319,7 @@ struct ConversationHistoryView: View {
     }
 }
 
-private struct LiveAssistantRow: View {
-    let assistant: ConversationStreamFrame.Assistant
-    let webURL: URL?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Reagent")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(OfficeTheme.accent)
-            Text(assistant.text)
-                .foregroundStyle(OfficeTheme.primaryText)
-                .textSelection(.enabled)
-            if assistant.textTruncated, let webURL {
-                ConversationWebLink(url: webURL)
-            }
-        }
-    }
-}
-
-struct TimelineItemView: View {
-    let item: ConversationTimelineItem
-    var resultTransfer: ConversationResultTransfer?
-    var captureMessage: (() -> Void)?
-    var webURL: URL?
-
-    init(
-        item: ConversationTimelineItem,
-        resultTransfer: ConversationResultTransfer? = nil,
-        captureMessage: (() -> Void)? = nil,
-        webURL: URL? = nil
-    ) {
-        self.item = item
-        self.resultTransfer = resultTransfer
-        self.captureMessage = captureMessage
-        self.webURL = webURL
-    }
-
-    var body: some View {
-        switch item {
-        case let .message(_, time, role, text, truncated, attachments, _, _, incomplete):
-            ConversationMessageRow(
-                role: role, text: text, time: time, attachments: attachments,
-                textTruncated: truncated, voiceTranscriptIncomplete: incomplete,
-                captureMessage: captureMessage, webURL: webURL
-            )
-        case let .result(_, time, referenceId, filename, contentType, bytes, digest, version, createdAt, attribution):
-            VStack(alignment: .leading, spacing: 6) {
-                Label(Self.displayName(filename), systemImage: "doc.badge.checkmark")
-                    .font(.body.weight(.semibold))
-                Text(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))
-                    .font(.caption)
-                    .foregroundStyle(OfficeTheme.secondaryText)
-                if let resultTransfer, let result = resultTransfer.reference(for: item) {
-                    ConversationResultActions(item: item, result: result, transfer: resultTransfer)
-                    if resultTransfer.openingReferenceID == result.referenceID { ProgressView("Preparing result…") }
-                    if !LiveDocumentRepository.canPreviewResult(result), let webURL {
-                        ConversationWebLink(url: webURL)
-                    }
-                }
-                DisclosureGroup("File details") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("\(contentType) · Version \(version)")
-                        Text("Reference \(referenceId)")
-                        Text("Digest \(digest)")
-                        if let attribution {
-                            Text(attribution.instructionId.map {
-                                "Property \(attribution.propertyId) · Instruction \($0)"
-                            } ?? "Property \(attribution.propertyId)")
-                        }
-                        Text("Created \(timelineDate(createdAt))")
-                        if let time { Text(timelineDate(time)) }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(OfficeTheme.secondaryText)
-                    .textSelection(.enabled)
-                }
-                .font(.footnote)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .officePanel()
-        case .unsupported:
-            EmptyView()
-        }
-    }
-
-    private static func displayName(_ filename: String) -> String {
-        let leaf = filename.split(separator: "/").last.map(String.init) ?? "Result"
-        return ProtectedDocumentStore.safeExportFilename(leaf)
-    }
-
-    private func timelineDate(_ milliseconds: Double) -> String {
-        Date(timeIntervalSince1970: milliseconds / 1000).formatted(date: .abbreviated, time: .shortened)
-    }
-}
-
-private struct ConversationMessageRow: View {
+struct ConversationMessageRow: View {
     let role: TimelineRole
     let text: String
     let time: Double?
@@ -475,7 +398,7 @@ private struct ConversationMessageRow: View {
     }
 }
 
-private struct ConversationWebLink: View {
+struct ConversationWebLink: View {
     let url: URL
 
     var body: some View {

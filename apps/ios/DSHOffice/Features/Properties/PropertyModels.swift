@@ -150,11 +150,24 @@ actor LivePropertyRepository: PropertyServing {
     private let api: APIClient
     private let tokens: any AccessTokenProviding
     private let organisationId: String
+    private let workspaceId: String
+    private let baseURL: URL
+    private let uploadTransport: any HTTPTransport
 
-    init(api: APIClient, tokens: any AccessTokenProviding, organisationId: String) {
+    init(
+        api: APIClient,
+        tokens: any AccessTokenProviding,
+        organisationId: String,
+        workspaceId: String,
+        baseURL: URL,
+        uploadTransport: any HTTPTransport = URLSessionHTTPTransport()
+    ) {
         self.api = api
         self.tokens = tokens
         self.organisationId = organisationId
+        self.workspaceId = workspaceId
+        self.baseURL = baseURL
+        self.uploadTransport = uploadTransport
     }
 
     func list(query: String, after: String?) async throws -> PropertyPageResult {
@@ -186,11 +199,56 @@ actor LivePropertyRepository: PropertyServing {
     }
 }
 
+extension LivePropertyRepository: RoomPlanEvidenceUploading {
+    func uploadRoomPlanEvidence(
+        _ data: Data,
+        filename: String,
+        digest: String
+    ) async throws -> PrivateRoomPlanEvidence {
+        guard !data.isEmpty, data.count <= RoomPlanExportPayload.maximumBytes,
+              ProtectedDocumentStore.digest(data) == digest,
+              let encodedFilename = filename.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            throw PropertyRepositoryError.invalidRoomPlanEvidence
+        }
+        let token = try await tokens.validAccessToken()
+        var request = URLRequest(url: baseURL.appending(path: "api/mobile/v1/files/roomplan"))
+        request.httpMethod = "POST"
+        request.httpBody = data
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("model/vnd.usdz+zip", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue(organisationId, forHTTPHeaderField: "X-Office-Organisation")
+        request.setValue(workspaceId, forHTTPHeaderField: "X-Office-Workspace")
+        request.setValue(encodedFilename, forHTTPHeaderField: "X-Filename")
+        request.setValue(String(data.count), forHTTPHeaderField: "X-File-Bytes")
+        request.setValue(digest, forHTTPHeaderField: "X-File-Digest")
+        let (responseData, response) = try await uploadTransport.data(for: request, maximumBytes: 32 * 1024)
+        guard response.url?.scheme == request.url?.scheme,
+              response.url?.host == request.url?.host,
+              response.url?.port == request.url?.port else { throw APIClientError.unexpectedResponseOrigin }
+        guard response.statusCode == 200 else { throw APIClientError.http(status: response.statusCode) }
+        guard response.value(forHTTPHeaderField: "X-Office-Organisation") == organisationId else {
+            throw APIClientError.organisationResponseMissing
+        }
+        let file = try JSONDecoder().decode(RoomPlanEvidenceEnvelope.self, from: responseData).file
+        guard file.filename == filename, file.contentType == "model/vnd.usdz+zip",
+              file.bytes == data.count, file.digest == digest, file.kind == "source" else {
+            throw APIClientError.invalidResponseBody
+        }
+        return file
+    }
+}
+
+private struct RoomPlanEvidenceEnvelope: Decodable, Sendable {
+    let file: PrivateRoomPlanEvidence
+}
+
 struct CRMOperationRequest<Input: Encodable & Sendable>: Encodable {
     let input: Input
 }
 
-enum PropertyRepositoryError: Error { case wrongRecord }
+enum PropertyRepositoryError: Error { case wrongRecord, invalidRoomPlanEvidence }
 
 @MainActor
 @Observable
@@ -220,6 +278,7 @@ final class PropertiesModel {
     }
 
     var nextCursor: String? { normalizedQuery == pageQuery ? pageCursor : nil }
+    var roomPlanUploader: (any RoomPlanEvidenceUploading)? { repository as? any RoomPlanEvidenceUploading }
     var displayedProperties: [PropertyRecord] { isSearchPending ? [] : properties }
     var hasLoadedProperties: Bool { loaded }
     var shouldDebounceSearch: Bool { loaded || !normalizedQuery.isEmpty }

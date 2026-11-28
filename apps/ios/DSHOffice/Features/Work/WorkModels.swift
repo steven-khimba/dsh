@@ -23,119 +23,6 @@ protocol ConversationServing: Sendable {
     func conversations(cursor: String?) async throws -> ConversationPage
 }
 
-struct TimelineAttachment: Decodable, Equatable, Identifiable {
-    let kind: String
-    let id: String
-    let name: String?
-    let mediaType: String?
-    let bytes: Int?
-}
-
-struct TimelineAttribution: Decodable, Equatable {
-    let propertyId: String
-    let instructionId: String?
-}
-
-enum TimelineRole: String, Decodable, Equatable {
-    case user
-    case assistant
-}
-
-enum ConversationTimelineItem: Decodable, Equatable, Identifiable {
-    case message(
-        sequence: Int, time: Double?, role: TimelineRole, text: String,
-        textTruncated: Bool, attachments: [TimelineAttachment], hasUnsupportedContent: Bool,
-        captureUnavailable: Bool = false, voiceTranscriptIncomplete: Bool = false
-    )
-    case result(
-        sequence: Int, time: Double?, referenceId: String, filename: String,
-        contentType: String, bytes: Int, digest: String, artifactVersion: Int,
-        createdAt: Double, attribution: TimelineAttribution?
-    )
-    case unsupported(sequence: Int, time: Double?)
-
-    var sequence: Int {
-        switch self {
-        case let .message(sequence, _, _, _, _, _, _, _, _),
-             let .result(sequence, _, _, _, _, _, _, _, _, _),
-             let .unsupported(sequence, _):
-            sequence
-        }
-    }
-
-    var id: String {
-        switch self {
-        case let .message(sequence, _, _, _, _, _, _, _, _): "message:\(sequence)"
-        case let .result(_, _, referenceId, _, _, _, _, _, _, _): "result:\(referenceId)"
-        case let .unsupported(sequence, _): "unsupported:\(sequence)"
-        }
-    }
-
-    var captureUnavailable: Bool {
-        guard case let .message(_, _, _, _, _, _, _, unavailable, _) = self else { return true }
-        return unavailable
-    }
-
-    var isOpaqueActivity: Bool {
-        if case .unsupported = self { return true }
-        return false
-    }
-
-    private var sortRank: Int {
-        if case .result = self { return 1 }
-        return 0
-    }
-
-    static func precedes(_ left: Self, _ right: Self) -> Bool {
-        (left.sequence, left.sortRank, left.id) < (right.sequence, right.sortRank, right.id)
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case kind, sequence, time, role, text, textTruncated, attachments, hasUnsupportedContent, captureUnavailable
-        case voiceTranscriptIncomplete
-        case referenceId, filename, contentType, bytes, digest, artifactVersion, createdAt, attribution
-    }
-
-    private enum Kind: String, Decodable { case message, result, unsupported }
-
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        switch try values.decode(Kind.self, forKey: .kind) {
-        case .message:
-            self = try .message(
-                sequence: values.decode(Int.self, forKey: .sequence),
-                time: values.decodeIfPresent(Double.self, forKey: .time),
-                role: values.decode(TimelineRole.self, forKey: .role),
-                text: values.decode(String.self, forKey: .text),
-                textTruncated: values.decode(Bool.self, forKey: .textTruncated),
-                attachments: values.decode([TimelineAttachment].self, forKey: .attachments),
-                hasUnsupportedContent: values.decode(Bool.self, forKey: .hasUnsupportedContent),
-                captureUnavailable: values.decodeIfPresent(Bool.self, forKey: .captureUnavailable) ?? false,
-                voiceTranscriptIncomplete: values.decodeIfPresent(Bool.self, forKey: .voiceTranscriptIncomplete)
-                    ?? false
-            )
-        case .result:
-            self = try .result(
-                sequence: values.decode(Int.self, forKey: .sequence),
-                time: values.decodeIfPresent(Double.self, forKey: .time),
-                referenceId: values.decode(String.self, forKey: .referenceId),
-                filename: values.decode(String.self, forKey: .filename),
-                contentType: values.decode(String.self, forKey: .contentType),
-                bytes: values.decode(Int.self, forKey: .bytes),
-                digest: values.decode(String.self, forKey: .digest),
-                artifactVersion: values.decode(Int.self, forKey: .artifactVersion),
-                createdAt: values.decode(Double.self, forKey: .createdAt),
-                attribution: values.decodeIfPresent(TimelineAttribution.self, forKey: .attribution)
-            )
-        case .unsupported:
-            self = try .unsupported(
-                sequence: values.decode(Int.self, forKey: .sequence),
-                time: values.decodeIfPresent(Double.self, forKey: .time)
-            )
-        }
-    }
-}
-
 struct ConversationHistoryPage: Decodable, Equatable {
     let conversationId: String
     let revision: String
@@ -170,6 +57,10 @@ protocol ConversationHistoryServing: Sendable {
             ConversationSummary(
                 id: "conversation-4", title: "Quarterly vendor update",
                 createdAt: 1_795_510_800_000, eventCount: 2, revision: "2"
+            ),
+            ConversationSummary(
+                id: "conversation-5", title: "Property valuation",
+                createdAt: 1_795_507_200_000, eventCount: 7, revision: "7"
             ),
         ]
 
@@ -231,6 +122,12 @@ protocol ConversationHistoryServing: Sendable {
                     items: [], nextBefore: nil, richParity: "partial"
                 )
             }
+            if conversationId == "conversation-5" {
+                return ConversationHistoryPage(
+                    conversationId: conversationId, revision: "7", eventCount: 7,
+                    items: valuationTimeline(), nextBefore: nil, richParity: "partial"
+                )
+            }
             let isPartialVoice = conversationId == "conversation-3"
             return ConversationHistoryPage(
                 conversationId: conversationId,
@@ -261,6 +158,31 @@ protocol ConversationHistoryServing: Sendable {
                 richParity: "partial"
             )
         }
+
+        private func valuationTimeline() -> [ConversationTimelineItem] {
+            [
+                .message(sequence: 0, time: nil, role: .user,
+                         text: "Draft a probate valuation for a detached home in Naas. Use a desktop review.",
+                         textTruncated: false, attachments: [], hasUnsupportedContent: false),
+                .message(sequence: 1, time: nil, role: .assistant,
+                         text: "I’ll check the CRM and look for comparable sales.",
+                         textTruncated: false, attachments: [], hasUnsupportedContent: false),
+                .activity(.init(id: "thought", sequence: 2, time: nil, kind: .thinking,
+                                state: .completed, title: "Thought", detail: nil, summary: nil, durationMs: 4_000)),
+                .activity(.init(id: "crm", sequence: 3, time: nil, kind: .tool,
+                                state: .completed, title: "Checked CRM", detail: nil, summary: "1 match",
+                                durationMs: nil)),
+                .activity(.init(id: "search", sequence: 4, time: nil, kind: .webSearch,
+                                state: .completed, title: "Searched the web", detail: "Naas comparable sales",
+                                summary: "3 sources", durationMs: nil)),
+                .activity(.init(id: "subagent", sequence: 5, time: nil, kind: .subagent,
+                                state: .running, title: "Sub-agent", detail: "Reviewing Naas comparables", summary: nil,
+                                durationMs: nil)),
+                .message(sequence: 6, time: nil, role: .assistant,
+                         text: "I found the CRM record. The sales review is underway.",
+                         textTruncated: false, attachments: [], hasUnsupportedContent: false),
+            ]
+        }
     }
 #endif
 
@@ -277,6 +199,7 @@ final class ConversationHistoryModel {
     private(set) var hasLoaded = false
     private(set) var failure: String?
     private(set) var followNotice: String?
+    private(set) var isReconnecting = false
     private(set) var followState: ConversationFollowState?
     private(set) var isAccessUnavailable = false
     private(set) var isStoppingResponse = false
@@ -287,7 +210,28 @@ final class ConversationHistoryModel {
     private var generation = 0
 
     var displayedItems: [ConversationTimelineItem] { followState?.items ?? items }
-    var transcriptItems: [ConversationTimelineItem] { displayedItems.filter { !$0.isOpaqueActivity } }
+    var transcriptItems: [ConversationTimelineItem] {
+        var transcript: [ConversationTimelineItem] = []
+        var activityIndices: [String: Int] = [:]
+        var liveActivity = followState?.liveActivity
+        for item in displayedItems where !item.isOpaqueActivity {
+            if case let .activity(activity) = item {
+                if let live = liveActivity, activity.kind == live.kind, activity.sequence >= live.sequence {
+                    liveActivity = nil
+                }
+                if let index = activityIndices[activity.id], case let .activity(first) = transcript[index] {
+                    transcript[index] = .activity(activity.anchored(to: first))
+                    continue
+                }
+                activityIndices[activity.id] = transcript.count
+            }
+            transcript.append(item)
+        }
+        if let activity = liveActivity {
+            transcript.append(.activity(activity))
+        }
+        return transcript
+    }
     var displayedBefore: Int? {
         guard let followState else { return nextBefore }
         return followState.nextBefore
@@ -296,7 +240,9 @@ final class ConversationHistoryModel {
     var hasUnavailableTranscriptTail: Bool {
         guard followState?.activeTurn == nil, followState?.assistant == nil,
               displayedItems.last?.isOpaqueActivity == true else { return false }
-        guard let lastVisible = transcriptItems.last else { return true }
+        guard let lastVisible = displayedItems.last(where: { !$0.isOpaqueActivity && !$0.isActivity }) else {
+            return true
+        }
         if case .message(_, _, .user, _, _, _, _, _, _) = lastVisible { return true }
         return false
     }
@@ -316,7 +262,7 @@ final class ConversationHistoryModel {
     }
 
     var stoppableTurn: ConversationActiveTurn? {
-        guard repository is any ConversationStopping, followLease != nil, !isAccessUnavailable,
+        guard repository is any ConversationStopping, followLease != nil, !isAccessUnavailable, !isReconnecting,
               let turn = followState?.activeTurn, turn != suppressedStop else { return nil }
         return turn
     }
@@ -381,10 +327,12 @@ final class ConversationHistoryModel {
         let conversationId = conversation.id
         followLease = lease
         followState = nil
+        isReconnecting = false
         defer {
             if followLease == lease {
                 followState = nil
                 followLease = nil
+                isReconnecting = false
             }
         }
         var delay = 1
@@ -401,20 +349,20 @@ final class ConversationHistoryModel {
             }
             if followLease != lease || Task.isCancelled { return }
             if openedAt.duration(to: .now) > .seconds(15), followState != nil { delay = 1 }
-            followState = nil
-            followNotice = "Reconnecting to live updates…"
+            isReconnecting = true
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             delay = min(15, delay * 2)
         }
     }
 
     private func receive(_ frame: ConversationStreamFrame, conversationId: String) throws {
-        if followState != nil {
-            try followState?.apply(frame)
-        } else {
+        if isReconnecting || followState == nil {
             followState = try ConversationFollowState(conversationId: conversationId, snapshot: frame)
+        } else {
+            try followState?.apply(frame)
         }
         if frame.activeTurnUpdate == .set(nil) { suppressedStop = nil }
+        isReconnecting = false
         followNotice = nil
     }
 
@@ -501,6 +449,7 @@ final class ConversationHistoryModel {
         revision = nil
         followState = nil
         followNotice = nil
+        isReconnecting = false
         failure = message
     }
 
@@ -510,6 +459,7 @@ final class ConversationHistoryModel {
         followLease = nil
         followState = nil
         followNotice = nil
+        isReconnecting = false
         isStoppingResponse = false
         suppressedStop = nil
         stopNotice = nil

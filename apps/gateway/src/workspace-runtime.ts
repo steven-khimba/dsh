@@ -858,6 +858,11 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       && await (requireAI ? nativeWorkspaceAuthorised : nativeWorkspaceAccessActive)(this.env, workspace, authority.sessionHash, authority.accessHash);
     return active && !this.stopping && !this.deleting && !this.maintenanceOperations;
   }
+  protected nativeConversationBridge(expectedWorkspaceId: string, sessionHash: string, accessHash: string, requireAI = false) {
+    const authority = { kind: 'ios-conversation' as const, sessionHash, accessHash, expectedWorkspaceId };
+    return [() => this.nativeConversationAccessActive(authority, requireAI),
+      (request: Request) => this.proxyWithAuthority(request, authority)] as const;
+  }
 
   protected async proxyWithAuthority(request: Request, authority: WorkspaceProxyAuthority): Promise<Response> {
     const sessionLive = async () => {

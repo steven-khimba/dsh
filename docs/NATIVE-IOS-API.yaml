@@ -198,10 +198,16 @@ paths:
         default: { $ref: '#/components/responses/Error' }
   /api/mobile/v1/workspace/prewarm:
     $ref: ./NATIVE-IOS-CHAT-CONTROLS.yaml#/prewarmWorkspace
+  /api/mobile/v1/workspace/property-conversations:
+    $ref: ./NATIVE-IOS-PROPERTY-CONVERSATIONS.yaml#/createPropertyConversation
+  /api/mobile/v1/workspace/property-context-verifications:
+    $ref: ./NATIVE-IOS-PROPERTY-CONVERSATIONS.yaml#/verifyPropertyContext
   /api/mobile/v1/workspace/live-voice:
     $ref: ./NATIVE-IOS-LIVE-VOICE.yaml#/capability
   /api/mobile/v1/workspace/live-voice/session:
     $ref: ./NATIVE-IOS-LIVE-VOICE.yaml#/session
+  /api/mobile/v1/workspace/valuations/{conversationId}/live-activity:
+    $ref: ./NATIVE-IOS-LIVE-VOICE.yaml#/valuationLiveActivity
   /api/mobile/v1/workspace/conversations:
     get:
       operationId: listNativeConversations
@@ -356,6 +362,7 @@ paths:
       parameters:
         - { $ref: '#/components/parameters/Organisation' }
         - { $ref: '#/components/parameters/ConversationId' }
+        - { $ref: './NATIVE-IOS-CHAT-CONTROLS.yaml#/conversationActivityHeader' }
         - { name: before, in: query, schema: { type: integer, minimum: 0 } }
         - { name: expectedWorkspaceId, in: query, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
         - { $ref: '#/components/parameters/ConversationLimit' }
@@ -430,7 +437,8 @@ paths:
         frames share its epoch and increment publication revision. The snapshot
         includes a nullable nextBefore cursor for older REST history, taken from
         the oldest raw snapshot record even when that record is projected out. On a gap or
-        disconnect, discard transient state and open a new stream. The server
+        disconnect, open a new stream and replace the last visible state with
+        its authoritative snapshot. The server
         sends periodic SSE keepalive comments and closes at access expiry or
         loss of workspace authority. Reconnecting does not resubmit a prompt.
         With controls=1, the snapshot includes activeTurn, either null or
@@ -440,6 +448,7 @@ paths:
       parameters:
         - { $ref: '#/components/parameters/Organisation' }
         - { $ref: '#/components/parameters/ConversationId' }
+        - { $ref: './NATIVE-IOS-CHAT-CONTROLS.yaml#/conversationActivityHeader' }
         - { name: controls, in: query, schema: { type: string, const: '1' } }
         - { name: expectedWorkspaceId, in: query, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
       responses:
@@ -693,38 +702,10 @@ paths:
     $ref: ./NATIVE-IOS-DOCUMENT-PATHS.yaml#/previewPage
   /api/mobile/v1/files/previews/{previewId}/original:
     $ref: ./NATIVE-IOS-DOCUMENT-PATHS.yaml#/previewOriginal
+  /api/mobile/v1/files/roomplan:
+    $ref: ./NATIVE-IOS-DOCUMENT-PATHS.yaml#/uploadRoomPlan
   /api/mobile/v1/files/{fileId}:
-    get:
-      operationId: getNativeFileMetadata
-      description: |
-        Look up an exact ready source or generated file in the private workspace.
-        An earlier ready version retains its own ID. Content requests must still
-        supply the file's version, digest and byte count.
-      parameters:
-        - { $ref: '#/components/parameters/Organisation' }
-        - { name: fileId, in: path, required: true, schema: { type: string, format: uuid } }
-      responses:
-        '200':
-          description: Metadata without storage identifiers
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [file]
-                properties:
-                  file:
-                    type: object
-                    required: [id, filename, contentType, bytes, digest, kind, version, createdAt]
-                    properties:
-                      id: { type: string, format: uuid }
-                      filename: { type: string }
-                      contentType: { type: string }
-                      bytes: { type: integer, minimum: 0, maximum: 52428800 }
-                      digest: { type: string, pattern: '^[a-f0-9]{64}$' }
-                      kind: { enum: [source, generated] }
-                      version: { type: integer, minimum: 1 }
-                      createdAt: { $ref: '#/components/schemas/UnixMillis' }
-        default: { $ref: '#/components/responses/Error' }
+    $ref: ./NATIVE-IOS-DOCUMENT-PATHS.yaml#/fileMetadata
 components:
   securitySchemes:
     nativeBearer: { type: http, scheme: bearer }
@@ -867,7 +848,7 @@ components:
       type: object
       required: [kind, sequence, time]
       properties:
-        kind: { enum: [message, result, unsupported] }
+        kind: { enum: [message, result, activity, unsupported] }
         sequence: { type: integer, minimum: 0 }
         time: { type: [integer, 'null'], description: Unix milliseconds where reported }
       oneOf:
@@ -912,6 +893,10 @@ components:
           properties:
             kind: { const: unsupported }
             reason: { const: rich-content }
+        - required: [activity]
+          properties:
+            kind: { const: activity }
+            activity: { $ref: './NATIVE-IOS-CHAT-CONTROLS.yaml#/conversationActivity' }
     TodayAttention:
       type: object
       required: [section, updatedAt, items, attentionIncomplete, attentionScanned]

@@ -78,7 +78,8 @@ enum ConversationDeletionIssue {
 }
 
 actor LiveConversationRepository: ConversationServing, ConversationHistoryServing, ConversationFollowing,
-    ConversationDeleting, ConversationRenaming, ConversationCreating, ConversationForking, ConversationStopping,
+    ConversationDeleting, ConversationRenaming, ConversationCreating, PropertyConversationCreating,
+    ConversationForking, ConversationStopping,
     ConversationQueueServing, ConversationWorkspacePrewarming, ConversationWebLinkProviding {
     private let api: APIClient
     private let tokens: any AccessTokenProviding
@@ -157,7 +158,8 @@ actor LiveConversationRepository: ConversationServing, ConversationHistoryServin
             ],
             queryItems: query,
             authentication: .bearer(token),
-            organisationId: organisationId
+            organisationId: organisationId,
+            includesConversationActivity: true
         )
     }
 
@@ -210,6 +212,29 @@ actor LiveConversationRepository: ConversationServing, ConversationHistoryServin
             pathSegments: ["api", "mobile", "v1", "workspace", "conversations"],
             method: .post,
             jsonBody: requestBody,
+            authentication: .bearer(tokens.validAccessToken()),
+            organisationId: organisationId
+        )
+    }
+
+    func createPropertyConversation(requestBody: Data) async throws -> ConversationSummary {
+        try await api.sendJSON(
+            pathSegments: ["api", "mobile", "v1", "workspace", "property-conversations"],
+            method: .post,
+            jsonBody: requestBody,
+            authentication: .bearer(tokens.validAccessToken()),
+            organisationId: organisationId
+        )
+    }
+
+    func verifyPropertyContext(propertyId: String, revision: Int) async throws {
+        let body = try JSONEncoder().encode(PropertyContextVerificationRequest(
+            expectedWorkspaceId: workspaceID, propertyId: propertyId, expectedPropertyRevision: revision
+        ))
+        try await api.sendJSON(
+            pathSegments: ["api", "mobile", "v1", "workspace", "property-context-verifications"],
+            method: .post,
+            jsonBody: body,
             authentication: .bearer(tokens.validAccessToken()),
             organisationId: organisationId
         )
@@ -281,6 +306,12 @@ private struct StopConversationRequest: Encodable {
     let expectedWorkspaceId: String
     let turnSequence: Int
     let turnStartedAt: Double
+}
+
+private struct PropertyContextVerificationRequest: Encodable {
+    let expectedWorkspaceId: String
+    let propertyId: String
+    let expectedPropertyRevision: Int
 }
 
 private struct StopConversationReceipt: Decodable {

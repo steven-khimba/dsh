@@ -21,6 +21,28 @@ private actor PropertyPhotoTransport: HTTPTransport {
     }
 }
 
+private actor RoomPlanUploadTransport: HTTPTransport {
+    private(set) var request: URLRequest?
+    let responseData: Data
+
+    init(responseData: Data) {
+        self.responseData = responseData
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        self.request = request
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil,
+            headerFields: ["Content-Type": "application/json", "X-Office-Organisation": "org-one"]
+        ))
+        return (responseData, response)
+    }
+}
+
+private struct PropertyTestTokens: AccessTokenProviding {
+    func validAccessToken() async throws -> String { "access-token" }
+}
+
 private actor PropertyStub: PropertyServing {
     private(set) var requests: [(String, String?)] = []
 
@@ -323,5 +345,117 @@ final class PropertiesModelTests: XCTestCase {
         XCTAssertEqual(model.properties.map(\.id), ["current"])
         XCTAssertNil(model.failure)
         XCTAssertFalse(model.isLoading)
+    }
+
+    func testRoomScanDraftBindsIndicativeEvidenceToExactCRMRevision() {
+        let summary = PropertyRoomScanSummary(
+            floorWidthMetres: 3.42, floorLengthMetres: 5.18, wallCount: 4,
+            doorCount: 1, windowCount: 2, openingCount: 1, objectCount: 6
+        )
+        let property = PropertyRecord(
+            id: "crm-property-12", revision: 9, title: "12 Main Street", address: "12 Main Street",
+            category: nil, subtype: nil, bedrooms: nil, bathrooms: nil, priceDisplay: nil,
+            marketingType: nil, status: nil, buildingAreaSquareMetres: nil, landAreaSquareMetres: nil,
+            primaryImageUrl: nil, sourceUrl: nil, archivedAt: nil, archiveBlockedReason: nil
+        )
+
+        let draft = summary.draftEvidence(property: property, roomName: "Kitchen")
+
+        XCTAssertTrue(draft.contains("CRM property ID: crm-property-12"))
+        XCTAssertTrue(draft.contains("CRM source revision: 9"))
+        XCTAssertTrue(draft.contains("Room: Kitchen"))
+        XCTAssertTrue(draft.contains("4 walls, 1 doors, 2 windows, 1 openings"))
+        XCTAssertTrue(draft.contains("indicative"))
+        XCTAssertTrue(draft.contains("verify dimensions"))
+    }
+
+    func testRoomScanDraftDoesNotClaimUnavailableFloorDimensions() {
+        let summary = PropertyRoomScanSummary(
+            floorWidthMetres: nil, floorLengthMetres: nil, wallCount: 3,
+            doorCount: 0, windowCount: 0, openingCount: 1, objectCount: 0
+        )
+        let property = PropertyRecord(
+            id: "crm-property-13", revision: 2, title: "13 Main Street", address: "13 Main Street",
+            category: nil, subtype: nil, bedrooms: nil, bathrooms: nil, priceDisplay: nil,
+            marketingType: nil, status: nil, buildingAreaSquareMetres: nil, landAreaSquareMetres: nil,
+            primaryImageUrl: nil, sourceUrl: nil, archivedAt: nil, archiveBlockedReason: nil
+        )
+
+        let draft = summary.draftEvidence(property: property, roomName: "")
+
+        XCTAssertNil(summary.dimensions)
+        XCTAssertFalse(draft.contains("Indicative bounding dimensions"))
+        XCTAssertTrue(draft.contains("Room: Scanned room"))
+    }
+
+    func testRoomScanRecoveryFilenameLabelIsBoundedAndFilesystemSafe() {
+        XCTAssertEqual(RoomPlanExportPayload.safeLabel("  Cónán / Main: House  "), "Conan-Main-House")
+        XCTAssertEqual(RoomPlanExportPayload.safeLabel("///"), "Property")
+        let bounded = RoomPlanExportPayload.safeLabel(String(repeating: "Long property ", count: 20))
+        XCTAssertLessThanOrEqual(bounded.utf8.count, 48)
+        XCTAssertFalse(bounded.hasSuffix("-"))
+        XCTAssertNil(bounded.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:")))
+    }
+
+    func testRoomScanRejectsZeroAndNonfiniteDimensionExtents() {
+        let zero = PropertyRoomScanSummary(
+            floorWidthMetres: 0, floorLengthMetres: 4, wallCount: 1,
+            doorCount: 0, windowCount: 0, openingCount: 0, objectCount: 0
+        )
+        let nonfinite = PropertyRoomScanSummary(
+            floorWidthMetres: .nan, floorLengthMetres: 4, wallCount: 1,
+            doorCount: 0, windowCount: 0, openingCount: 0, objectCount: 0
+        )
+
+        XCTAssertNil(zero.dimensions)
+        XCTAssertNil(nonfinite.dimensions)
+    }
+
+    func testRoomScanUsesTheTwoLargestFinitePositiveExtentsWithoutAssumingFloorAxes() throws {
+        let xyPlane = try XCTUnwrap(PropertyRoomScanSummary.boundingDimensions(SIMD3(3.2, 4.8, 0)))
+        XCTAssertEqual(xyPlane.width, 3.2, accuracy: 0.001)
+        XCTAssertEqual(xyPlane.length, 4.8, accuracy: 0.001)
+
+        let xzPlane = try XCTUnwrap(PropertyRoomScanSummary.boundingDimensions(SIMD3(5.1, .nan, 2.7)))
+        XCTAssertEqual(xzPlane.width, 2.7, accuracy: 0.001)
+        XCTAssertEqual(xzPlane.length, 5.1, accuracy: 0.001)
+        XCTAssertNil(PropertyRoomScanSummary.boundingDimensions(SIMD3(4, 0, -.infinity)))
+    }
+
+    func testRoomPlanUploadSendsExactIdentityToThePrivateWorkspaceOwner() async throws {
+        let bytes = Data("usdz evidence".utf8)
+        let digest = ProtectedDocumentStore.digest(bytes)
+        let filename = "RoomPlan-11111111-1111-4111-8111-111111111111.usdz"
+        let response = try JSONSerialization.data(withJSONObject: ["file": [
+            "id": "22222222-2222-4222-8222-222222222222", "filename": filename,
+            "contentType": "model/vnd.usdz+zip", "bytes": bytes.count, "digest": digest,
+            "kind": "source", "version": 7, "createdAt": 1_800_000,
+        ]])
+        let transport = RoomPlanUploadTransport(responseData: response)
+        let origin = try XCTUnwrap(URL(string: "https://reagent.example.com"))
+        let repository = LivePropertyRepository(
+            api: APIClient(baseURL: origin, transport: transport),
+            tokens: PropertyTestTokens(),
+            organisationId: "org-one",
+            workspaceId: "workspace-one",
+            baseURL: origin,
+            uploadTransport: transport
+        )
+
+        let receipt = try await repository.uploadRoomPlanEvidence(bytes, filename: filename, digest: digest)
+
+        XCTAssertEqual(receipt.id, "22222222-2222-4222-8222-222222222222")
+        let capturedRequest = await transport.request
+        let request = try XCTUnwrap(capturedRequest)
+        XCTAssertEqual(request.url?.path, "/api/mobile/v1/files/roomplan")
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.httpBody, bytes)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "model/vnd.usdz+zip")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Filename"), filename)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-File-Bytes"), String(bytes.count))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-File-Digest"), digest)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Office-Organisation"), "org-one")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Office-Workspace"), "workspace-one")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access-token")
     }
 }

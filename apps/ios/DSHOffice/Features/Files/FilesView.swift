@@ -20,7 +20,13 @@ struct FilesView: View {
             } else {
                 ForEach(model.files) { file in
                     Button {
-                        model.open(file)
+                        if LiveDocumentRepository.canPreviewFile(file) {
+                            model.open(file)
+                        } else if offersRoomPlanRecovery(file) {
+                            model.saveCopy(file)
+                        } else {
+                            model.open(file)
+                        }
                     } label: {
                         HStack(spacing: 12) {
                             OfficeIcon(systemImage: icon(file.contentType))
@@ -30,12 +36,25 @@ struct FilesView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if model.openingFileID == file.id { ProgressView() }
+                            if model.openingFileID == file.id || model.exportingFileID == file.id {
+                                ProgressView()
+                            } else if offersRoomPlanRecovery(file) {
+                                Label("Save copy", systemImage: "arrow.down.doc")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(OfficeTheme.accent)
+                            }
                         }
                         .frame(minHeight: OfficeTheme.minimumTarget)
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.openingFileID != nil)
+                    .disabled(model.openingFileID != nil || model.exportingFileID != nil || model.export != nil)
+                    .accessibilityHint(
+                        LiveDocumentRepository.canPreviewFile(file)
+                            ? "Opens a private preview"
+                            : offersRoomPlanRecovery(file)
+                                ? "Exports an exact verified copy using the document picker"
+                                : "Attempts to open a private preview"
+                    )
                 }
                 if model.nextCursor != nil {
                     Button("Load more") { Task { await model.loadMore() } }
@@ -47,7 +66,7 @@ struct FilesView: View {
         .navigationTitle("Files")
         .overlay { if model.isLoading, model.files.isEmpty { ProgressView() } }
         .task { if model.files.isEmpty { await model.load() } }
-        .onDisappear { model.cancelOpen() }
+        .onDisappear { model.discardTransfers() }
         .sheet(
             item: Binding(
                 get: { model.presentation },
@@ -65,6 +84,14 @@ struct FilesView: View {
                     }
             }
         }
+        .sheet(
+            item: Binding(
+                get: { model.export },
+                set: { if $0 == nil { Task { await model.closeExport() } } }
+            )
+        ) { export in
+            ConversationResultPicker(export: export) { Task { await model.closeExport() } }
+        }
     }
 
     private func icon(_ contentType: String) -> String {
@@ -73,6 +100,12 @@ struct FilesView: View {
         if contentType.hasPrefix("audio/") { return "waveform" }
         if contentType.hasPrefix("video/") { return "play.rectangle" }
         return "doc"
+    }
+
+    private func offersRoomPlanRecovery(_ file: WorkspaceFile) -> Bool {
+        file.contentType.split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "model/vnd.usdz+zip"
+            && file.filename.lowercased().hasSuffix(".usdz")
     }
 }
 

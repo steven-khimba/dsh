@@ -69,12 +69,15 @@ export const WORKSPACE_SPOKEN_RESULT = `${LIVE_VOICE_STYLE} Use the Reagent work
 
 type Job = {
   id: string; index: number; stage?: WorkspaceStage; spoken: Set<WorkspaceStage>;
-  result?: WorkspaceResult; announceResult?: boolean;
+  result?: WorkspaceResult; backgrounded?: boolean; announceBackground?: boolean;
 };
 type SpeechOrigin = Pick<Job, 'id' | 'index'>;
 type Valuation = { snapshot: VoiceValuationJob; origin: SpeechOrigin; announceResult: boolean; submittedBatchId?: string };
 type ValuationAnswers = { conversationId: string; batchId: string; answers: VoiceValuationAnswer[] };
-type Announcement = { job: SpeechOrigin; commandId: string; responseId?: string; timer: ReturnType<typeof setTimeout>; bytes: number };
+type Announcement = {
+  job: SpeechOrigin; retry?: () => void; commandId: string; responseId?: string;
+  timer: ReturnType<typeof setTimeout>; bytes: number;
+};
 type Pcm = Extract<RealtimeVoiceEvent, { type: 'pcm' }>;
 
 function activeValuation(job: VoiceValuationJob): boolean {
@@ -106,6 +109,7 @@ export class LiveVoiceWorkspaceUpdates {
   private polling = false;
   private lastAnnouncementAt = 0;
   private announcement?: Announcement;
+  private terminalResults: Job[] = [];
 
   constructor(private readonly io: {
     progress?: (turnId: string) => Promise<z.infer<typeof workspaceProgress>>;
@@ -152,6 +156,7 @@ export class LiveVoiceWorkspaceUpdates {
 
   begin(id: string, index: number): void {
     if (this.ended) return;
+    this.terminalResults = this.terminalResults.filter(result => result.backgrounded);
     const wasIdle = !this.pending.size;
     const job = { id, index, spoken: new Set<WorkspaceStage>() };
     this.latest = job;
@@ -160,18 +165,31 @@ export class LiveVoiceWorkspaceUpdates {
     this.schedulePoll(4_000);
   }
 
+  announceBackground(id: string): void {
+    const job = this.pending.get(id);
+    if (this.ended || !job || job.result || job.backgrounded) return;
+    job.backgrounded = true;
+    job.announceBackground = true;
+    if (this.announcement?.job === job) this.cancelAnnouncement();
+    clearTimeout(this.pollTimer);
+    this.pollTimer = undefined;
+    this.schedulePoll(900);
+  }
+
   finish(id: string, result: WorkspaceResult, detached = false): void {
     const job = this.pending.get(id);
     if (!job) return;
     job.result = result;
-    job.announceResult = detached && job === this.latest;
+    const announceResult = detached && (job.backgrounded || job === this.latest);
+    if (announceResult) this.queueTerminalResult(job);
     this.pending.delete(id);
     if (this.announcement?.job === job) this.cancelAnnouncement();
-    if (this.pending.size) return;
-    clearTimeout(this.pollTimer);
-    this.pollTimer = undefined;
-    this.io.pending(false);
-    this.schedulePoll(900);
+    if (!this.pending.size) this.io.pending(false);
+    if (announceResult || !this.pending.size) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = undefined;
+      this.schedulePoll(900);
+    }
   }
 
   status(): Record<string, unknown> {
@@ -182,7 +200,7 @@ export class LiveVoiceWorkspaceUpdates {
     const job = this.latest;
     if (!job) return { status: 'none' };
     if (this.pending.has(job.id)) return { status: 'working', ...(job.stage ? { stage: speechByStage[job.stage] } : {}) };
-    job.announceResult = false;
+    this.removeTerminalResult(job);
     if (job.result?.questions?.length) return { status: 'needs_answers', ...job.result };
     if (job.result?.error || !job.result) return { status: 'failed', error: job.result?.error ?? 'The workspace request did not complete.' };
     if (job.result.chatDraftReady) return { status: 'ready_for_review', ...job.result };
@@ -191,7 +209,9 @@ export class LiveVoiceWorkspaceUpdates {
 
   private schedulePoll(delay: number): void {
     if (this.ended || this.pollTimer || this.polling) return;
-    const workspaceWork = this.latest?.announceResult || (this.io.progress && this.pending.size);
+    const workspaceWork = this.terminalResults.length
+      || [...this.pending.values()].some(job => job.announceBackground)
+      || (this.io.progress && this.pending.size);
     const valuationWork = this.valuation && (this.valuation.announceResult
       || (this.io.valuationStatus && monitorValuation(this.valuation.snapshot)));
     if (!workspaceWork && !valuationWork) return;
@@ -212,14 +232,23 @@ export class LiveVoiceWorkspaceUpdates {
     if (valuation?.announceResult && !this.announcement && this.io.canSpeak(valuation.origin.id)) {
       valuation.announceResult = false;
       const speech = valuationResultSpeech(valuation.snapshot);
-      if (speech) this.announce(valuation.origin, `Say exactly: “${speech}”`);
+      if (speech) this.announce(valuation.origin, `Say exactly: “${speech}”`, [], () => {
+        if (this.valuation === valuation && valuationResultSpeech(valuation.snapshot)) valuation.announceResult = true;
+      });
       return;
     }
-    const latest = this.latest;
-    if (latest?.announceResult && !this.announcement && this.io.canSpeak(latest.id)) {
-      latest.announceResult = false;
-      const data = { type: 'message', role: 'user', content: [{ type: 'input_text', text: JSON.stringify(latest.result) }] };
-      this.announce(latest, `Give the caller the result of their background task now. ${WORKSPACE_SPOKEN_RESULT}`, [data]);
+    const terminal = this.terminalResults[0];
+    if (terminal && !this.announcement && this.io.canSpeak(terminal.id)) {
+      this.terminalResults.shift();
+      const data = { type: 'message', role: 'user', content: [{ type: 'input_text', text: JSON.stringify(terminal.result) }] };
+      this.announce(terminal, `Give the caller the result of their background task now. ${WORKSPACE_SPOKEN_RESULT}`,
+        [data], () => this.queueTerminalResult(terminal, true));
+      return;
+    }
+    const background = [...this.pending.values()].findLast(job => job.announceBackground);
+    if (background && !this.announcement && this.io.canSpeak(background.id)) {
+      background.announceBackground = false;
+      this.announce(background, 'Say exactly: “I’m still checking. You can keep talking while I finish.”');
       return;
     }
     const job = [...this.pending.values()].at(-1);
@@ -227,7 +256,7 @@ export class LiveVoiceWorkspaceUpdates {
     const progress = await this.io.progress?.(job.id).catch(() => undefined);
     if (!progress || progress.done || !this.pending.has(job.id)) return;
     job.stage = progress.stage;
-    if (job.stage && !job.spoken.has(job.stage) && !this.announcement
+    if (!job.backgrounded && job.stage && !job.spoken.has(job.stage) && !this.announcement
       && Date.now() - this.lastAnnouncementAt >= 8_000 && this.io.canSpeak(job.id)) {
       job.spoken.add(job.stage);
       this.lastAnnouncementAt = Date.now();
@@ -250,10 +279,10 @@ export class LiveVoiceWorkspaceUpdates {
     this.io.publishValuation?.(next);
   }
 
-  private announce(job: SpeechOrigin, instructions: string, input: object[] = []): void {
+  private announce(job: SpeechOrigin, instructions: string, input: object[] = [], retry?: () => void): void {
     const commandId = crypto.randomUUID();
     const timer = setTimeout(() => this.cancelAnnouncement(), 6_000);
-    this.announcement = { job, commandId, timer, bytes: 0 };
+    this.announcement = { job, retry, commandId, timer, bytes: 0 };
     try {
       this.io.send({
         type: 'response.create', event_id: commandId, response: {
@@ -294,6 +323,7 @@ export class LiveVoiceWorkspaceUpdates {
     clearTimeout(this.pollTimer);
     this.pollTimer = undefined;
     this.pending.clear();
+    this.terminalResults.length = 0;
     this.latest = undefined;
     this.valuation = undefined;
     this.cancelAnnouncement();
@@ -308,5 +338,26 @@ export class LiveVoiceWorkspaceUpdates {
       try { this.io.cancel(announcement.responseId); } catch { /* The provider may already be closed. */ }
       this.io.traceEnd(announcement.responseId, false);
     }
+  }
+
+  pauseAnnouncement(): void {
+    const announcement = this.announcement;
+    if (!announcement) return;
+    announcement.retry?.();
+    this.cancelAnnouncement();
+    clearTimeout(this.pollTimer);
+    this.pollTimer = undefined;
+    this.schedulePoll(900);
+  }
+
+  private queueTerminalResult(job: Job, first = false): void {
+    if (this.terminalResults.includes(job)) return;
+    if (first) this.terminalResults.unshift(job);
+    else this.terminalResults.push(job);
+  }
+
+  private removeTerminalResult(job: Job): void {
+    const index = this.terminalResults.indexOf(job);
+    if (index >= 0) this.terminalResults.splice(index, 1);
   }
 }

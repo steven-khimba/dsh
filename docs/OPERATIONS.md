@@ -244,6 +244,7 @@ This creates a mode-0600 `.secrets.staging.json` with a new encryption key and e
 | `DEEPSEEK_API_KEY` | Direct DeepSeek model proxy when `modelProvider` is `deepseek` |
 | `OPENROUTER_API_KEY` | OpenRouter model proxy when `modelProvider` is `openrouter` |
 | `LIVE_VOICE_OPENAI_API_KEY` | Optional OpenAI speech project key, required when the live voice pilot is enabled |
+| `APPLE_PUSH_PRIVATE_KEY` | Optional APNs `.p8` signing key, required when native valuation Live Activities are enabled |
 
 The deploy command uses Wrangler's JSON `--secrets-file`; it does not interpolate secret values into shell commands. Old encryption keys must remain in the ring until every live grant and short-lived OAuth state has been re-encrypted or expired. A missing old key makes its grants unreadable and requires reconnection. Keep the key ring backed up in your secret manager.
 
@@ -265,6 +266,16 @@ development can use the same key and a comma-separated
 `LIVE_VOICE_ORGANISATIONS` list in `.dev.vars`. Use a speech project with
 appropriate provider retention and spending limits. Check the configured
 reasoning model’s retention separately before authorising real agency data.
+
+To enable valuation Live Activities, add `pushKeyId`, optional `pushTeamId`,
+and `pushEnvironment` under `nativeIOS`, then provide
+`APPLE_PUSH_PRIVATE_KEY` through the encrypted Worker secret flow. Use an APNs
+key authorised for the Reagent bundle. The gateway publishes to the
+`<bundle-id>.push-type.liveactivity` topic and advertises the capability only
+when the complete APNs configuration parses. Production is the default APNs
+environment, including TestFlight. Validate one delivery from the deployed
+Worker because local and unit tests cannot establish Apple entitlement
+provisioning or the production network path.
 
 The pilot allows 40 starts per private workspace each UTC day. A start can
 run live audio for up to ten minutes. Ending capture gives accepted work up to

@@ -37,6 +37,11 @@ struct ConversationStreamFrame: Decodable, Sendable {
         case set(ConversationActiveTurn?)
     }
 
+    enum ActivityUpdate: Equatable, Sendable {
+        case unchanged
+        case set(ConversationActivity.Payload?)
+    }
+
     struct Replacement: Decodable, Sendable {
         let startSequence: Int
         let endSequence: Int
@@ -47,6 +52,7 @@ struct ConversationStreamFrame: Decodable, Sendable {
         let startedAfterSequence: Int
         var text: String
         var textTruncated: Bool
+        var activity: ConversationActivity.Payload?
     }
 
     let type: Kind
@@ -68,10 +74,11 @@ struct ConversationStreamFrame: Decodable, Sendable {
     let outcome: Outcome?
     let sequence: Int?
     let activeTurnUpdate: ActiveTurnUpdate
+    let activityUpdate: ActivityUpdate
 
     private enum CodingKeys: String, CodingKey {
         case type, epoch, revision, conversationId, cursor, hasMore, nextBefore, items, operation, replace,
-             assistant, phase, attemptId, startedAfterSequence, text, truncated, outcome, sequence, activeTurn
+             assistant, phase, attemptId, startedAfterSequence, text, truncated, outcome, sequence, activeTurn, activity
     }
 
     init(from decoder: Decoder) throws {
@@ -98,6 +105,11 @@ struct ConversationStreamFrame: Decodable, Sendable {
             activeTurnUpdate = .set(try values.decodeIfPresent(ConversationActiveTurn.self, forKey: .activeTurn))
         } else {
             activeTurnUpdate = .unchanged
+        }
+        if values.contains(.activity) {
+            activityUpdate = .set(try values.decodeIfPresent(ConversationActivity.Payload.self, forKey: .activity))
+        } else {
+            activityUpdate = .unchanged
         }
     }
 }
@@ -168,6 +180,11 @@ struct ConversationFollowState {
     private(set) var assistant: ConversationStreamFrame.Assistant?
     private(set) var activeTurn: ConversationActiveTurn?
     private var replacements: [ClosedRange<Int>] = []
+
+    var liveActivity: ConversationActivity? {
+        guard let assistant, let activity = assistant.activity else { return nil }
+        return activity.activity(sequence: assistant.startedAfterSequence + 1, time: nil)
+    }
 
     init(conversationId: String, snapshot: ConversationStreamFrame) throws {
         guard snapshot.type == .snapshot, snapshot.conversationId == conversationId, snapshot.revision == 1,
@@ -273,7 +290,7 @@ struct ConversationFollowState {
         guard let phase = frame.phase, let attemptId = frame.attemptId,
               !attemptId.isEmpty, attemptId.utf8.count <= 1024 else { throw ConversationStreamError.invalidFrame }
         if phase == .start {
-            guard let start = frame.startedAfterSequence, start >= -1 else {
+            guard let start = frame.startedAfterSequence, (-1...50_000).contains(start) else {
                 throw ConversationStreamError.invalidFrame
             }
             assistant = .init(attemptId: attemptId, startedAfterSequence: start, text: "", textTruncated: false)
@@ -291,6 +308,7 @@ struct ConversationFollowState {
                   truncated || !current.textTruncated else { throw ConversationStreamError.invalidFrame }
             current.text += text
             current.textTruncated = truncated
+            if case let .set(activity) = frame.activityUpdate { current.activity = activity }
             assistant = current
         case .end:
             guard let outcome = frame.outcome,

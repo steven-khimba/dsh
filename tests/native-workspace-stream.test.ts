@@ -72,6 +72,101 @@ const ownedStreamSnapshot = {
 };
 
 describe('native conversation stream', () => {
+  it('streams opt-in thinking and tool activity while preserving stable opaque activity ids', async () => {
+    const socket = new FakeWebSocket();
+    const response = nativeConversationSse(socket as unknown as WebSocket, {
+      conversationId: 'work', authorised: async () => true, resultReferences: () => [], activities: true,
+      accessExpiresAt: Math.floor(Date.now() / 1_000) + 60,
+    });
+    const reader = response.body!.getReader();
+    mux(socket, { type: 'snapshot', header: { id: 'work' }, cursor: -1, records: [], hasMore: false });
+    expect(await nextFrame(reader)).toMatchObject({ type: 'snapshot', items: [] });
+
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'start', attemptId: 'attempt-1', revision: 1, startedAfterSeq: -1,
+    } });
+    expect(await nextFrame(reader)).toMatchObject({ type: 'assistant', phase: 'start' });
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'chunk', attemptId: 'attempt-1', revision: 1, index: 0, time: 1_000,
+      chunk: { type: 'reasoning-delta', index: 0, text: 'private reasoning' },
+    } });
+    const thinking = await nextFrame(reader);
+    expect(thinking).toMatchObject({
+      type: 'assistant', phase: 'delta', text: '', truncated: false,
+      activity: { id: 'activity:thinking:attempt-1', kind: 'thinking', state: 'running', title: 'Thinking' },
+    });
+    expect(JSON.stringify(thinking)).not.toContain('private reasoning');
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'chunk', attemptId: 'attempt-1', revision: 1, index: 1, time: 5_000,
+      chunk: { type: 'text-delta', index: 1, text: 'Answer' },
+    } });
+    expect(await nextFrame(reader)).toMatchObject({
+      type: 'assistant', phase: 'delta', text: 'Answer',
+      activity: { id: 'activity:thinking:attempt-1', state: 'completed', title: 'Thought', durationMs: 4_000 },
+    });
+
+    mux(socket, { type: 'event', event: {
+      seq: 0, time: 6_000, type: 'tool/call', surfaceOp: 'append',
+      data: { callId: 'private-call', name: 'web_search', arguments: '{"secret":"query"}' },
+    } });
+    const started = await nextFrame(reader);
+    expect(started).toMatchObject({
+      type: 'durable', cursor: 0, items: [{
+        kind: 'activity', sequence: 0,
+        activity: { id: 'activity:tool:0', kind: 'webSearch', state: 'running', title: 'Web search' },
+      }],
+    });
+    mux(socket, { type: 'event', event: {
+      seq: 1, time: 7_000, type: 'tool/result', surfaceOp: 'append',
+      data: { message: { source: { callId: 'private-call' }, content: [{ type: 'text', text: 'private result' }] } },
+    } });
+    const completed = await nextFrame(reader);
+    expect(completed).toMatchObject({
+      type: 'durable', cursor: 1, items: [{
+        kind: 'activity', sequence: 1,
+        activity: { id: 'activity:tool:0', kind: 'webSearch', state: 'completed', title: 'Web search' },
+      }],
+    });
+    expect(JSON.stringify([started, completed])).not.toMatch(/private-call|secret|query|private result/u);
+
+    mux(socket, { type: 'event', event: {
+      seq: 2, time: 8_000, type: 'subagent/catalog',
+      data: {
+        childId: 'session-valuation-comparables-11111111-1111-4111-8111-111111111111',
+        label: 'Research comparable sales',
+      },
+    } });
+    expect(await nextFrame(reader)).toMatchObject({
+      type: 'durable', cursor: 2, items: [{
+        activity: { kind: 'subagent', state: 'running', detail: 'Research comparable sales' },
+      }],
+    });
+    mux(socket, { type: 'event', event: {
+      seq: 3, time: 9_000, type: 'tool/call', surfaceOp: 'append',
+      data: { callId: 'collect', name: 'estate_valuation_comparables_collect', arguments: '{}' },
+    } });
+    mux(socket, { type: 'event', event: {
+      seq: 4, time: 10_000, type: 'tool/result', surfaceOp: 'append',
+      data: { message: {
+        toolCallId: 'collect', content: [{ type: 'text', text: '{"outcome":"completed","evidence":"private"}' }],
+      } },
+    } });
+    expect(await nextFrame(reader)).toMatchObject({
+      type: 'durable', cursor: 4, items: [{
+        activity: { kind: 'subagent', state: 'completed', detail: 'Research comparable sales' },
+      }],
+    });
+    mux(socket, { type: 'event', event: { seq: 5, time: 11_000, type: 'turn/end' } });
+    mux(socket, { type: 'event', event: {
+      seq: 6, time: 12_000, type: 'assistant/message', surfaceOp: 'append',
+      data: { message: { content: [{ type: 'text', text: 'Finished' }] } },
+    } });
+    const afterTurn = await nextFrame(reader);
+    expect(afterTurn).toMatchObject({ type: 'durable', cursor: 6, items: [{ kind: 'message', text: 'Finished' }] });
+    expect(JSON.stringify(afterTurn)).not.toMatch(/subagent|interrupted/u);
+    await reader.cancel();
+  });
+
   it('opt-in controls expose the open turn beyond the history window and clear it before the next turn', async () => {
     const socket = new FakeWebSocket();
     const readEvent = vi.fn(() => ({ type: 'turn/start', seq: 1, time: 101, data: { private: 'not public' } }));

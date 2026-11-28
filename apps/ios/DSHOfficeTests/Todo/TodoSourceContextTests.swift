@@ -136,6 +136,9 @@ private actor LinkedFileFixture: WorkspaceFileServing {
         return DocumentPresentation(id: file.id, filename: file.filename, kind: .pdf, files: [])
     }
 
+    func exportFile(_: WorkspaceFile) async throws -> DocumentExport { throw LinkedSourceFixtureError.denied }
+
     func close(_: DocumentPresentation) async { closed += 1 }
+    func closeExport(_: DocumentExport) async {}
     func purgeDocuments() async {}
 }

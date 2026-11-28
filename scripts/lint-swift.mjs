@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const directory = fileURLToPath(new URL('../apps/ios/', import.meta.url));
-const targets = ['DSHOffice', 'DSHOfficeTests', 'DSHOfficeUITests'];
+const targets = ['DSHOffice', 'DSHOfficeWidgets', 'DSHOfficeTests', 'DSHOfficeUITests'];
 const requiredVersion = '0.63.1';
 const version = spawnSync('swiftlint', ['version'], { encoding: 'utf8' });
 if (version.error || version.status !== 0 || version.stdout.trim() !== requiredVersion) {

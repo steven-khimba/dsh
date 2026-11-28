@@ -11,6 +11,7 @@ struct OfficeFeatureModels {
     let todo: TodoModel?
     let email: SharedEmailModel?
     let liveVoice: LiveVoiceAccess?
+    let valuationActivities: ValuationLiveActivities?
 
     static func live(
         api: APIClient,
@@ -46,7 +47,9 @@ struct OfficeFeatureModels {
             properties: PropertiesModel(repository: LivePropertyRepository(
                 api: api,
                 tokens: tokens,
-                organisationId: organisationId
+                organisationId: organisationId,
+                workspaceId: workspaceId,
+                baseURL: baseURL
             )),
             people: PeopleModel(repository: LivePeopleRepository(
                 api: api,
@@ -72,6 +75,10 @@ struct OfficeFeatureModels {
             liveVoice: LiveVoiceAccess(
                 api: api, tokens: tokens, organisationID: organisationId,
                 workspaceID: workspaceId, privacy: conversationCompose
+            ),
+            valuationActivities: ValuationLiveActivities(
+                scope: .init(userID: userId, organisationID: organisationId, workspaceID: workspaceId),
+                repository: ValuationActivityRepository(api: api, tokens: tokens)
             )
         )
     }
@@ -179,7 +186,8 @@ struct OfficeFeatureModels {
             calendar: CalendarModel(service: FixtureCalendarRepository()),
             todo: TodoModel(service: FixtureTodoRepository()),
             email: SharedEmailModel(service: FixtureSharedEmailRepository()),
-            liveVoice: nil
+            liveVoice: nil,
+            valuationActivities: nil
         )
     }
 

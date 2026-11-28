@@ -97,6 +97,47 @@ struct ConversationStopTests {
         #expect(await fixture.requests.count == 1)
     }
 
+    @MainActor
+    @Test func reconnectKeepsLastReportedActivityAndDisablesStaleStop() async throws {
+        let fixture = StopFollowFixture(outcomes: [])
+        let model = makeHistory(fixture)
+        let follow = Task { await model.followWhileActive() }
+        defer { follow.cancel() }
+        await fixture.waitForOpen()
+        try await fixture.deliver(snapshot(turn: 4))
+        try await fixture.deliver(frame("""
+            {"type":"durable","epoch":"one","revision":2,"cursor":5,"operation":"append","items":[
+              {"kind":"activity","sequence":5,"activity":{
+                "id":"search","kind":"webSearch","state":"running","title":"Searching the web"}}
+            ]}
+            """))
+        #expect(model.transcriptItems.count == 1)
+        #expect(model.stoppableTurn?.sequence == 4)
+
+        await fixture.disconnect()
+        await fixture.waitForOpen()
+        #expect(model.isReconnecting)
+        #expect(model.transcriptItems.count == 1)
+        #expect(model.stoppableTurn == nil)
+        try await fixture.deliver(frame("""
+            {"type":"snapshot","epoch":"two","revision":1,"conversationId":"work","cursor":6,"hasMore":false,
+             "activeTurn":null,"items":[
+              {"kind":"activity","sequence":5,"activity":{
+                "id":"search","kind":"webSearch","state":"running","title":"Searching the web"}},
+              {"kind":"activity","sequence":6,"activity":{
+                "id":"search","kind":"webSearch","state":"completed","title":"Searched the web"}}
+            ]}
+            """))
+        #expect(!model.isReconnecting)
+        #expect(model.transcriptItems.count == 1)
+        guard case let .activity(activity) = model.transcriptItems.first else {
+            Issue.record("Expected the activity to remain visible after reconnecting.")
+            return
+        }
+        #expect(activity.state == .completed)
+        #expect(activity.sequence == 5)
+    }
+
     @Test func stopPostsTheExactWorkspaceAndTurnAndRejectsAnUnacknowledgedReceipt() async throws {
         let origin = try #require(URL(string: "https://office.example"))
         let tokens = StopTestTokens()
@@ -209,6 +250,11 @@ private actor StopFollowFixture: ConversationHistoryServing, ConversationFollowi
 
     func waitForOpen() async {
         if delivery == nil { await withCheckedContinuation { opened = $0 } }
+    }
+
+    func disconnect() {
+        delivery?.finish()
+        delivery = nil
     }
 
     func deliver(_ frame: ConversationStreamFrame) async throws {

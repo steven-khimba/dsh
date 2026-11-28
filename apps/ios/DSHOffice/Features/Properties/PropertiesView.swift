@@ -1,7 +1,14 @@
+import RoomPlan
 import SwiftUI
 
 struct PropertiesView: View {
     @Bindable var model: PropertiesModel
+    let workModel: WorkModel?
+
+    init(model: PropertiesModel, workModel: WorkModel? = nil) {
+        self.model = model
+        self.workModel = workModel
+    }
 
     var body: some View {
         Group {
@@ -24,7 +31,7 @@ struct PropertiesView: View {
                             PropertyDetailView(model: PropertyDetailModel(
                                 id: property.id,
                                 repository: model.repository
-                            ))
+                            ), workModel: workModel, roomPlanUploader: model.roomPlanUploader)
                         } label: {
                             PropertyRow(property: property)
                         }
@@ -89,15 +96,27 @@ private struct PropertyRow: View {
 
 struct PropertyDetailView: View {
     @State private var model: PropertyDetailModel
+    let workModel: WorkModel?
+    let roomPlanUploader: (any RoomPlanEvidenceUploading)?
 
-    init(model: PropertyDetailModel) {
+    init(
+        model: PropertyDetailModel,
+        workModel: WorkModel? = nil,
+        roomPlanUploader: (any RoomPlanEvidenceUploading)? = nil
+    ) {
         _model = State(initialValue: model)
+        self.workModel = workModel
+        self.roomPlanUploader = roomPlanUploader
     }
 
     var body: some View {
         Group {
             if let property = model.property {
-                PropertyFactsView(property: property)
+                PropertyFactsView(
+                    property: property,
+                    workModel: workModel,
+                    roomPlanUploader: roomPlanUploader
+                )
             } else if let failure = model.failure {
                 ContentUnavailableView {
                     Label("Unable to load property", systemImage: "exclamationmark.triangle")
@@ -116,6 +135,19 @@ struct PropertyDetailView: View {
 
 struct PropertyFactsView: View {
     let property: PropertyRecord
+    let workModel: WorkModel?
+    let roomPlanUploader: (any RoomPlanEvidenceUploading)?
+    @State private var showsRoomScan = false
+
+    init(
+        property: PropertyRecord,
+        workModel: WorkModel? = nil,
+        roomPlanUploader: (any RoomPlanEvidenceUploading)? = nil
+    ) {
+        self.property = property
+        self.workModel = workModel
+        self.roomPlanUploader = roomPlanUploader
+    }
 
     var body: some View {
         let photos = property.galleryPhotos
@@ -151,6 +183,32 @@ struct PropertyFactsView: View {
                 if let area = property.buildingAreaSquareMetres {
                     OfficeFactRow(label: "Building area", value: "\(area.formatted()) m²")
                 }
+            }
+            Section("Valuation evidence") {
+                if let workModel, let roomPlanUploader, RoomCaptureSession.isSupported {
+                    Button {
+                        showsRoomScan = true
+                    } label: {
+                        Label("Scan room dimensions", systemImage: "viewfinder")
+                            .frame(minHeight: OfficeTheme.minimumTarget)
+                    }
+                    .fullScreenCover(isPresented: $showsRoomScan) {
+                        PropertyRoomPlanPilotView(
+                            property: property,
+                            workModel: workModel,
+                            uploader: roomPlanUploader
+                        )
+                    }
+                } else {
+                    Text("Room scanning requires a LiDAR-equipped iPhone and Chat access.")
+                        .foregroundStyle(OfficeTheme.secondaryText)
+                }
+                Text(
+                    "The USDZ scan and its indicative summary stay on this iPhone until you explicitly save them "
+                        + "to private Files and a protected Chat draft."
+                )
+                    .font(.footnote)
+                    .foregroundStyle(OfficeTheme.secondaryText)
             }
             Section {
                 Text("Property details are read only.")

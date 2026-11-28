@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { VoiceChatHistoryRequest, VoiceChatHistoryResult } from './live-voice-chat-history.js';
 import { voiceValuationAnswer, type VoiceValuationAnswer, type VoiceValuationIntake, type VoiceValuationJob } from './live-voice-valuation-job.js';
 import type { LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
+import type { LiveVoiceToolWait } from './live-voice-tool-wait.js';
 import type { RuntimeReply, workspaceProgress } from './live-voice-workspace-updates.js';
 import type { Env } from './types.js';
 
@@ -68,6 +69,7 @@ export type LiveVoiceEvent = {
   playbackSegment?: string;
   handoffs?: RuntimeReply['handoffs'];
   workspacePending?: boolean;
+  activitySound?: boolean;
 } | { type: 'address_review'; addressReview: AddressReview }
   | { type: 'valuation_job'; valuationJob: VoiceValuationJob }
   | { type: 'valuation_answer_result'; conversationId: string; batchId: string; accepted: boolean; message?: string };
@@ -167,6 +169,7 @@ export type ActiveTurn = AcceptedTurn & {
   responseStartedAt?: number;
   watchdogRefreshedAt?: number;
   toolPending?: boolean;
+  workspaceWait?: LiveVoiceToolWait;
   addressLookup?: AbortController;
   toolRoute?: 'navigation' | 'workspace' | 'history';
   historyContextStart?: number;
@@ -182,5 +185,5 @@ export type ActiveTurn = AcceptedTurn & {
   continuation?: boolean;
   items: string[];
 };
-export type TurnOutcome = 'completed' | 'interrupted' | 'failed' | 'closed' | 'timed-out';
+export type TurnOutcome = 'completed' | 'backgrounded' | 'interrupted' | 'failed' | 'closed' | 'timed-out';
 export type VoiceEndTrigger = 'client_end' | 'client_disconnected' | 'provider_disconnected' | 'idle_limit' | 'time_limit' | 'audio_limit' | 'assistant_hang_up';

@@ -37,8 +37,97 @@ struct LiveVoicePlaybackEvidence {
     }
 }
 
+struct LiveVoiceGreetingLatencyEvidence {
+    enum Outcome: String, Equatable {
+        case rendered, cancelled
+
+        var evidenceLabel: String {
+            switch self {
+            case .rendered: "audio_player_data_played_back"
+            case .cancelled: "not_rendered"
+            }
+        }
+    }
+
+    struct Measurement: Equatable {
+        let outcome: Outcome
+        let milliseconds: Int
+    }
+
+    private let startedAt: TimeInterval
+    private(set) var isFinished = false
+
+    init(startedAt: TimeInterval) {
+        self.startedAt = startedAt
+    }
+
+    mutating func finish(_ outcome: Outcome, at uptime: TimeInterval) -> Measurement? {
+        guard !isFinished else { return nil }
+        isFinished = true
+        let elapsed = max(0, uptime - startedAt)
+        return .init(outcome: outcome, milliseconds: Int((elapsed * 1_000).rounded()))
+    }
+}
+
+enum LiveVoiceGreetingLatencyOrigin: String, Equatable {
+    case presentation, explicitCall, retry, consentAcceptance
+}
+
+@MainActor
+final class LiveVoiceGreetingLatencyTrace {
+    private static let signposter = OSSignposter(
+        subsystem: "ai.khimba.reagent", category: "LiveVoicePerformance"
+    )
+    private static let logger = Logger(subsystem: "ai.khimba.reagent", category: "LiveVoicePerformance")
+
+    private var evidence: LiveVoiceGreetingLatencyEvidence
+    private let interval: OSSignpostIntervalState
+    private let origin: LiveVoiceGreetingLatencyOrigin
+
+    init(origin: LiveVoiceGreetingLatencyOrigin, startedAt: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        self.origin = origin
+        evidence = LiveVoiceGreetingLatencyEvidence(startedAt: startedAt)
+        let identifier = Self.signposter.makeSignpostID()
+        interval = Self.signposter.beginInterval(
+            "VoiceGreetingLatency", id: identifier, "origin=\(origin.rawValue, privacy: .public)"
+        )
+    }
+
+    @discardableResult
+    func finish(
+        _ outcome: LiveVoiceGreetingLatencyEvidence.Outcome,
+        route: LiveVoiceOutputRoute,
+        at uptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> LiveVoiceGreetingLatencyEvidence.Measurement? {
+        guard let measurement = evidence.finish(outcome, at: uptime) else { return nil }
+        let originLabel = origin.rawValue
+        let routeLabel = LiveVoiceAudioDiagnostics.label(route)
+        let outcomeLabel = measurement.outcome.rawValue
+        let evidenceLabel = measurement.outcome.evidenceLabel
+        Self.signposter.endInterval(
+            "VoiceGreetingLatency", interval,
+            "outcome=\(outcomeLabel, privacy: .public) route=\(routeLabel, privacy: .public)"
+        )
+        Self.logger.notice(
+            """
+            event=voice_greeting_latency origin=\(originLabel, privacy: .public) \
+            outcome=\(measurement.outcome.rawValue, privacy: .public) \
+            latency_ms=\(measurement.milliseconds, privacy: .public) \
+            route=\(routeLabel, privacy: .public) \
+            evidence=\(evidenceLabel, privacy: .public)
+            """
+        )
+        return measurement
+    }
+}
+
 enum LiveVoiceAudioDiagnostics {
     private static let logger = Logger(subsystem: "ai.khimba.reagent", category: "LiveVoiceAudio")
+
+    @MainActor
+    static func beginGreetingLatency(_ origin: LiveVoiceGreetingLatencyOrigin) -> LiveVoiceGreetingLatencyTrace {
+        LiveVoiceGreetingLatencyTrace(origin: origin)
+    }
 
     static func rendered(_ evidence: LiveVoicePlaybackEvidence.Rendered, pending: Int, route: LiveVoiceOutputRoute) {
         logger.notice(

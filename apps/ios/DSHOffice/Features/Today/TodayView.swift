@@ -55,6 +55,7 @@ struct TodayView: View {
         .navigationTitle("Today")
         .accessibilityIdentifier("screen.today")
         .task { await model.loadAll() }
+        .refreshable { await model.loadAll() }
     }
 
     private var sectionDivider: some View {
@@ -66,22 +67,18 @@ struct TodayView: View {
 
     private var attentionSection: some View {
         SectionContainer(title: "Up next", systemImage: "list.bullet", privacyLabel: "Shared") {
-            switch model.attention {
-            case .idle, .loading:
-                LoadingRows()
-            case let .failed(message):
-                SectionFailure(message: message) { await model.loadAttention() }
-            case let .loaded(response):
+            if let response = model.attention.value {
                 if response.items.isEmpty {
                     EmptySection(message: "Everything is up to date.")
                 } else {
                     ForEach(response.items) { item in
                         if let properties {
                             NavigationLink {
-                                PropertyDetailView(model: PropertyDetailModel(
-                                    id: item.propertyId,
-                                    repository: properties
-                                ))
+                                PropertyDetailView(
+                                    model: PropertyDetailModel(id: item.propertyId, repository: properties),
+                                    workModel: workModel,
+                                    roomPlanUploader: properties as? any RoomPlanEvidenceUploading
+                                )
                             } label: {
                                 LinkedRow(title: item.address, detail: item.action)
                             }
@@ -97,18 +94,18 @@ struct TodayView: View {
                         .font(.footnote)
                         .foregroundStyle(OfficeTheme.secondaryText)
                 }
+                SectionRefreshStatus(state: model.attention) { await model.loadAttention() }
+            } else if case let .failed(message) = model.attention {
+                SectionFailure(message: message) { await model.loadAttention() }
+            } else {
+                LoadingRows()
             }
         }
     }
 
     private var scheduleSection: some View {
         SectionContainer(title: "Scheduled deliveries", systemImage: "calendar") {
-            switch model.schedule {
-            case .idle, .loading:
-                LoadingRows()
-            case let .failed(message):
-                SectionFailure(message: message) { await model.loadSchedule() }
-            case let .loaded(response):
+            if let response = model.schedule.value {
                 if response.items.isEmpty {
                     EmptySection(message: "No scheduled deliveries in the next seven days.")
                 } else {
@@ -119,18 +116,18 @@ struct TodayView: View {
                         )
                     }
                 }
+                SectionRefreshStatus(state: model.schedule) { await model.loadSchedule() }
+            } else if case let .failed(message) = model.schedule {
+                SectionFailure(message: message) { await model.loadSchedule() }
+            } else {
+                LoadingRows()
             }
         }
     }
 
     private var workSection: some View {
         SectionContainer(title: "Continue working", systemImage: "briefcase", privacyLabel: "Private") {
-            switch model.work {
-            case .idle, .loading:
-                LoadingRows()
-            case let .failed(message):
-                SectionFailure(message: message) { await model.loadWork() }
-            case let .loaded(response):
+            if let response = model.work.value {
                 if response.items.isEmpty, (response.drafts ?? []).isEmpty {
                     EmptySection(message: "Your recent conversations and drafts will appear here.")
                 } else {
@@ -147,6 +144,11 @@ struct TodayView: View {
                         .font(.footnote)
                         .foregroundStyle(OfficeTheme.secondaryText)
                 }
+                SectionRefreshStatus(state: model.work) { await model.loadWork() }
+            } else if case let .failed(message) = model.work {
+                SectionFailure(message: message) { await model.loadWork() }
+            } else {
+                LoadingRows()
             }
         }
     }
@@ -386,5 +388,29 @@ private struct SectionFailure: View {
             Button("Try again") { Task { await retry() } }.buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct SectionRefreshStatus<Value: Sendable>: View {
+    let state: SectionLoadState<Value>
+    let retry: @MainActor () async -> Void
+
+    var body: some View {
+        if state.isRefreshing {
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, minHeight: OfficeTheme.minimumTarget, alignment: .leading)
+                .accessibilityLabel("Refreshing")
+        } else if let message = state.refreshFailure {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(message, systemImage: "arrow.clockwise.circle")
+                    .font(.footnote)
+                    .foregroundStyle(OfficeTheme.secondaryText)
+                Button("Try refresh again") { Task { await retry() } }
+                    .buttonStyle(.bordered)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("today.refresh-failure")
+        }
     }
 }

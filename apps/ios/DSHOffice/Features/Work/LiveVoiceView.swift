@@ -33,6 +33,7 @@ struct LiveVoiceView: View {
     let access: LiveVoiceAccess
     let session: LiveVoiceSession
     let workModel: WorkModel
+    let valuationActivities: ValuationLiveActivities?
     @State private var privacy: PrivacyState = .checking
 
     private enum PrivacyState {
@@ -53,7 +54,7 @@ struct LiveVoiceView: View {
                         VStack(spacing: 24) {
                             voiceHeader
                             if let job = session.valuationJob {
-                                LiveVoiceValuationCard(job: job, model: workModel, session: session)
+                                valuationCard(job)
                             } else if session.state != .completed || session.message != nil {
                                 privacyControls
                             }
@@ -84,6 +85,18 @@ struct LiveVoiceView: View {
 
     private var cannotDismiss: Bool {
         session.isActive && session.state != .ending
+    }
+
+    private func valuationCard(_ job: LiveVoiceValuationJob) -> some View {
+        let canTrack: Bool
+        if case .ready(let capability) = privacy {
+            canTrack = capability.valuationLiveActivities == true
+        } else {
+            canTrack = false
+        }
+        return LiveVoiceValuationCard(
+            job: job, model: workModel, session: session, activities: canTrack ? valuationActivities : nil
+        )
     }
 
     private var voiceHeader: some View {
@@ -130,7 +143,9 @@ struct LiveVoiceView: View {
             ProgressView("Checking voice availability…")
         case .ready(let capability):
             Button {
-                session.start(capability: capability)
+                let origin = session.state == .failed
+                    ? LiveVoiceGreetingLatencyOrigin.retry : .explicitCall
+                session.start(capability: capability, greetingLatencyOrigin: origin)
             } label: {
                 Label(session.state == .failed ? "Try again" : "Call Reagent", systemImage: "phone")
                     .frame(minHeight: OfficeTheme.minimumTarget)
@@ -144,7 +159,10 @@ struct LiveVoiceView: View {
                 .foregroundStyle(OfficeTheme.secondaryText)
         case .failed:
             Text("Couldn’t check voice availability.").foregroundStyle(OfficeTheme.secondaryText)
-            Button("Try again") { Task { await checkPrivacy() } }
+            Button("Try again") {
+                session.beginGreetingLatency(.retry)
+                Task { await checkPrivacy() }
+            }
         }
     }
 
@@ -155,6 +173,7 @@ struct LiveVoiceView: View {
             Text(disclosure.purpose)
             Text(disclosure.data)
             Button("I understand and agree") {
+                session.beginGreetingLatency(.consentAcceptance)
                 Task { await acceptDisclosure(disclosure) }
             }
             .officeProminentAction()
@@ -168,18 +187,26 @@ struct LiveVoiceView: View {
             let capability = try await access.capability()
             try Task.checkCancellation()
             guard capability.enabled else {
+                session.cancelGreetingLatency()
                 privacy = .unavailable
                 return
             }
             if capability.consentRequired {
                 let preference = try await access.privacy.preference()
                 try Task.checkCancellation()
-                privacy = preference.disclosure.map(PrivacyState.review) ?? .failed
+                if let disclosure = preference.disclosure {
+                    session.cancelGreetingLatency()
+                    privacy = .review(disclosure)
+                } else {
+                    session.cancelGreetingLatency()
+                    privacy = .failed
+                }
             } else {
                 privacy = .ready(capability)
                 access.startPresentedCall(session, capability: capability)
             }
         } catch {
+            session.cancelGreetingLatency()
             if !Task.isCancelled { privacy = .failed }
         }
     }
@@ -192,9 +219,11 @@ struct LiveVoiceView: View {
             if preference.consented {
                 await checkPrivacy()
             } else {
+                session.cancelGreetingLatency()
                 privacy = .failed
             }
         } catch {
+            session.cancelGreetingLatency()
             privacy = .failed
         }
     }
@@ -212,7 +241,7 @@ private extension LiveVoiceView {
                             addressReview(review)
                         } else if let job = session.valuationJob {
                             compactStatus
-                            LiveVoiceValuationCard(job: job, model: workModel, session: session)
+                            valuationCard(job)
                         } else {
                             focusContent
                         }

@@ -312,7 +312,7 @@ describe('live voice connection races', () => {
     }));
     await vi.waitFor(() => expect(runtime.turn).toHaveBeenCalledOnce());
     expect(send.mock.calls.slice(0, 3)).toEqual([
-      [{ type: 'idle' }], [{ type: 'thinking' }], [{ type: 'working', workspacePending: true }],
+      [{ type: 'idle' }], [{ type: 'thinking' }], [{ type: 'working', workspacePending: true, activitySound: false }],
     ]);
     expect(runtime.turn).toHaveBeenCalledWith({
       voiceId: 'voice-test', turnId: 'commit-one', text: 'Value 14 Example Road using current workspace facts',

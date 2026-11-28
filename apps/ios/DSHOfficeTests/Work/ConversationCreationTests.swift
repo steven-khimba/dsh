@@ -153,6 +153,58 @@ struct ConversationCreationTests {
         #expect(model.conversations.isEmpty)
     }
 
+    @MainActor
+    @Test func recoversTheExactPropertyBoundRequestAndVerifiesItsReviewedRevision() async throws {
+        let storage = CreationTestDirectory()
+        defer { storage.remove() }
+        let confirmed = ownedConversation(eventCount: 0)
+        let service = ConversationCreationFixture(outcomes: [.failure(.invalidResponse), .success(confirmed)])
+        let journal = try storage.journal()
+        let model = WorkModel(repository: service, creationJournal: journal)
+        await model.load()
+
+        #expect(await model.createPropertyConversation(propertyId: "crm-property-1", revision: 7) == nil)
+        let stored = try await journal.pendingProperties()
+        let pending = try #require(stored.first)
+        let body = try #require(JSONSerialization.jsonObject(with: pending.requestBody) as? [String: Any])
+        #expect(body["requestId"] as? String == pending.id.uuidString.lowercased())
+        #expect(body["expectedWorkspaceId"] as? String == journal.workspaceID)
+        #expect(body["propertyId"] as? String == "crm-property-1")
+        #expect(body["expectedPropertyRevision"] as? Int == 7)
+        #expect(model.pendingCreation == nil)
+
+        let restarted = WorkModel(repository: service, creationJournal: try storage.journal())
+        await restarted.load()
+        #expect(restarted.pendingPropertyConversations == [pending])
+        #expect(!restarted.showsInitialEmptyState)
+        restarted.offerCreationRetry(pending)
+        #expect(await restarted.retryCreation(pending) == confirmed)
+        #expect(restarted.pendingPropertyConversations.isEmpty)
+        #expect(await service.propertyRequests == [pending.requestBody, pending.requestBody])
+        #expect(try await journal.pendingProperties().isEmpty)
+
+        try await restarted.verifyPropertyContext(propertyId: "crm-property-1", revision: 7)
+        #expect(await service.verifications == [ConversationPropertyContext(
+            propertyId: "crm-property-1", propertyRevision: 7
+        )])
+    }
+
+    @MainActor
+    @Test func settlesAPropertyRequestRejectedForAChangedCRMRevision() async throws {
+        let storage = CreationTestDirectory()
+        defer { storage.remove() }
+        let service = ConversationCreationFixture(outcomes: [
+            .failure(creationError(status: 409, code: "property_context_changed")),
+        ])
+        let journal = try storage.journal()
+        let model = WorkModel(repository: service, creationJournal: journal)
+        await model.load()
+
+        #expect(await model.createPropertyConversation(propertyId: "crm-property-1", revision: 7) == nil)
+        #expect(try await journal.pendingProperties().isEmpty)
+        #expect(model.creationIssue?.message == "property_context_changed")
+    }
+
     private func ownedConversation(eventCount: Int) -> ConversationSummary {
         ConversationSummary(
             id: "ios-" + String(repeating: "w", count: 43),
@@ -166,9 +218,12 @@ private func creationError(status: Int, code: String) -> APIClientError {
     .server(status: status, error: .init(code: code, message: code, requestId: "request", retryable: false))
 }
 
-private actor ConversationCreationFixture: ConversationServing, ConversationHistoryServing, ConversationCreating {
+private actor ConversationCreationFixture: ConversationServing, ConversationHistoryServing, ConversationCreating,
+    PropertyConversationCreating {
     private var outcomes: [Result<ConversationSummary, APIClientError>]
     private(set) var requests: [Data] = []
+    private(set) var propertyRequests: [Data] = []
+    private(set) var verifications: [ConversationPropertyContext] = []
     private var items: [ConversationSummary] = []
 
     init(outcomes: [Result<ConversationSummary, APIClientError>]) {
@@ -189,6 +244,16 @@ private actor ConversationCreationFixture: ConversationServing, ConversationHist
         requests.append(requestBody)
         guard !outcomes.isEmpty else { throw APIClientError.invalidResponse }
         return try outcomes.removeFirst().get()
+    }
+
+    func createPropertyConversation(requestBody: Data) async throws -> ConversationSummary {
+        propertyRequests.append(requestBody)
+        guard !outcomes.isEmpty else { throw APIClientError.invalidResponse }
+        return try outcomes.removeFirst().get()
+    }
+
+    func verifyPropertyContext(propertyId: String, revision: Int) async throws {
+        verifications.append(ConversationPropertyContext(propertyId: propertyId, propertyRevision: revision))
     }
 }
 

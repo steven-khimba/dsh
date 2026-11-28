@@ -18,6 +18,8 @@ protocol LiveVoiceAudioServing: AnyObject {
     func setOutputRoute(_ route: LiveVoiceOutputRoute) throws
     func setOutputRouteChangeHandler(_ handler: (@MainActor (LiveVoiceOutputRoute) -> Void)?)
     func setMicrophoneMuted(_ muted: Bool)
+    func beginGreetingLatency(_ origin: LiveVoiceGreetingLatencyOrigin)
+    func cancelGreetingLatency()
     func startActivitySound()
     func stopActivitySound()
     func start(
@@ -75,6 +77,7 @@ struct LiveVoiceServerEvent: Decodable {
     let playbackTiming: Bool?
     let serverTurns: Bool?
     let workspacePending: Bool?
+    let activitySound: Bool?
     let playbackSegment: String?
     let addressReview: LiveVoiceAddressReview?
     let valuationJob: LiveVoiceValuationJob?
@@ -86,7 +89,8 @@ struct LiveVoiceServerEvent: Decodable {
     private let rawHandoffs: [LiveVoiceHandoff.Wire]?
 
     enum CodingKeys: String, CodingKey {
-        case type, final, playbackTiming, serverTurns, workspacePending, playbackSegment, addressReview, valuationJob
+        case type, final, playbackTiming, serverTurns, workspacePending, activitySound, playbackSegment
+        case addressReview, valuationJob
         case text, conversationId, batchId, accepted, message
         case rawHandoffs = "handoffs"
     }

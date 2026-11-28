@@ -11,6 +11,11 @@ struct AppShellView: View {
     let todoModel: TodoModel?
     let emailModel: SharedEmailModel?
     let openSettings: () -> Void
+    @State private var todayPath: [AppRoute] = []
+    @State private var workPath: [AppRoute] = []
+    @State private var propertiesPath: [AppRoute] = []
+    @State private var peoplePath: [AppRoute] = []
+    @State private var morePath: [AppRoute] = []
 
     init(
         model: AppModel,
@@ -40,7 +45,7 @@ struct AppShellView: View {
         TabView(selection: $model.selectedDestination) {
             ForEach(model.capabilities.primaryDestinations) { destination in
                 Tab(destination.title, systemImage: destination.systemImage, value: destination) {
-                    NavigationStack {
+                    NavigationStack(path: path(for: destination)) {
                         destinationView(destination)
                             .environment(\.todoMessageCapture, todoMessageCapture)
                             .navigationBarTitleDisplayMode(.inline)
@@ -49,6 +54,9 @@ struct AppShellView: View {
                                     AccountToolbarButton(model: model, openSettings: openSettings)
                                 }
                             }
+                            .navigationDestination(for: AppRoute.self) { route in
+                                routeDestination(route)
+                            }
                     }
                     .accessibilityIdentifier("tab.\(destination.rawValue)")
                 }
@@ -56,6 +64,9 @@ struct AppShellView: View {
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tint(OfficeTheme.accent)
+        .task(id: model.navigationRequest?.id) {
+            handleNavigationRequest()
+        }
     }
 
     @ViewBuilder
@@ -78,7 +89,7 @@ struct AppShellView: View {
             }
         case .properties:
             if let propertiesModel {
-                PropertiesView(model: propertiesModel)
+                PropertiesView(model: propertiesModel, workModel: workModel)
             } else {
                 PlaceholderDirectoryView(
                     title: destination.title,
@@ -114,6 +125,58 @@ struct AppShellView: View {
                     emptyMessage: "Your conversations will load after your secure session and workspace are available."
                 )
             }
+        }
+    }
+
+    @ViewBuilder
+    private func routeDestination(_ route: AppRoute) -> some View {
+        switch route {
+        case let .conversation(id):
+            if let workModel {
+                ConversationHistoryView(
+                    model: ConversationHistoryModel(
+                        conversation: ConversationSummary(
+                            id: id, title: "Conversation", createdAt: 0, eventCount: 0, revision: ""
+                        ),
+                        repository: workModel.repository
+                    ),
+                    composeModel: workModel.composeModel(for: id),
+                    resultRepository: workModel.resultRepository
+                )
+            } else {
+                ContentUnavailableView(
+                    "Conversation unavailable",
+                    systemImage: "lock",
+                    description: Text("Reopen this conversation after checking your account access.")
+                )
+            }
+        }
+    }
+
+    private func path(for destination: PrimaryDestination) -> Binding<[AppRoute]> {
+        switch destination {
+        case .today: $todayPath
+        case .work: $workPath
+        case .properties: $propertiesPath
+        case .people: $peoplePath
+        case .more: $morePath
+        }
+    }
+
+    private func handleNavigationRequest() {
+        guard let request = model.navigationRequest else { return }
+        defer { model.consumeNavigationRequest(request.id) }
+        guard let scope = model.workspaceScope,
+              scope.organisationId == request.scopedRoute.organisationID,
+              scope.workspaceId == request.scopedRoute.workspaceID,
+              model.capabilities.primaryDestinations.contains(request.scopedRoute.route.destination) else { return }
+        model.selectedDestination = request.scopedRoute.route.destination
+        switch request.scopedRoute.route.destination {
+        case .today: todayPath = [request.scopedRoute.route]
+        case .work: workPath = [request.scopedRoute.route]
+        case .properties: propertiesPath = [request.scopedRoute.route]
+        case .people: peoplePath = [request.scopedRoute.route]
+        case .more: morePath = [request.scopedRoute.route]
         }
     }
 

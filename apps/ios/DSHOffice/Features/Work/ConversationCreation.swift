@@ -4,6 +4,11 @@ protocol ConversationCreating: Sendable {
     func createConversation(requestBody: Data) async throws -> ConversationSummary
 }
 
+protocol PropertyConversationCreating: Sendable {
+    func createPropertyConversation(requestBody: Data) async throws -> ConversationSummary
+    func verifyPropertyContext(propertyId: String, revision: Int) async throws
+}
+
 protocol ConversationForking: Sendable {
     func forkConversation(sourceID: String, requestBody: Data) async throws -> ConversationSummary
 }
@@ -14,10 +19,26 @@ struct ConversationForkSource: Equatable {
     let revision: String
 }
 
+struct ConversationPropertyContext: Codable, Equatable, Sendable {
+    let propertyId: String
+    let propertyRevision: Int
+}
+
 struct PendingConversationCreation: Equatable, Identifiable {
     let id: UUID
     let requestBody: Data
     let source: ConversationForkSource?
+    let property: ConversationPropertyContext?
+
+    init(
+        id: UUID, requestBody: Data, source: ConversationForkSource?,
+        property: ConversationPropertyContext? = nil
+    ) {
+        self.id = id
+        self.requestBody = requestBody
+        self.source = source
+        self.property = property
+    }
 
     func accepts(_ receipt: ConversationSummary) -> Bool {
         let suffix = receipt.id.dropFirst(4).utf8
@@ -50,6 +71,7 @@ struct ConversationCreationJournal: Sendable {
     let organisationID: String
     let workspaceID: String
     private static let forkOwner = "conversation-fork"
+    private static let propertyOwner = "property-conversation-creation"
 
     func pending() async throws -> PendingConversationCreation? {
         try await pendingOperation(sourceID: nil).map(decode)
@@ -58,6 +80,13 @@ struct ConversationCreationJournal: Sendable {
     func pendingForks() async throws -> [PendingConversationCreation] {
         try await journal.pending(
             userID: userID, organisationID: organisationID, workspaceID: workspaceID, owner: Self.forkOwner
+        ).map(decode)
+    }
+
+    func pendingProperties() async throws -> [PendingConversationCreation] {
+        try await journal.pending(
+            userID: userID, organisationID: organisationID, workspaceID: workspaceID,
+            owner: Self.propertyOwner
         ).map(decode)
     }
 
@@ -83,8 +112,24 @@ struct ConversationCreationJournal: Sendable {
         return try await persist(id: id, payload: payload, source: source)
     }
 
+    func beginProperty(_ property: ConversationPropertyContext) async throws -> PendingConversationCreation {
+        guard try await pendingOperation(property: property) == nil else {
+            throw OperationJournalError.requestIdentityConflict
+        }
+        let id = UUID()
+        let payload = try JSONEncoder().encode(PropertyConversationCreationRequest(
+            requestId: id.uuidString.lowercased(), expectedWorkspaceId: workspaceID,
+            propertyId: property.propertyId, expectedPropertyRevision: property.propertyRevision
+        ))
+        let operation = try await journal.begin(
+            scope: scope(property: property), requestID: id, payload: payload,
+            baseRevision: String(property.propertyRevision), retryDeadline: .distantFuture
+        )
+        return try decode(operation)
+    }
+
     func verify(_ creation: PendingConversationCreation) async throws -> PendingConversationCreation {
-        guard let operation = try await pendingOperation(sourceID: creation.source?.id),
+        guard let operation = try await pendingOperation(for: creation),
               try decode(operation) == creation,
               case .retryExact = try await journal.decision(
                   requestID: creation.id, scope: operation.scope, payload: operation.payload
@@ -114,6 +159,17 @@ struct ConversationCreationJournal: Sendable {
         return operations.first
     }
 
+    private func pendingOperation(property: ConversationPropertyContext) async throws -> PendingOperation? {
+        let operations = try await journal.pending(scope: scope(property: property))
+        guard operations.count <= 1 else { throw OperationJournalError.requestIdentityConflict }
+        return operations.first
+    }
+
+    private func pendingOperation(for creation: PendingConversationCreation) async throws -> PendingOperation? {
+        if let property = creation.property { return try await pendingOperation(property: property) }
+        return try await pendingOperation(sourceID: creation.source?.id)
+    }
+
     private func scope(sourceID: String?) -> OperationScope {
         OperationScope(
             userID: userID, organisationID: organisationID, workspaceID: workspaceID,
@@ -121,8 +177,16 @@ struct ConversationCreationJournal: Sendable {
         )
     }
 
+    private func scope(property: ConversationPropertyContext) -> OperationScope {
+        OperationScope(
+            userID: userID, organisationID: organisationID, workspaceID: workspaceID,
+            owner: Self.propertyOwner, resourceID: "\(property.propertyId):\(property.propertyRevision)"
+        )
+    }
+
     private func decode(_ operation: PendingOperation) throws -> PendingConversationCreation {
         if operation.scope.owner == Self.forkOwner { return try decodeFork(operation) }
+        if operation.scope.owner == Self.propertyOwner { return try decodeProperty(operation) }
         let body = try JSONDecoder().decode(ConversationCreationRequest.self, from: operation.payload)
         guard operation.scope == scope(sourceID: nil), operation.baseRevision == nil,
               body.requestId == operation.requestID.uuidString.lowercased(),
@@ -141,11 +205,32 @@ struct ConversationCreationJournal: Sendable {
         let source = ConversationForkSource(id: sourceID, title: stored.title, revision: body.expectedRevision)
         return PendingConversationCreation(id: operation.requestID, requestBody: stored.requestBody, source: source)
     }
+
+    private func decodeProperty(_ operation: PendingOperation) throws -> PendingConversationCreation {
+        let body = try JSONDecoder().decode(PropertyConversationCreationRequest.self, from: operation.payload)
+        let property = ConversationPropertyContext(
+            propertyId: body.propertyId, propertyRevision: body.expectedPropertyRevision
+        )
+        guard operation.scope == scope(property: property),
+              operation.baseRevision == String(property.propertyRevision),
+              body.requestId == operation.requestID.uuidString.lowercased(),
+              body.expectedWorkspaceId == workspaceID else { throw OperationJournalError.corruptRecord }
+        return PendingConversationCreation(
+            id: operation.requestID, requestBody: operation.payload, source: nil, property: property
+        )
+    }
 }
 
 private struct ConversationCreationRequest: Codable {
     let requestId: String
     let expectedWorkspaceId: String
+}
+
+private struct PropertyConversationCreationRequest: Codable {
+    let requestId: String
+    let expectedWorkspaceId: String
+    let propertyId: String
+    let expectedPropertyRevision: Int
 }
 
 private struct StoredConversationFork: Codable {

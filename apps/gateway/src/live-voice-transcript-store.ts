@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { REALTIME_VOICE_MODEL } from './live-voice-realtime.js';
 import type { LiveVoiceTranscriptEntry, LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
 import type { WorkspaceStore } from './workspace-store.js';
 
@@ -54,7 +55,7 @@ function transcriptMessage(entry: LiveVoiceTranscriptEntry, seq: number, time: n
     data: {
       message: {
         id: `voice-assistant-${entry.itemId}-${entry.part}`, role: 'assistant',
-        source: { kind: 'model', provider: 'openai', model: 'gpt-realtime-2.1-mini' },
+        source: { kind: 'model', provider: 'openai', model: REALTIME_VOICE_MODEL },
         content: [{ type: 'text', text: entry.text }],
       },
       interrupted: entry.incomplete === true, voiceTranscript: metadata,

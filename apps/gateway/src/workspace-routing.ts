@@ -4,7 +4,8 @@ import type { Env } from './types.js';
 
 const estateWelcomeImage = '/images/estate-welcome.webp';
 const sharedAccountPaths = [
-  '/health', '/auth', '/connections', '/office-panel', '/account', '/api/mobile/v1', websiteIntakePath, ...websiteCataloguePaths,
+  '/health', '/auth', '/connections', '/office-panel', '/account', '/api/mobile/v1', '/ios/open',
+  websiteIntakePath, ...websiteCataloguePaths,
   // The build owns hashed modules under one reserved namespace.
   '/office-assets', '/appearance.js', '/paper-tokens.css', '/office-theme.css',
   '/images', '/crm-brochure-fonts',
