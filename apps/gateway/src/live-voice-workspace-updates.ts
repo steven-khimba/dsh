@@ -112,7 +112,7 @@ function valuationResultSpeech(job: VoiceValuationJob): string | undefined {
   switch (job.status) {
     case 'queued': case 'running': return;
     case 'completed': return job.filename ? 'The draft Word report is ready. You can open it from the valuation card or in Chat.' : undefined;
-    case 'needs_input': return job.questions ? undefined : 'The valuation needs more information. Open its conversation in Chat to continue.';
+    case 'needs_input': return;
     case 'failed':
       if (job.failureReason === 'model_quota') return 'The model service has reached a usage limit. Your valuation brief is saved in Chat. You can continue there when service is restored.';
       if (job.failureReason === 'model_request_rejected') return 'The model service rejected the valuation request. Your brief is saved in Chat.';

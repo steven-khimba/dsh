@@ -269,10 +269,13 @@ describe('live workspace skill updates', () => {
     const queued = { conversationId: 'chat-1', status: 'queued' } as const;
     const questions = { batchId: 'date-batch', items: [{ id: 'date', question: 'What effective valuation date should the probate report use?' }] };
     const waiting: VoiceValuationJob = { ...queued, status: 'needs_input', questions };
-    const monitor = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>().mockResolvedValue(waiting);
+    const monitor = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>()
+      .mockResolvedValueOnce({ ...queued, status: 'needs_input' }).mockResolvedValue(waiting);
     const { io, updates } = updatesFixture(monitor);
     try {
       updates.trackValuation(queued, 'valuation-turn', 4);
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(io.send).not.toHaveBeenCalled();
       updates.valuationActivity('chat-1');
       await vi.advanceTimersByTimeAsync(1);
       expect(io.publishValuation).toHaveBeenCalledWith(waiting);
