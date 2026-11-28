@@ -53,9 +53,9 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
 
   protected appendWorkspaceSessionEvents(conversationId: string, body: unknown) {
     const result = this.store.append(conversationId, body);
-    if (this.liveVoice && Array.isArray(body) && body.some(event => {
-      const type = event?.type;
-      return type === 'tool/result' || type === 'tool/ptc-dispatch' || type === 'turn/end';
+    if (this.liveVoice && Array.isArray(body) && body.some((event: unknown) => {
+      if (typeof event !== 'object' || event === null || !('type' in event)) return false;
+      return event.type === 'tool/result' || event.type === 'tool/ptc-dispatch' || event.type === 'turn/end';
     })) this.liveVoice.valuationActivity(conversationId);
     return result;
   }
