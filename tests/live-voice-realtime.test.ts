@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHAT_HISTORY_VOICE_TOOL,
   HANG_UP_VOICE_TOOL,
   parseRealtimeVoiceEvent,
   sessionUpdate,
@@ -21,6 +22,14 @@ describe('live voice Realtime protocol', () => {
       name: 'hang_up',
       description: expect.stringContaining('clear standalone goodbye'),
       parameters: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    });
+  });
+
+  it('offers a saved history lookup only when the gateway can read the caller’s workspace', () => {
+    expect(sessionUpdate().session).toMatchObject({ tools: expect.not.arrayContaining([CHAT_HISTORY_VOICE_TOOL]) });
+    expect(sessionUpdate({ chatHistory: true }).session).toMatchObject({
+      tools: expect.arrayContaining([CHAT_HISTORY_VOICE_TOOL]),
+      instructions: expect.stringMatching(/the most recent property valuation[\s\S]+latest set to true[\s\S]+is a history lookup/u),
     });
   });
 

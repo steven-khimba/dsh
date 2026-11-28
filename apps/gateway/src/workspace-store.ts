@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import { encodeWorkspaceEvents, ensureSqliteIndexes, ensureWorkspaceEventIndexes, insertWorkspaceEvents, MAX_WORKSPACE_EVENT_BYTES } from './workspace-event-storage.js';
+import { readVoiceHistoryMetadata } from './workspace-voice-history-metadata.js';
 import { TODO_RECEIPT_CREATED_INDEX_SQL, TODO_RECEIPT_CREATED_SQL, TODO_RECEIPT_DOMAIN_SQL, TODO_RECEIPT_EXPIRY_SQL, TODO_RECEIPT_INDEX_SQL } from './todo-receipts.js';
 
 export interface SqlExecutor { exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[] }; }
@@ -391,6 +392,7 @@ export class WorkspaceStore {
       ORDER BY seq LIMIT 1`, id, completed.seq).toArray()[0];
     return next?.seq ?? eventCount;
   }
+  voiceHistoryMetadata() { return readVoiceHistoryMetadata(this.db.sql); }
   listSessions() {
     return this.db.sql.exec<{ id: string; header: string; inherited: number; next_seq: number; title_event: string | null }>(`
       SELECT session.id,session.header,session.inherited,session.next_seq,

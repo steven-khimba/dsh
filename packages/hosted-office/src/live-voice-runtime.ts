@@ -33,6 +33,8 @@ interface LiveVoiceTurnState {
   readonly text: string;
   readonly result: Promise<LiveVoiceTurnResult>;
   eventOffset?: number;
+  progressOffset?: number;
+  progressStage?: LiveVoiceProgressStage;
   finished: boolean;
 }
 interface LiveVoiceRecord {
@@ -91,9 +93,9 @@ export function recentVoiceContext(events: readonly SessionEvent[]): string {
   return selected.join('\n\n');
 }
 
-function responseText(events: readonly SessionEvent[], from: number): string {
+function responseText(events: readonly SessionEvent[]): string {
   const parts: string[] = [];
-  for (const event of events.slice(from)) {
+  for (const event of events) {
     if (event.type !== 'assistant/message' || event.data.interrupted) continue;
     for (const block of event.data.message.content) {
       if (block.type === 'text' && block.text.trim()) parts.push(block.text.trim());
@@ -300,8 +302,9 @@ export class LiveVoiceRuntime {
     const state: LiveVoiceTurnState = { text, result, finished: false };
     record.chain = record.chain.catch(() => {}).then(async () => {
         if (record.stopped) throw new LiveVoiceRuntimeError(409, 'Live voice has stopped.');
-        const before = (await this.persistence.readVolatileEvents(record.id)).length;
+        const before = await this.persistence.volatileEventCount(record.id);
         state.eventOffset = before;
+        state.progressOffset = before;
         if (record.stopped) throw new LiveVoiceRuntimeError(409, 'Live voice has stopped.');
         const handoffs = record.handoffTarget ?? [];
         handoffs.length = 0;
@@ -314,8 +317,12 @@ export class LiveVoiceRuntime {
           : text;
         record.agent.followup(createUserMessage({ content: [{ type: 'text', text: prompt }], source: { kind: 'user' } }));
         await record.agent.whenIdle();
-        const events = await this.persistence.readVolatileEvents(record.id);
-        resolveOutcome({ text: responseText(events, before), handoffs: [...handoffs],
+        const events = await this.persistence.readVolatileEvents(record.id, before);
+        const progressOffset = state.progressOffset ?? before;
+        const stage = progressStage(events.slice(Math.max(0, progressOffset - before)));
+        state.progressOffset = Math.max(progressOffset, before + events.length);
+        if (stage) state.progressStage = stage;
+        resolveOutcome({ text: responseText(events), handoffs: [...handoffs],
           ...(questions.length ? { questions: [...questions] } : {}) });
       }).catch(async (error: unknown) => {
         if (error instanceof VolatileSessionLimitError || this.persistence.isVolatileSessionFailed(record.id)) {
@@ -343,9 +350,16 @@ export class LiveVoiceRuntime {
     const turn = record.turns.get(turnId);
     if (!turn) throw new LiveVoiceRuntimeError(404, 'Live voice turn is unavailable.');
     if (turn.eventOffset === undefined) return { done: turn.finished };
-    const events = await this.persistence.readVolatileEvents(record.id);
-    const stage = progressStage(events.slice(turn.eventOffset));
-    return { ...(stage ? { stage } : {}), done: turn.finished };
+    if (turn.finished) return { ...(turn.progressStage ? { stage: turn.progressStage } : {}), done: true };
+    const offset = turn.progressOffset ?? turn.eventOffset;
+    const events = await this.persistence.readVolatileEvents(record.id, offset);
+    const nextOffset = offset + events.length;
+    if (nextOffset > (turn.progressOffset ?? turn.eventOffset)) {
+      const stage = progressStage(events);
+      turn.progressOffset = nextOffset;
+      if (stage) turn.progressStage = stage;
+    }
+    return { ...(turn.progressStage ? { stage: turn.progressStage } : {}), done: turn.finished };
   }
 
   async end(input: unknown): Promise<{ ok: true; draining: boolean }> {

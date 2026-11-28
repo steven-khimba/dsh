@@ -141,6 +141,25 @@ describe('live voice runtime attestation', () => {
     expect((workspace as any).liveVoiceRuns.size).toBe(0);
   });
 
+  it('reads earlier saved chat only while the owning live voice lease is authorised', async () => {
+    const { workspace, row } = await createWorkspaceFixture();
+    const owner = workspace as any;
+    owner.store.createSession({ header: { id: 'prior-chat', createdAt: 1 } });
+    owner.store.append('prior-chat', [{ seq: 0, time: 1, type: 'session/title', data: { title: 'Prior valuation' } }, {
+      seq: 1, time: 2, type: 'user/message', surfaceOp: 'append',
+      data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Please prepare a property valuation.' }] },
+    }]);
+    const voiceId = `voice-${crypto.randomUUID()}`;
+    const authorised = vi.fn(async () => true);
+    await owner.startLiveVoiceRun({ voiceId, workspaceId: row.id, organisationId: row.organisation_id }, authorised);
+    expect(await owner.readSavedVoiceChat(voiceId, { mode: 'latest_chat' })).toMatchObject({
+      status: 'found', conversation: { conversationId: 'prior-chat', title: 'Prior valuation' },
+    });
+    expect(await owner.readSavedVoiceChat(voiceId, { mode: 'conversation' })).toMatchObject({ status: 'found' });
+    authorised.mockResolvedValue(false);
+    await expect(owner.readSavedVoiceChat(voiceId, { mode: 'conversation' })).rejects.toThrow('authority expired');
+  });
+
   it('fails closed for an unreserved voice identity and never calls the provider', async () => {
     const { workspace } = await createWorkspaceFixture({ runtimeMocks: false });
     const provider = vi.fn();
@@ -333,6 +352,49 @@ describe('live voice connection races', () => {
     expect(JSON.parse(output.item.output)).toEqual({ status: 'none', scope: 'current_call', notificationDelivery: 'unavailable' });
     expect(runtime.turn).not.toHaveBeenCalled();
     clearTimeout(connection.activeTurn?.responseTimer);
+  });
+
+  it('answers a callback about the last valuation with one scoped history read and no workspace turn', async () => {
+    const turn = activeTurn({ responseId: 'response-one' });
+    const { connection, provider, runtime } = baseConnection({ activeTurn: turn });
+    const result = { status: 'found', conversation: { title: 'Example Road valuation', valuation: 'failed' } };
+    const history = vi.fn(async () => result);
+    connection.options.runtime.chatHistory = history;
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'response-one', status: 'completed', output: [{
+        id: 'history-tool-call', type: 'function_call', call_id: 'call-history', name: 'read_reagent_chat_history',
+        arguments: JSON.stringify({ mode: 'latest_chat', query: 'property valuation' }),
+      }] },
+    }));
+    await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(2));
+    expect(history).toHaveBeenCalledWith({ voiceId: 'voice-test', request: { mode: 'latest_chat', query: 'property valuation' } });
+    expect(runtime.turn).not.toHaveBeenCalled();
+    const output = JSON.parse(provider.send.mock.calls[0]![0]);
+    expect(JSON.parse(output.item.output)).toEqual({ chatHistory: result });
+    expect(JSON.parse(provider.send.mock.calls[1]![0])).toMatchObject({
+      type: 'response.create', response: { tool_choice: 'none', instructions: expect.stringContaining('only as historical data') },
+    });
+    connection.settleTurn(turn, 'completed');
+    expect(connection.contextTurns.flat()).toEqual(['user-one']);
+  });
+
+  it('withholds saved excerpts if the caller interrupts the history read', async () => {
+    const turn = activeTurn({ responseId: 'response-one' });
+    const { connection, provider } = baseConnection({ activeTurn: turn });
+    let resolveRead!: (result: unknown) => void;
+    const read = new Promise(resolve => { resolveRead = resolve; });
+    connection.options.runtime.chatHistory = () => read;
+    connection.receiveProvider(JSON.stringify({
+      type: 'response.done', response: { id: 'response-one', status: 'completed', output: [{
+        id: 'history-tool-call', type: 'function_call', call_id: 'call-history', name: 'read_reagent_chat_history',
+        arguments: JSON.stringify({ mode: 'latest_call' }),
+      }] },
+    }));
+    connection.interrupt(0, true);
+    resolveRead({ status: 'found', conversation: { title: 'Private earlier call' } });
+    await turn.settled;
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(connection.contextTurns.flat()).toEqual(['user-one']);
   });
 
   it('offers the verified Valuations link without a workspace agent turn', async () => {

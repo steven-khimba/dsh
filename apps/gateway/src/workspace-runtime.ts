@@ -5,7 +5,7 @@ import { deletedChatDraftResponse, savePrivateDraft, type PrivateDraftInput } fr
 import type { Env, WorkspaceRecord } from './types.js';
 import { WorkspaceStore, type PropertyResultReference, type PropertySessionBinding, type PropertySessionBindingInput } from './workspace-store.js';
 import { boundedBody, integerLimit, now, randomToken, hash } from './security.js';
-import { nextScheduleWakeAt, todayScheduleItems } from './workspace-schedule.js';
+import { nextScheduleWakeAt, reconcileWorkspaceScheduleWake, todayScheduleItems } from './workspace-schedule.js';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import { nativePromptNamespace, nativeWorkspaceAccessActive, nativeWorkspaceAuthorised } from './native-prompt.js';
 import { readNativeFileMetadata, readNativeFilePage, readPresentedFileLinks } from './workspace-native-files.js';
@@ -48,6 +48,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
   protected proxyRequests = 0;
   protected proxyDrainWaiters = new Set<() => void>();
   protected scheduleWakeQueue: Promise<void> = Promise.resolve();
+  private armedScheduleWakeId?: string;
   protected todoReceiptQueue: Promise<void> = Promise.resolve();
   protected todoReceiptMaintenanceBootstrapped = false;
   protected todoReceiptWrites = 0;
@@ -266,7 +267,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     if (!/^[a-f0-9]{32}$/.test(id)) throw new Error('Invalid workspace');
     const current = await this.ctx.storage.get<string>('workspaceId');
     if (current && current !== id) throw new Error('Workspace identity mismatch');
-    await this.ctx.storage.put('workspaceId', id);
+    if (!current) await this.ctx.storage.put('workspaceId', id);
     await this.record();
     await this.reconcileScheduleWake();
     await this.scheduleTraceDrain();
@@ -278,7 +279,11 @@ export abstract class WorkspaceRuntime extends Container<Env> {
 
   /** Keep one Durable Object alarm aligned with the native Schedule store. */
   protected reconcileScheduleWake(overdueRetrySeconds = 1): Promise<void> {
-    const reconciliation = this.scheduleWakeQueue.then(() => this.reconcileScheduleWakeNow(overdueRetrySeconds));
+    const reconciliation = this.scheduleWakeQueue.then(async () => {
+      this.armedScheduleWakeId = await reconcileWorkspaceScheduleWake(
+        this, this.ctx.storage, () => this.scheduledWakeAt(), this.armedScheduleWakeId, overdueRetrySeconds,
+      );
+    });
     // Durable Object requests can interleave at the SDK schedule() await. Keep
     // delete + replace ordered so concurrent Schedule writes cannot leave two
     // wake callbacks armed for one workspace.
@@ -286,21 +291,14 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     return reconciliation;
   }
   protected scheduledWakeAt(): number | undefined {
+    if (this.deletionCleanup) return undefined;
     try { return nextScheduleWakeAt(this.store.loadUnit('schedule')); }
     catch { return undefined; } // Schedule has not opened its durable unit yet.
-  }
-  protected async reconcileScheduleWakeNow(overdueRetrySeconds: number): Promise<void> {
-    this.deleteSchedules('wakeScheduledTask');
-    const scheduledAt = this.scheduledWakeAt();
-    if (scheduledAt === undefined) return;
-    const delaySeconds = scheduledAt <= Date.now()
-      ? overdueRetrySeconds
-      : Math.max(1, Math.ceil((scheduledAt - Date.now()) / 1000));
-    await this.schedule(delaySeconds, 'wakeScheduledTask', { scheduledAt: new Date(scheduledAt).toISOString() });
   }
 
   /** Cloudflare alarm callback: start the Host so its native scheduler can deliver. */
   async wakeScheduledTask(_payload?: { scheduledAt?: string }): Promise<void> {
+    this.armedScheduleWakeId = undefined;
     try { await this.record(); }
     catch (error) {
       if (error instanceof WorkspaceUnavailableError || error instanceof WorkspaceAccessRevokedError) {

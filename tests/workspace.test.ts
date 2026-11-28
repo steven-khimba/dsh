@@ -662,6 +662,82 @@ describe('workspace lifecycle races', () => {
     } } })).toBe(Date.parse('2099-02-01T00:00:00.000Z'));
     expect(nextScheduleWakeAt({ tables: { tasks: {} } })).toBeUndefined();
   });
+  it('leaves workspace identity and an already-armed future wake unchanged on warm reads', async () => {
+    const { workspace, row, db, request } = await fixture();
+    await request('/units/open', { name: 'schedule', version: 2, tables: ['tasks'], hasGlobal: false });
+    const scheduledAt = new Date(Math.floor(Date.now() / 1000) * 1000 + 120_000).toISOString();
+    await request('/units/schedule', { op: 'put', table: 'tasks', key: 'future', value: { status: 'active', record: { scheduledAt } } });
+    const before = await workspace.listSchedules('wakeScheduledTask');
+    const put = vi.spyOn((workspace as any).ctx.storage, 'put');
+    const schedule = vi.spyOn(workspace, 'schedule');
+    const remove = vi.spyOn(workspace, 'deleteSchedules');
+
+    await Promise.all([workspace.initialise(row.id), workspace.initialise(row.id)]);
+
+    expect(put).not.toHaveBeenCalled();
+    expect(schedule).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(await workspace.listSchedules('wakeScheduledTask')).toEqual(before);
+    db.raw.prepare("UPDATE memberships SET status='inactive' WHERE organisation_id='org-a' AND user_id='alice'").run();
+    await expect(workspace.initialise(row.id)).rejects.toThrow('Workspace access has been revoked');
+  });
+  it('repairs an unverified wake when the SDK lists only one of several rows', async () => {
+    const { workspace, row, request } = await fixture();
+    await request('/units/open', { name: 'schedule', version: 2, tables: ['tasks'], hasGlobal: false });
+    const scheduledAt = new Date(Math.floor(Date.now() / 1000) * 1000 + 120_000).toISOString();
+    await request('/units/schedule', { op: 'put', table: 'tasks', key: 'future', value: { status: 'active', record: { scheduledAt } } });
+    workspace.deleteSchedules('wakeScheduledTask');
+    const unverified = await workspace.schedule(new Date(scheduledAt), 'wakeScheduledTask', { scheduledAt });
+    await workspace.schedule(new Date(scheduledAt), 'wakeScheduledTask', { scheduledAt });
+    const allSchedules = workspace.listSchedules.bind(workspace);
+    vi.spyOn(workspace, 'listSchedules').mockImplementation(async name => (await allSchedules(name)).slice(0, 1));
+
+    await workspace.initialise(row.id);
+
+    const pending = await allSchedules('wakeScheduledTask');
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({ payload: { scheduledAt } });
+    expect(pending[0]?.taskId).not.toBe(unverified.taskId);
+  });
+  it.each(['missing', 'late'] as const)('repairs a %s platform alarm without replacing the matching wake row', async state => {
+    const { workspace, row, request } = await fixture();
+    await request('/units/open', { name: 'schedule', version: 2, tables: ['tasks'], hasGlobal: false });
+    const scheduledAt = new Date(Math.floor(Date.now() / 1000) * 1000 + 120_000).toISOString();
+    await request('/units/schedule', { op: 'put', table: 'tasks', key: 'future', value: { status: 'active', record: { scheduledAt } } });
+    const before = await workspace.listSchedules('wakeScheduledTask');
+    const storage = (workspace as any).ctx.storage;
+    if (state === 'missing') await storage.deleteAlarm();
+    else await storage.setAlarm(Date.parse(scheduledAt) + 120_000);
+
+    await workspace.initialise(row.id);
+
+    expect(await workspace.listSchedules('wakeScheduledTask')).toEqual(before);
+    expect(await storage.getAlarm()).toEqual(expect.any(Number));
+    expect(await storage.getAlarm()).toBeLessThanOrEqual(Date.parse(scheduledAt));
+  });
+  it('leaves a queued overdue wake in place so warm reads cannot postpone its delivery', async () => {
+    const { workspace, row, request } = await fixture();
+    const startedAt = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAt);
+    await request('/units/open', { name: 'schedule', version: 2, tables: ['tasks'], hasGlobal: false });
+    const scheduledAt = new Date(startedAt - 60_000).toISOString();
+    await request('/units/schedule', { op: 'put', table: 'tasks', key: 'due', value: { status: 'active', record: { scheduledAt } } });
+    const before = await workspace.listSchedules('wakeScheduledTask');
+    const storage = (workspace as any).ctx.storage;
+    const alarmAt = await storage.getAlarm();
+    clock.mockReturnValue(startedAt + 2_000);
+
+    await Promise.all([workspace.initialise(row.id), workspace.initialise(row.id)]);
+
+    expect(await workspace.listSchedules('wakeScheduledTask')).toEqual(before);
+    expect(await storage.getAlarm()).toBe(alarmAt);
+    const launch = vi.spyOn(workspace, 'launch').mockResolvedValue();
+    await workspace.alarm();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(await workspace.listSchedules('wakeScheduledTask')).toEqual([
+      expect.objectContaining({ delayInSeconds: 60, payload: { scheduledAt } }),
+    ]);
+  });
   it('arms, advances and removes the durable wake-up with schedule mutations', async () => {
     const { workspace, request } = await fixture();
     await request('/units/open', { name: 'schedule', version: 2, tables: ['tasks'], hasGlobal: false });

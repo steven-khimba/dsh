@@ -61,9 +61,13 @@ segments asynchronously into a distinct ordinary private conversation in the
 existing `office_sessions` and `office_events` store. This write does not block
 audio playback. The session records whether capture completed or was incomplete;
 an interrupted segment is also marked incomplete. Calls started without that
-opt-in retain no transcript. The transcript is not injected into another
-conversation: the assistant can use it later only when the user explicitly
-selects that saved conversation.
+opt-in retain no transcript. When the caller asks about earlier chats or calls,
+the workspace owner can return bounded excerpts from the caller's private saved
+conversations to the live voice model. A spoken reference such as “my last call”
+selects the history to look up. Reads require the current live voice lease and
+use the existing message and result projection. The lookup adds no persistent
+cross-chat index, excludes in-progress transcripts and shares no raw audio or
+internal tool data. Follow-up reads are fenced to the current call and workspace.
 
 The transcript conversation is visible in the user's normal private history and
 can be read or deleted there. Conversation deletion removes its local events and

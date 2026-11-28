@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { VoiceChatHistoryRequest, VoiceChatHistoryResult } from './live-voice-chat-history.js';
 import { voiceValuationAnswer, type VoiceValuationAnswer, type VoiceValuationIntake, type VoiceValuationJob } from './live-voice-valuation-job.js';
 import type { LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
 import type { RuntimeReply, workspaceProgress } from './live-voice-workspace-updates.js';
@@ -74,6 +75,7 @@ export type LiveVoiceEvent = {
 export interface LiveVoiceRuntime {
   start(input: { voiceId: string; workspaceId: string; organisationId: string; sourceSessionId?: string }): Promise<void | 'daily-limit'>;
   turn(input: { voiceId: string; turnId: string; text: string }): Promise<RuntimeReply>;
+  chatHistory?(input: { voiceId: string; request: VoiceChatHistoryRequest }): Promise<VoiceChatHistoryResult>;
   progress?(input: { voiceId: string; turnId: string }): Promise<z.infer<typeof workspaceProgress>>;
   startValuation?(input: { voiceId: string; turnId: string; intake: VoiceValuationIntake }): Promise<VoiceValuationJob>;
   valuationStatus?(input: { voiceId: string; conversationId: string }): Promise<VoiceValuationJob>;
@@ -166,7 +168,8 @@ export type ActiveTurn = AcceptedTurn & {
   watchdogRefreshedAt?: number;
   toolPending?: boolean;
   addressLookup?: AbortController;
-  toolRoute?: 'navigation' | 'workspace';
+  toolRoute?: 'navigation' | 'workspace' | 'history';
+  historyContextStart?: number;
   toolCallId?: string;
   toolWork?: Promise<void>;
   toolStartedAt?: number;

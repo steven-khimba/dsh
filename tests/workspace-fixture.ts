@@ -15,6 +15,7 @@ export async function createWorkspaceFixture({
   const fixture = await environment();
   const sql = database();
   const values = new Map<string, unknown>([['epoch', 'current']]);
+  let alarm: number | null = null;
   const storage = withSerialTransactions({
     ...sql.storage,
     get: async (key: string | string[]) => typeof key === 'string' ? values.get(key)
@@ -25,8 +26,9 @@ export async function createWorkspaceFixture({
       [...values].filter(([key]) => key.startsWith(prefix)).slice(0, limit),
     ),
     ...(runtimeMocks ? {
-      setAlarm: vi.fn(async () => {}),
-      deleteAlarm: vi.fn(async () => {}),
+      getAlarm: vi.fn(async () => alarm),
+      setAlarm: vi.fn(async (at: number) => { alarm = at; }),
+      deleteAlarm: vi.fn(async () => { alarm = null; }),
       sync: vi.fn(async () => {}),
     } : {}),
   });

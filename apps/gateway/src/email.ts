@@ -123,7 +123,7 @@ async function checkLive(c: EmailContext, connection: LiveConnection, requiredSc
   if (!current || !hasScope(current.scopesList, required)) throw new HTTPException(409, { message: 'Your email connection changed while loading. Refresh and try again.' });
 }
 
-async function providerJSON(c: EmailContext, connection: LiveConnection, url: string, headers?: HeadersInit, requiredScope?: string): Promise<unknown> {
+async function providerAccessToken(c: EmailContext, connection: LiveConnection, requiredScope?: string): Promise<string> {
   let accessToken: string;
   try { accessToken = await c.env.GRANTS.getByName(connection.id).access(connection.id, connection.generation); }
   catch (error) {
@@ -133,6 +133,10 @@ async function providerJSON(c: EmailContext, connection: LiveConnection, url: st
       : 'Reconnect this office account.';
     throw new HTTPException(error instanceof Error && error.message === 'Provider temporarily unavailable' ? 503 : 409, { message });
   }
+  return accessToken;
+}
+
+async function providerJSONWithAccessToken(c: EmailContext, connection: LiveConnection, accessToken: string, url: string, headers?: HeadersInit): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}`, ...headers }, redirect: 'manual', signal: AbortSignal.timeout(30000) });
@@ -149,6 +153,10 @@ async function providerJSON(c: EmailContext, connection: LiveConnection, url: st
     if (error instanceof HTTPException) throw error;
     throw new HTTPException(502, { message: 'Email provider returned an invalid response.' });
   }
+}
+
+async function providerJSON(c: EmailContext, connection: LiveConnection, url: string, headers?: HeadersInit, requiredScope?: string): Promise<unknown> {
+  return providerJSONWithAccessToken(c, connection, await providerAccessToken(c, connection, requiredScope), url, headers);
 }
 
 function record(value: unknown): Data {
@@ -352,7 +360,14 @@ async function inbox(c: EmailContext, provider: Provider) {
     const list = record(await providerJSON(c, connection, url.toString()));
     const rawMessages: unknown[] = Array.isArray(list.messages) ? list.messages : [];
     const ids: string[] = rawMessages.map(message => (message as { id?: unknown } | null)?.id).filter((id: unknown): id is string => typeof id === 'string').slice(0, 20);
-    const messages = await Promise.all(ids.map(async id => googleMessage(await providerJSON(c, connection, `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`))));
+    let messages: ReturnType<typeof googleMessage>[] = [];
+    if (ids.length) {
+      const accessToken = await providerAccessToken(c, connection);
+      messages = await Promise.all(ids.map(async id => {
+        const url = `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Date`;
+        return googleMessage(await providerJSONWithAccessToken(c, connection, accessToken, url));
+      }));
+    }
     await checkLive(c, connection);
     const pageToken = typeof list.nextPageToken === 'string' && list.nextPageToken.length <= 2048 ? list.nextPageToken : undefined;
     const nextCursor = pageToken ? await seal({ provider, pageToken }, `email:${connection.id}:${connection.generation}`, c.env.TOKEN_ENCRYPTION_KEYS) : undefined;

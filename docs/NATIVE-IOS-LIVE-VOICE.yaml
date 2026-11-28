@@ -46,6 +46,11 @@ session:
       commits each utterance. Legacy clients send commit and interrupt
       themselves.
 
+      The caller can ask aloud about a previous Chat or saved call. The gateway
+      reads bounded evidence from their authorised private workspace without
+      requiring a sourceSessionId or starting a workspace agent turn. No new
+      native command or additional app capability is required.
+
       Include addressReview set to true in start to receive an address_review
       event with the current addressReview.id and addressReview.address when
       a verified address is ready to review. Send an address_choice event with

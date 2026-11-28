@@ -137,7 +137,8 @@ describe('temporary live voice turn lifecycle', () => {
     } as unknown as Context;
     const persistence = {
       reserveVolatileSession: vi.fn(() => () => {}), readSavedEvents: vi.fn(async () => []),
-      readVolatileEvents: vi.fn(async () => events), isVolatileSessionFailed: vi.fn(() => false),
+      volatileEventCount: vi.fn(async () => events.length),
+      readVolatileEvents: vi.fn(async (_id: string, offset = 0) => events.slice(offset)), isVolatileSessionFailed: vi.fn(() => false),
     } as unknown as RemotePersistence;
     const runtime = new LiveVoiceRuntime(ctx, persistence);
     await runtime.start({ voiceId });
@@ -176,7 +177,8 @@ describe('temporary live voice turn lifecycle', () => {
     }) } } as unknown as Context;
     const persistence = {
       reserveVolatileSession: vi.fn(() => () => {}), readSavedEvents: vi.fn(async () => []),
-      readVolatileEvents: vi.fn(async () => events), isVolatileSessionFailed: vi.fn(() => false),
+      volatileEventCount: vi.fn(async () => events.length),
+      readVolatileEvents: vi.fn(async (_id: string, offset = 0) => events.slice(offset)), isVolatileSessionFailed: vi.fn(() => false),
     } as unknown as RemotePersistence;
     const runtime = new LiveVoiceRuntime(ctx, persistence);
     await runtime.start({ voiceId });
@@ -185,27 +187,35 @@ describe('temporary live voice turn lifecycle', () => {
     await vi.waitFor(() => expect(agent.followup).toHaveBeenCalledOnce());
     await expect(runtime.progress({ voiceId, turnId: 'turn-queued' })).resolves.toEqual({ done: false });
     await expect(runtime.progress({ voiceId, turnId: 'turn-progress' })).resolves.toEqual({ done: false });
+    expect(persistence.readVolatileEvents).toHaveBeenLastCalledWith(voiceId, 0);
     events.push(event('tool/call', 0, {
       turn: 1, step: 1, callId: 'call-property', name: 'estate_valuation_property_search', arguments: '{"query":"W91 Y04D"}',
     }));
     await expect(runtime.progress({ voiceId, turnId: 'turn-progress' })).resolves.toEqual({ stage: 'checking_property', done: false });
+    expect(persistence.readVolatileEvents).toHaveBeenLastCalledWith(voiceId, 0);
     events.push(event('tool/call', 1, {
       turn: 1, step: 2, callId: 'call-address', name: 'estate_valuation_search_price_register', arguments: '{"eircode":"W91 Y04D"}',
     }));
     await expect(runtime.progress({ voiceId, turnId: 'turn-progress' })).resolves.toEqual({ stage: 'looking_up_eircode', done: false });
+    expect(persistence.readVolatileEvents).toHaveBeenLastCalledWith(voiceId, 1);
     events.push(event('tool/call', 2, {
       turn: 1, step: 3, callId: 'call-comparables', name: 'estate_valuation_search_price_register', arguments: '{"locality":"Clane"}',
     }));
     await expect(runtime.progress({ voiceId, turnId: 'turn-progress' })).resolves.toEqual({ stage: 'checking_comparables', done: false });
+    expect(persistence.readVolatileEvents).toHaveBeenLastCalledWith(voiceId, 2);
     events.push(event('tool/call', 3, {
       turn: 1, step: 4, callId: 'call-review', name: 'prepare_voice_task', arguments: '{"task":"Prepare the draft"}',
     }));
     await expect(runtime.progress({ voiceId, turnId: 'turn-progress' })).resolves.toEqual({ stage: 'preparing_review', done: false });
+    expect(persistence.readVolatileEvents).toHaveBeenLastCalledWith(voiceId, 3);
     events.push(event('assistant/message', 4, {
       message: { role: 'assistant', content: [{ type: 'text', text: 'I found the property.' }] }, interrupted: false,
     }));
     finish?.();
     await expect(active).resolves.toMatchObject({ text: 'I found the property.' });
+    const readsAfterCompletion = vi.mocked(persistence.readVolatileEvents).mock.calls.length;
+    await expect(runtime.progress({ voiceId, turnId: 'turn-progress' })).resolves.toEqual({ stage: 'preparing_review', done: true });
+    expect(persistence.readVolatileEvents).toHaveBeenCalledTimes(readsAfterCompletion);
     await vi.waitFor(() => expect(agent.followup).toHaveBeenCalledTimes(2));
     events.push(event('assistant/message', 5, {
       message: { role: 'assistant', content: [{ type: 'text', text: 'Desktop inspection noted.' }] }, interrupted: false,
@@ -350,7 +360,8 @@ describe('temporary live voice turn lifecycle', () => {
     const persistence = {
       reserveVolatileSession: vi.fn(() => () => {}),
       readSavedEvents: vi.fn(async () => []),
-      readVolatileEvents: vi.fn(async () => events),
+      volatileEventCount: vi.fn(async () => events.length),
+      readVolatileEvents: vi.fn(async (_id: string, offset = 0) => events.slice(offset)),
       isVolatileSessionFailed: vi.fn(() => false),
     } as unknown as RemotePersistence;
     const runtime = new LiveVoiceRuntime(ctx, persistence);
@@ -392,13 +403,14 @@ describe('temporary live voice turn lifecycle', () => {
     const persistence = {
       reserveVolatileSession: vi.fn(() => () => {}),
       readSavedEvents: vi.fn(async () => []),
-      readVolatileEvents: vi.fn(async () => { await readBlocked; return []; }),
+      volatileEventCount: vi.fn(async () => { await readBlocked; return 0; }),
+      readVolatileEvents: vi.fn(async () => []),
       isVolatileSessionFailed: vi.fn(() => false),
     } as unknown as RemotePersistence;
     const runtime = new LiveVoiceRuntime(ctx, persistence);
     await runtime.start({ voiceId });
     const turn = runtime.turn({ voiceId, turnId: 'turn-stop', text: 'Do not run' });
-    await vi.waitFor(() => expect(persistence.readVolatileEvents).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(persistence.volatileEventCount).toHaveBeenCalledOnce());
     const stopping = runtime.stop({ voiceId });
     releaseRead?.();
     await expect(turn).rejects.toMatchObject({ status: 409 });
@@ -427,6 +439,7 @@ describe('temporary live voice turn lifecycle', () => {
     const persistence = {
       reserveVolatileSession: vi.fn(() => () => {}),
       readSavedEvents: vi.fn(async () => []),
+      volatileEventCount: vi.fn(async () => { throw new VolatileSessionLimitError(); }),
       readVolatileEvents: vi.fn(async () => { throw new VolatileSessionLimitError(); }),
       isVolatileSessionFailed: vi.fn(() => true),
     } as unknown as RemotePersistence;

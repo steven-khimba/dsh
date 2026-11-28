@@ -133,6 +133,17 @@ it('rejects writes through read handles and operations after close',async()=>{
 it('returns validated saved events when reopening',async()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>Response.json([event])));const handle=new RemoteHandle({...stored,eventCount:1},'read',()=>{});expect((await handle.read()).events).toEqual([event]);await handle.close();
 });
+it('reads only the requested suffix from a volatile session', async () => {
+  const persistence = new RemotePersistence(new Context());
+  const id = SessionId('voice-00000000-0000-4000-8000-000000000001');
+  const release = persistence.reserveVolatileSession(id);
+  const handle = await persistence.create({ ...stored.header, id });
+  release();
+  await handle.append([event, suffix]);
+  expect(await persistence.volatileEventCount(id)).toBe(2);
+  expect(await persistence.readVolatileEvents(id, 1)).toEqual([suffix]);
+  await handle.close();
+});
 it('retries a lost atomic acknowledgement and persists only the ordered suffix generically',async()=>{
   const requests:Array<{url:string;body:string}>=[];let presentAttempts=0;
   vi.stubGlobal('fetch',vi.fn(async(input:URL|RequestInfo,init?:RequestInit)=>{

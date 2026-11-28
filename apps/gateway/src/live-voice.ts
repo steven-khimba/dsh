@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { liveVoiceWorkflow, liveVoiceWorkflows } from '@dsh-office/hosted-office/live-voice-workflows';
-import { greetingResponse, HANG_UP_VOICE_TOOL, NAVIGATION_VOICE_TOOL, parseRealtimeVoiceEvent, REALTIME_VOICE_URL, sessionUpdate, START_VALUATION_VOICE_TOOL, WORKSPACE_STATUS_VOICE_TOOL, WORKSPACE_VOICE_TOOL, type RealtimeVoiceEvent, type RealtimeVoiceOutput } from './live-voice-realtime.js';
+import { CHAT_HISTORY_VOICE_TOOL, greetingResponse, HANG_UP_VOICE_TOOL, NAVIGATION_VOICE_TOOL, parseRealtimeVoiceEvent, REALTIME_VOICE_URL, sessionUpdate, START_VALUATION_VOICE_TOOL, WORKSPACE_STATUS_VOICE_TOOL, WORKSPACE_VOICE_TOOL, type RealtimeVoiceEvent, type RealtimeVoiceOutput } from './live-voice-realtime.js';
 import { configureVoiceProvider, openProviderSocket, providerFailureCode, voiceStartup } from './live-voice-startup.js';
 import { MAX_ACTIVE_MS, MAX_DRAIN_MS, IDLE_MS, AUTHORITY_MS, MAX_TURNS, MAX_COMMIT_ATTEMPTS, MAX_PENDING_COMMITS, MAX_SPEECH_BYTES, MAX_GREETING_BYTES, MAX_CONTEXT_ITEMS, MAX_PLAYBACK_SEGMENTS, PROVIDER_COMMIT_MS, PROVIDER_RESPONSE_IDLE_MS, PROVIDER_RESPONSE_MAX_MS, PROVIDER_WATCHDOG_REFRESH_MS, WORKSPACE_AUDIO_REPLY_CHARS, TRANSCRIPT_GRACE_MS, MAX_HANG_UP_PLAYBACK_MS, buildAddressChoiceTurn, encodeAudio, makeAddressReview, parseLiveVoiceClientEvent, validLiveVoiceAudioFrame, type AcceptedTurn, type ActiveGreeting, type ActiveTurn, type AddressChoiceEvent, type ClientEvent, type LiveVoiceConnectionOptions, type LiveVoiceEvent, type PendingCommit, type Playback, type TurnOutcome, type VoiceEndTrigger } from './live-voice-protocol.js';
 import { MAX_DAILY_ADMISSIONS } from './live-voice-admission.js';
 import { LiveVoiceTranscriptCapture } from './live-voice-transcript-capture.js';
-import { LiveVoiceWorkspaceUpdates, normaliseLiveVoiceRuntimeReply, WORKSPACE_SPOKEN_RESULT, type WorkspaceResult } from './live-voice-workspace-updates.js';
+import { HISTORY_SPOKEN_RESULT, LiveVoiceWorkspaceUpdates, normaliseLiveVoiceRuntimeReply, WORKSPACE_SPOKEN_RESULT, type WorkspaceResult } from './live-voice-workspace-updates.js';
+import { voiceChatHistoryRequest } from './live-voice-chat-history.js';
 import { voiceValuationIntake } from './live-voice-valuation-job.js';
 import { confirmVoiceEircodeAddress, prepareVoiceWorkspaceRequest } from './live-voice-workspace-request.js';
 
@@ -307,6 +308,7 @@ export class LiveVoiceConnection {
   private configureProvider(socket: WebSocket): Promise<void> {
     return configureVoiceProvider(socket, sessionUpdate({
       transcription: Boolean(this.transcript), serverTurns: this.serverTurns, valuationJobs: this.supportsValuationJobs,
+      chatHistory: Boolean(this.options.runtime.chatHistory),
     }), (event, code) => {
       if (this.provider === socket) this.logSocket('provider', event, code, 'configure');
     });
@@ -503,7 +505,7 @@ export class LiveVoiceConnection {
         input: [...this.contextTurns.flat(), ...turn.items].map(id => ({ type: 'item_reference', id })),
         ...(turn.addressCorrection ? { tool_choice: 'none', instructions: 'Ask exactly “What’s the correct address or Eircode?”' } : turn.continuation ? {
           tool_choice: 'none',
-          instructions: turn.toolRoute === 'navigation'
+          instructions: turn.toolRoute === 'history' ? HISTORY_SPOKEN_RESULT : turn.toolRoute === 'navigation'
             ? 'In one short sentence tell the user they can open the screen from the link now. If the tool failed, say so briefly. Do not claim to have navigated or saved anything.'
             : WORKSPACE_SPOKEN_RESULT,
         } : {}),
@@ -585,14 +587,16 @@ export class LiveVoiceConnection {
       turn.continuation = true;
       return this.createResponse(turn);
     }
-    if (tool.name !== WORKSPACE_VOICE_TOOL.name && tool.name !== NAVIGATION_VOICE_TOOL.name
+    const history = tool.name === CHAT_HISTORY_VOICE_TOOL.name && this.options.runtime.chatHistory;
+    if (!history && tool.name !== WORKSPACE_VOICE_TOOL.name && tool.name !== NAVIGATION_VOICE_TOOL.name
       && !(this.supportsValuationJobs && tool.name === START_VALUATION_VOICE_TOOL.name)) {
       return this.failTurn(turn);
     }
+    if (history) turn.historyContextStart = turn.items.length;
     turn.items.push(tool.itemId);
     turn.toolPending = true;
     turn.toolCallId = tool.callId;
-    turn.toolRoute = tool.name === NAVIGATION_VOICE_TOOL.name ? 'navigation' : 'workspace';
+    turn.toolRoute = history ? 'history' : tool.name === NAVIGATION_VOICE_TOOL.name ? 'navigation' : 'workspace';
     turn.toolStartedAt = Date.now();
     if (this.state === 'active') {
       // All of the acknowledgement PCM has arrived before response.done.
@@ -632,6 +636,9 @@ export class LiveVoiceConnection {
         const valuationJob = await this.options.runtime.startValuation!({ voiceId: this.voiceId, turnId: turn.id, intake });
         if (this.state === 'active' && this.canDeliverTool(turn)) this.updates.trackValuation(valuationJob, turn.id, turn.index);
         result = { valuationJob };
+      } else if (turn.toolRoute === 'history') {
+        const request = voiceChatHistoryRequest.parse(input);
+        result = { chatHistory: await this.options.runtime.chatHistory!({ voiceId: this.voiceId, request }) };
       } else if (turn.toolRoute === 'navigation') {
         const { workflow } = navigationToolInput.parse(input);
         const authorised = await this.options.authorised().catch(() => false);
@@ -657,7 +664,7 @@ export class LiveVoiceConnection {
     } catch {
       result = { error: tool.name === START_VALUATION_VOICE_TOOL.name
         ? 'I couldn’t confirm the valuation started. Check Chat before trying again.'
-        : 'I couldn’t complete the workspace request. You can try again.' };
+        : turn.toolRoute === 'history' ? 'I couldn’t read your saved chats just now.' : 'I couldn’t complete the workspace request. You can try again.' };
     }
     this.workspaceUpdates?.finish(turn.id, result, this.detachedToolWork.has(turn.id));
     if (!this.canDeliverTool(turn)) return;
@@ -672,6 +679,7 @@ export class LiveVoiceConnection {
       return;
     }
     if (!this.provider) return this.settleTurn(turn, 'failed');
+    if (turn.toolRoute === 'history' && (turn.interrupted || this.state !== 'active')) return this.settleTurn(turn, 'interrupted');
     if (result.validatedEircode) this.lastCheckedEircode = result.validatedEircode;
     const addressReview = this.supportsAddressReview && this.state === 'active' && !turn.interrupted
       && result.verifiedAddress && makeAddressReview(result.verifiedAddress);
@@ -743,6 +751,7 @@ export class LiveVoiceConnection {
     this.activeTurn = undefined;
     this.activityAt = Date.now();
     if (outcome === 'completed' || outcome === 'interrupted') {
+      if (turn.historyContextStart !== undefined) turn.items.splice(turn.historyContextStart, 2); // Keep saved excerpts out of later turns.
       this.contextTurns.push(turn.items);
       while (this.contextTurns.flat().length > MAX_CONTEXT_ITEMS) this.contextTurns.shift();
     }

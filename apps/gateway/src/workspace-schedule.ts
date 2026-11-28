@@ -1,3 +1,5 @@
+import type { Container } from '@cloudflare/containers';
+
 const object = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -25,6 +27,43 @@ export function nextScheduleWakeAt(unit: unknown): number | undefined {
     earliest = earliest === undefined ? timestamp : Math.min(earliest, timestamp);
   }
   return earliest;
+}
+
+export async function reconcileWorkspaceScheduleWake(
+  container: Pick<Container, 'listSchedules' | 'deleteSchedules' | 'schedule' | 'scheduleNextAlarm'>,
+  storage: Pick<DurableObjectStorage, 'getAlarm'>,
+  readScheduledAt: () => number | undefined,
+  armedId: string | undefined,
+  overdueRetrySeconds: number,
+): Promise<string | undefined> {
+  const callback = 'wakeScheduledTask';
+  const [pending, alarm] = await Promise.all([
+    container.listSchedules<{ scheduledAt: string }>(callback),
+    armedId === undefined ? null : storage.getAlarm(),
+  ]);
+  const scheduledAt = readScheduledAt();
+  const now = Date.now();
+  const wake = pending[0];
+  const occurrence = scheduledAt === undefined ? undefined : new Date(scheduledAt).toISOString();
+  // The SDK lists at most one row. Only this reconciler inserts this callback,
+  // and it clears all older rows before arming a new one. An unknown ID is repaired.
+  if (scheduledAt !== undefined && pending.length === 1 && wake
+    && wake.taskId === armedId && wake.payload?.scheduledAt === occurrence) {
+    const wakeAt = wake.time * 1000;
+    const matchesTiming = scheduledAt > now ? Math.abs(wakeAt - scheduledAt) < 1000
+      : overdueRetrySeconds === 1 || (wake.type === 'delayed' && wake.delayInSeconds === overdueRetrySeconds);
+    if (matchesTiming) {
+      // The SDK can leave a row without a timely platform alarm. Repair the
+      // alarm itself and leave the wake's original deadline intact.
+      if (alarm === null || alarm > Math.max(wakeAt, now + 1000)) await container.scheduleNextAlarm();
+      return armedId;
+    }
+  }
+
+  if (pending.length) container.deleteSchedules(callback);
+  if (scheduledAt === undefined) return undefined;
+  const delaySeconds = scheduledAt <= now ? overdueRetrySeconds : Math.max(1, Math.ceil((scheduledAt - now) / 1000));
+  return (await container.schedule(delaySeconds, callback, { scheduledAt: occurrence })).taskId;
 }
 
 const weekMs = 7 * 24 * 60 * 60 * 1000;

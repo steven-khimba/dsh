@@ -166,11 +166,17 @@ export class RemotePersistence extends SessionPersistence {
     const writer = this.writers.get(id);
     return writer instanceof VolatileHandle && writer.failed;
   }
-  /** Read a volatile log for its owning runtime controller without exposing it to session queries. */
-  async readVolatileEvents(id: string): Promise<readonly SessionEvent[]> {
+  /** Read a volatile log suffix for its owning runtime controller without exposing it to session queries. */
+  async readVolatileEvents(id: string, offset = 0): Promise<readonly SessionEvent[]> {
     const writer = this.writers.get(id);
     if (!(writer instanceof VolatileHandle)) throw new Error('Temporary voice session is unavailable');
-    return (await writer.read()).events;
+    return (await writer.read(offset)).events;
+  }
+  /** Read the current volatile log offset without copying or validating its retained events. */
+  async volatileEventCount(id: string): Promise<number> {
+    const writer = this.writers.get(id);
+    if (!(writer instanceof VolatileHandle)) throw new Error('Temporary voice session is unavailable');
+    return writer.eventCount;
   }
   /** Read the freshest saved source conversation before building temporary voice context. */
   async readSavedEvents(id: SessionId, signal?: AbortSignal): Promise<readonly SessionEvent[]> {
@@ -245,6 +251,7 @@ export class VolatileHandle implements ManagedWriteHandle {
     private readonly release: () => void,
   ) {}
   get id() { return this.header.id; }
+  get eventCount() { this.check(); return this.events.length; }
   get pendingCount() { return 0; }
   get failed() { return this.closed || this.overflowed; }
   private check(): void {
