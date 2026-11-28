@@ -51,8 +51,13 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     return this.liveVoiceNegotiating || this.liveVoiceRuns.size !== 0 || this.liveVoiceTranscripts.size !== 0;
   }
 
-  protected notifyVoiceValuationActivity(conversationId: string): void {
-    this.liveVoice?.valuationActivity(conversationId);
+  protected appendWorkspaceSessionEvents(conversationId: string, body: unknown) {
+    const result = this.store.append(conversationId, body);
+    if (this.liveVoice && Array.isArray(body) && body.some(event => {
+      const type = event?.type;
+      return type === 'tool/result' || type === 'tool/ptc-dispatch' || type === 'turn/end';
+    })) this.liveVoice.valuationActivity(conversationId);
+    return result;
   }
 
   private createLiveVoiceTranscript(_voiceId: string): LiveVoiceTranscriptSink {
