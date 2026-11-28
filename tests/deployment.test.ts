@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parseRemoteSecretNames, requiredSecretNames, validateSecrets, workerRoutes } from '../scripts/config.mjs';
+import { parseRemoteSecretNames, requiredSecretNames, secretNames, validateSecrets, withoutDeploymentSecrets, workerRoutes } from '../scripts/config.mjs';
 import type { DeploymentSettings } from '../scripts/config.mjs';
 import { parseKeys } from '../apps/gateway/src/security.js';
 
@@ -86,6 +86,12 @@ const settings = (overrides: Partial<SecretSettings> = {}): SecretSettings => ({
   microsoftClientId: '',
   nativeIOS: undefined,
   ...overrides,
+});
+
+it('does not pass deployment credentials to fixture runtimes', () => {
+  const env = { ...Object.fromEntries(secretNames.map(name => [name, 'fixture-secret'])), PATH: '/fixture/bin' };
+  expect(withoutDeploymentSecrets(env)).toEqual({ PATH: '/fixture/bin' });
+  expect(env).toHaveProperty('OPENROUTER_API_KEY', 'fixture-secret');
 });
 
 describe('deployment secret recovery', () => {

@@ -55,6 +55,7 @@ export type VoiceValuationJob = {
   referenceId?: string;
   questions?: VoiceValuationQuestions;
   progress?: ValuationProgress;
+  failureReason?: 'model_quota';
 };
 
 type ValuationStore = Pick<WorkspaceStore,
@@ -294,8 +295,15 @@ export function readVoiceValuationJob(store: ValuationStore, conversationId: str
     }),
   };
 
-  const reason = record(record(boundary.data)?.reason)?.kind;
-  if (reason !== 'completed' || typeof boundary.seq !== 'number') return { conversationId, status: 'failed', ...(progress ? { progress } : {}) };
+  const reason = record(record(boundary.data)?.reason);
+  if (reason?.kind !== 'completed' || typeof boundary.seq !== 'number') {
+    const error = reason?.kind === 'error' ? record(reason.error) : undefined;
+    const modelQuota = error?.code === 'QUOTA' && error.status === 402;
+    return {
+      conversationId, status: 'failed', ...(progress ? { progress } : {}),
+      ...(modelQuota ? { failureReason: 'model_quota' as const } : {}),
+    };
+  }
   const result = finalWordResult(store, conversationId, startSeq, boundary.seq);
   if (result) return { conversationId, status: 'completed', filename: result.filename, referenceId: result.referenceId, ...(progress ? { progress } : {}) };
   return { conversationId, status: waitingForAnswer ? 'needs_input' : 'failed', ...details };

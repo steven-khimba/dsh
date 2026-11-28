@@ -120,6 +120,24 @@ function savedValuationProjection() {
   };
 }
 
+it.each([
+  { code: 'QUOTA', status: 402, showsQuota: true },
+  { code: 'QUOTA', status: 429, showsQuota: false },
+  { code: 'UNKNOWN', status: 402, showsQuota: false },
+])('projects a safe reason for provider quota failures ($code $status)', ({ code, status, showsQuota }) => {
+  const { append, snapshot } = savedValuationProjection();
+  append('turn/start', {});
+  append('turn/end', {
+    reason: { kind: 'error', error: { code, status, message: 'Private upstream diagnostics' } },
+  });
+  expect(snapshot()).toEqual({
+    conversationId: 'voice-valuation-test', status: 'failed',
+    ...(showsQuota ? { failureReason: 'model_quota' } : {}),
+  });
+  append('turn/start', {});
+  expect(snapshot()).toEqual({ conversationId: 'voice-valuation-test', status: 'running' });
+});
+
 it('projects only answerable continued valuation questions and clears the card when the answer is admitted', () => {
   const { append, snapshot } = savedValuationProjection();
   append('turn/start', {});

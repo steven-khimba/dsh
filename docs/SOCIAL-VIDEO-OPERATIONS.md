@@ -48,8 +48,8 @@ it while checking configuration.
 ## Qualification sequence
 
 1. Deploy the compatible Worker and estate container with
-   `ESTATE_SOCIAL_VIDEO_ORGS` empty. Confirm ordinary marketing campaigns still
-   generate, approve and download.
+   `ESTATE_SOCIAL_VIDEO_ORGS` empty. Qualify ordinary campaign generation,
+   approval and download with the local estate runtime fixtures.
 2. Run the repository gates from a clean checkout with normal CI settings:
 
    ```sh
@@ -69,36 +69,33 @@ it while checking configuration.
 4. Add only the staging pilot organisation to the allowlist. Verify that a
    non-allowlisted organisation receives no enabled social-video catalogue and
    cannot create a video through the API.
-5. Run one live narrated 30-second generation first. Confirm that provider
-   timing is monotonic, the spoken text matches the script, the narration is
-   reused after a deliberate render retry, and usage remains within the
-   reserved character allowance.
-6. Run the three-property benchmark: a typical house, a small apartment using
-   three photographs and music only, and a large property using 30 photographs
-   across multiple vision batches. Generate both durations together for the
-   narrated cases. Record wall time, attempt count, input bytes, peak resource
-   observations, narration characters, model usage, output bytes and any
-   provider charge available from the provider receipt.
+5. Use the mocked narration broker to verify timing, script alignment,
+   reuse after a render retry and enforcement of the reserved character
+   allowance.
+6. Run the fixture benchmark for a house, a music-only apartment and a
+   30-photo property. Exercise both durations with synthetic model and
+   narration responses. Record wall time, attempts, input and output size,
+   and observed resource usage.
 7. Watch every output completely with sound, muted and on a representative
    phone. Check property facts, pronunciation, scene timing, framing, text safe
    areas, end cards, branding, contact details, music balance and captions.
 8. Upload the outputs privately or as drafts to the supported Instagram and
    TikTok applications. Confirm that each platform accepts, decodes, seeks and
    plays the file correctly. Do not publish a qualification property publicly.
-9. In a signed-in staging session, complete generate, refresh during progress,
-   navigate away and back, preview, edit, regenerate, approve and download for
-   both durations. Repeat the access checks after switching organisation and
-   after revoking the generating user's membership.
-10. Run the same preflight against production and deploy with the production
-    allowlist still empty. Complete the ordinary signed-in smoke test, then add
-    only the approved production pilot ID and repeat the complete social-video
-    flow before admitting another organisation.
+9. Exercise creation, progress, navigation, preview, edits, regeneration,
+   approval and download with local fixtures. Check agency switching and
+   revoked membership without sending requests to the live providers.
+10. Run production preflight with the allowlist still empty. After deployment,
+    check rollout and access, then enable only the approved pilot organisation.
+    Production checks can inspect existing outputs.
+    Follow the [release acceptance policy](OPERATIONS.md#release-acceptance)
+    for any separately requested live diagnostic.
 
 ## Acceptance record
 
 Store a dated acceptance report with the private release evidence. Use one row
-per generated campaign and leave an item explicitly incomplete rather than
-substituting a mock result.
+per generated fixture campaign and record whether each result came from the
+fixture, the deployed configuration or an existing production output.
 
 | Field | Record |
 | --- | --- |

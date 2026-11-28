@@ -1,4 +1,5 @@
 export const secretNames: readonly string[];
+export function withoutDeploymentSecrets(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
 
 export interface DeploymentSettings {
   environment: 'staging' | 'production';

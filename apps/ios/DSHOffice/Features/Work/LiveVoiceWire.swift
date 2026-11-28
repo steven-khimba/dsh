@@ -220,8 +220,11 @@ struct LiveVoiceValuationJob: Decodable, Equatable, Hashable {
 
     let questions: LiveVoiceValuationQuestionBatch?
     let progress: LiveVoiceValuationProgress?
+    let modelQuotaReached: Bool
 
-    enum CodingKeys: CodingKey { case conversationId, status, stage, filename, referenceId, questions, progress }
+    enum CodingKeys: CodingKey {
+        case conversationId, status, stage, filename, referenceId, questions, progress, failureReason
+    }
 
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -243,6 +246,8 @@ struct LiveVoiceValuationJob: Decodable, Equatable, Hashable {
         questions = status == .needsInput
             ? try? values.decodeIfPresent(LiveVoiceValuationQuestionBatch.self, forKey: .questions) : nil
         progress = try? values.decodeIfPresent(LiveVoiceValuationProgress.self, forKey: .progress)
+        modelQuotaReached = status == .failed
+            && (try? values.decode(String.self, forKey: .failureReason)) == "model_quota"
         let reference = try values.decodeIfPresent(String.self, forKey: .referenceId)
         referenceId = status == .completed ? reference.flatMap { UUID(uuidString: $0) == nil ? nil : $0 } : nil
     }

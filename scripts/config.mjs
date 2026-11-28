@@ -4,6 +4,10 @@ import { spawnSync } from 'node:child_process';
 import { z } from 'zod';
 import { parseEncryptionKeyRing } from '../shared/encryption-keys.mjs';
 export const secretNames = ['TOKEN_ENCRYPTION_KEYS','GOOGLE_LOGIN_CLIENT_SECRET','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_SECRET','DEEPSEEK_API_KEY','OPENROUTER_API_KEY','DEEPGRAM_API_KEY','ELEVENLABS_API_KEY','LIVE_VOICE_OPENAI_API_KEY','WEBSITE_EDITOR_CLIENTS','APPLE_LOGIN_PRIVATE_KEY','APPLE_PUSH_PRIVATE_KEY'];
+/** @param {NodeJS.ProcessEnv} env */
+export function withoutDeploymentSecrets(env) {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !secretNames.includes(name)));
+}
 const hostname = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/);
 const bucketName = z.string().regex(/^[a-z][a-z0-9-]+$/);
 const optionalBucketName = z.union([bucketName, z.literal('')]).default('');

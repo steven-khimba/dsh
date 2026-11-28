@@ -264,6 +264,23 @@ describe('live workspace skill updates', () => {
     updates.end();
   });
 
+  it('tells the caller that a provider quota failure leaves the brief in Chat', async () => {
+    vi.useFakeTimers();
+    const queued = { conversationId: 'chat-1', status: 'queued' } as const;
+    const failed = { ...queued, status: 'failed', failureReason: 'model_quota' } as const;
+    const monitor = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>().mockResolvedValue(failed);
+    const { io, updates } = updatesFixture(monitor);
+    updates.trackValuation(queued, 'valuation-turn', 4);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(io.publishValuation.mock.calls).toEqual([[queued], [failed]]);
+    expect(io.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      response: expect.objectContaining({
+        instructions: expect.stringContaining('The model service has reached a usage limit. Your valuation brief is saved in Chat.'),
+      }),
+    }));
+    updates.end();
+  });
+
   it('retries a paused terminal valuation update after caller speech settles', async () => {
     vi.useFakeTimers();
     const queued = { conversationId: 'chat-1', status: 'queued' } as const;

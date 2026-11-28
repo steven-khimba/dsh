@@ -377,7 +377,10 @@ struct LiveVoiceValuationCard: View {
             else if questionsWebURL != nil { "Continue the remaining questions in Reagent web." }
             else { "Open the conversation to review the remaining questions." }
         case .completed: job.filename
-        case .failed: "Open the chat to see what happened."
+        case .failed:
+            job.modelQuotaReached
+                ? "The model service has reached a usage limit. Your valuation brief is saved in Chat."
+                : "Open the chat to see what happened."
         }
     }
 

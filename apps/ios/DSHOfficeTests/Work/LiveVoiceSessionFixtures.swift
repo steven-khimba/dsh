@@ -267,6 +267,21 @@ final class LiveVoiceValuationQuestionsTests: XCTestCase {
         XCTAssertTrue(session.canAnswerValuation, "A stale form cannot submit its answers to a new batch")
     }
 
+    func testValuationJobRecognisesOnlyTheKnownFailureReason() throws {
+        func job(status: String, reason: String) throws -> LiveVoiceValuationJob {
+            let event = #"""
+            {"type":"valuation_job","valuationJob":{
+              "conversationId":"ios-valuation","status":"\#(status)","failureReason":"\#(reason)"
+            }}
+            """#
+            return try XCTUnwrap(LiveVoiceServerEvent.parse(event)?.valuationJob)
+        }
+
+        XCTAssertTrue(try job(status: "failed", reason: "model_quota").modelQuotaReached)
+        XCTAssertFalse(try job(status: "failed", reason: "another_reason").modelQuotaReached)
+        XCTAssertFalse(try job(status: "running", reason: "model_quota").modelQuotaReached)
+    }
+
     func testMalformedQuestionDataKeepsJobAndChatAvailable() throws {
         let frame = jobFrame().replacingOccurrences(of: #""id":"age""#, with: #""id":"inspection""#)
         let job = try XCTUnwrap(LiveVoiceServerEvent.parse(frame)?.valuationJob)

@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { build } from 'esbuild';
+import { withoutDeploymentSecrets } from './config.mjs';
 const dataRoot=resolve(process.env.OFFICE_SMOKE_DATA??'.data/smoke');
 await mkdir(dataRoot, { recursive: true });
 await mkdir('.data/smoke', { recursive: true });
@@ -713,7 +714,7 @@ const fixture = createServer((req, res) => {
   });
 });
 await new Promise(resolvePromise => { fixture.listen(fixturePort, '127.0.0.1', () => resolvePromise(undefined)); });
-const env = { ...process.env, DSH_HOME: resolve(dataRoot,'home'), OFFICE_WORKSPACE_ROOT: resolve(dataRoot,'workspace'), OFFICE_GATEWAY: `http://127.0.0.1:${fixturePort}`, OFFICE_PUBLIC_URL: `http://localhost:${bridgePort}`, OFFICE_BRIDGE_HOST: '127.0.0.1', OFFICE_BRIDGE_PORT: String(bridgePort) };
+const env = { ...withoutDeploymentSecrets(process.env), DSH_HOME: resolve(dataRoot,'home'), OFFICE_WORKSPACE_ROOT: resolve(dataRoot,'workspace'), OFFICE_GATEWAY: `http://127.0.0.1:${fixturePort}`, OFFICE_PUBLIC_URL: `http://localhost:${bridgePort}`, OFFICE_BRIDGE_HOST: '127.0.0.1', OFFICE_BRIDGE_PORT: String(bridgePort) };
 const bridge = spawn(process.execPath, ['runtime/bridge.mjs'], { env, stdio: 'inherit', detached: true });
 /** @type {NodeJS.Timeout | undefined} */
 let stopTimer;
