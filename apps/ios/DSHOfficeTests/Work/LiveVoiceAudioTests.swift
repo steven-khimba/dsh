@@ -143,7 +143,8 @@ private func voiceCapability(supportsGreeting: Bool) -> LiveVoiceCapability {
         supportsGreeting: supportsGreeting,
         transcriptionEnabled: true,
         valuationJobs: true,
-        valuationLiveActivities: true
+        valuationLiveActivities: true,
+        focusedCaptureEnabled: true
     )
 }
 

@@ -71,11 +71,12 @@ it('retains an explicitly completed empty call with an unambiguous status', asyn
   ]);
 });
 
-it('recovers an abandoned bounded capture when the next opted-in call starts', async () => {
-  const { workspace } = await createWorkspaceFixture();
+it('recovers an abandoned bounded capture from its durable callback without another call', async () => {
+  const { workspace, values } = await createWorkspaceFixture();
   const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
   const owner = workspace as unknown as {
     createLiveVoiceTranscript(voiceId: string): LiveVoiceTranscriptSink;
+    recoverLiveVoiceTranscripts(): Promise<void>;
     store: {
       listSessions(): Array<{ header: { id: string; voiceTranscript?: boolean } }>;
       readEvents(id: string): unknown[];
@@ -86,15 +87,17 @@ it('recovers an abandoned bounded capture when the next opted-in call starts', a
     speaker: 'user', itemId: 'input-abandoned', part: 0, turn: 0, order: 0, text: 'Value this property.',
   });
   const abandonedId = owner.store.listSessions().find(candidate => candidate.header.voiceTranscript === true)!.header.id;
+  expect(await workspace.listSchedules('recoverLiveVoiceTranscripts')).toHaveLength(1);
+  expect(values.get('liveVoiceTranscriptRecovery')).toMatchObject([{ sessionId: abandonedId, urgency: 'abandoned' }]);
 
   now.mockReturnValue(1_000_000 + 12 * 60 * 1_000);
-  await owner.createLiveVoiceTranscript('voice-too-soon').finish({ status: 'complete', reason: 'client_end' });
+  await owner.recoverLiveVoiceTranscripts();
   expect(owner.store.readEvents(abandonedId).at(-1)).toMatchObject({
     type: 'plugin:reagent.voice/transcript-segment', data: { itemId: 'input-abandoned' },
   });
 
   now.mockReturnValue(1_000_000 + 13 * 60 * 1_000);
-  await owner.createLiveVoiceTranscript('voice-next').finish({ status: 'complete', reason: 'client_end' });
+  await owner.recoverLiveVoiceTranscripts();
   now.mockRestore();
 
   expect(owner.store.readEvents(abandonedId)).toMatchObject([
@@ -107,16 +110,62 @@ it('recovers an abandoned bounded capture when the next opted-in call starts', a
       status: 'incomplete', reason: 'recovered_after_interruption',
     } },
   ]);
+  expect(await workspace.listSchedules('recoverLiveVoiceTranscripts')).toEqual([]);
+  expect(values.has('liveVoiceTranscriptRecovery')).toBe(false);
 });
 
 it('allows a failed terminal append to be retried idempotently', async () => {
   const append = vi.fn<() => Promise<void>>().mockRejectedValueOnce(new Error('temporary')).mockResolvedValue(undefined);
+  const armRecovery = vi.fn(async () => undefined);
   const owner = {
     start: async () => undefined,
     append,
+    armRecovery,
   };
   const transcript = new DurableLiveVoiceTranscript(owner);
   await expect(transcript.finish({ status: 'complete', reason: 'client_end' })).rejects.toThrow('temporary');
+  await vi.waitFor(() => expect(armRecovery).toHaveBeenLastCalledWith(transcript.sessionId, 'failed'));
   await expect(transcript.finish({ status: 'complete', reason: 'client_end' })).resolves.toBeUndefined();
   expect(append).toHaveBeenCalledTimes(2);
+});
+
+it('does not recreate a deleted transcript when its durable recovery fires', async () => {
+  const { workspace } = await createWorkspaceFixture();
+  const now = vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
+  const owner = workspace as unknown as {
+    createLiveVoiceTranscript(voiceId: string): LiveVoiceTranscriptSink;
+    recoverLiveVoiceTranscripts(): Promise<void>;
+    store: {
+      listSessions(): Array<{ header: { id: string; voiceTranscript?: boolean } }>;
+      session(id: string): unknown;
+      sessionWasDeleted(id: string): boolean;
+      deleteSession(id: string): void;
+    };
+  };
+  const transcript = owner.createLiveVoiceTranscript('voice-deleted');
+  await transcript.write({ speaker: 'user', itemId: 'deleted', part: 0, turn: 0, order: 0, text: 'Do not restore me.' });
+  const sessionId = transcript.sessionId!;
+  owner.store.deleteSession(sessionId);
+
+  now.mockReturnValue(2_000_000 + 13 * 60 * 1_000);
+  await owner.recoverLiveVoiceTranscripts();
+  now.mockRestore();
+
+  expect(owner.store.session(sessionId)).toBeNull();
+  expect(owner.store.sessionWasDeleted(sessionId)).toBe(true);
+  expect(await workspace.listSchedules('recoverLiveVoiceTranscripts')).toEqual([]);
+});
+
+it('re-arms a persisted transcript recovery intent when its callback row is lost', async () => {
+  const { workspace, row } = await createWorkspaceFixture();
+  const owner = workspace as unknown as { createLiveVoiceTranscript(voiceId: string): LiveVoiceTranscriptSink };
+  const transcript = owner.createLiveVoiceTranscript('voice-rearm');
+  await transcript.write({ speaker: 'user', itemId: 'rearm', part: 0, turn: 0, order: 0, text: 'Keep this safe.' });
+  expect(await workspace.listSchedules('recoverLiveVoiceTranscripts')).toHaveLength(1);
+
+  workspace.deleteSchedules('recoverLiveVoiceTranscripts');
+  expect(await workspace.listSchedules('recoverLiveVoiceTranscripts')).toEqual([]);
+  await workspace.initialise(row.id);
+
+  expect(await workspace.listSchedules('recoverLiveVoiceTranscripts')).toHaveLength(1);
 });

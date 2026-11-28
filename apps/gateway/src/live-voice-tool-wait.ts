@@ -28,11 +28,15 @@ export class LiveVoiceToolWait {
   get playingHold(): boolean { return this.playing; }
 }
 
-export function logLiveVoiceTurn(turn: ActiveTurn, outcome: TurnOutcome): void {
+export function logLiveVoiceTurn(turn: ActiveTurn, outcome: TurnOutcome, callId: string): void {
   const toolMs = turn.toolStartedAt === undefined || turn.toolFinishedAt === undefined ? null : turn.toolFinishedAt - turn.toolStartedAt;
+  const usefulAudioAt = turn.answerAudioAt ?? turn.firstAudioAt;
   console.info('live_voice_turn_timing', {
-    turn: turn.index, outcome, route: turn.toolRoute ?? 'speech',
+    callId, turn: turn.index, outcome, route: turn.toolRoute ?? 'speech',
     commitAcknowledgedMs: turn.acceptedAt - turn.startedAt,
+    speechEndToCommitMs: turn.speechEndedAt === undefined ? null : Math.max(0, turn.acceptedAt - turn.speechEndedAt),
+    speechEndToUsefulAudioMs: turn.speechEndedAt === undefined || usefulAudioAt === undefined
+      ? null : Math.max(0, usefulAudioAt - turn.speechEndedAt),
     firstAudioMs: turn.firstAudioAt === undefined ? null : turn.firstAudioAt - turn.startedAt,
     workspaceMs: turn.toolRoute === 'workspace' ? toolMs : null,
     historyMs: turn.toolRoute === 'history' ? toolMs : null,
@@ -43,9 +47,9 @@ export function logLiveVoiceTurn(turn: ActiveTurn, outcome: TurnOutcome): void {
   });
 }
 
-export function logBackgroundWorkspaceResult(turn: ActiveTurn, finishedAt: number): void {
+export function logBackgroundWorkspaceResult(turn: ActiveTurn, finishedAt: number, callId: string): void {
   console.info('live_voice_turn_timing', {
-    turn: turn.index, route: 'workspace', outcome: 'background-completed',
+    callId, turn: turn.index, route: 'workspace', outcome: 'background-completed',
     workspaceMs: finishedAt - (turn.toolStartedAt ?? finishedAt), workspaceSucceeded: turn.toolSucceeded,
   });
 }

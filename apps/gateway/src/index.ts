@@ -49,6 +49,10 @@ import type { Workspace } from './workspace.js';
 import { officePanelDocument } from './office-panel-document.js';
 import { criticalAppearanceCspSource } from './critical-appearance.js';
 import { liveVoiceEnabled, liveVoiceWorkspaceSurface } from './live-voice.js';
+import {
+  liveVoiceOwnerMatches, liveVoiceOwnerReleaseHeader, liveVoiceReleaseRequired,
+  liveVoiceRetryAfterSeconds, logLiveVoiceReleaseMismatch, stampLiveVoiceIngress,
+} from './live-voice-admission.js';
 import type { AppBindings, Env, WorkspaceRecord } from './types.js';
 import { deleteWorkspaceConversation } from './workspace-conversation-deletion.js';
 export { Workspace, ContainerProxy } from './workspace.js';
@@ -897,9 +901,26 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   for (const name of [...headers.keys()]) if (name.startsWith('x-office-') || name.startsWith('cf-access-')) headers.delete(name);
   headers.set('x-office-session-hash', allowed.session_hash);
   headers.set('x-office-workspace-grant-hash', allowed.workspace_grant_hash);
+  const liveVoiceUpgrade = url.pathname === '/api/voice/live'
+    && request.method === 'GET' && request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+  const expectedVoiceRelease = liveVoiceUpgrade ? stampLiveVoiceIngress(headers, env) : undefined;
+  if (liveVoiceUpgrade && liveVoiceReleaseRequired(env) && !expectedVoiceRelease) {
+    logLiveVoiceReleaseMismatch('ingress', expectedVoiceRelease);
+    return new Response('Live voice is updating. Please retry shortly.', {
+      status: 503, headers: { 'cache-control': 'private, no-store', 'retry-after': String(liveVoiceRetryAfterSeconds) },
+    });
+  }
   // WebSocket upgrades must cross the Durable Object fetch transport, not RPC.
   const upstream = await env.WORKSPACES.getByName(workspaceId).fetch(new Request(request, { headers }));
-  if (upstream.webSocket) return upstream;
+  if (upstream.webSocket) {
+    if (!liveVoiceUpgrade || liveVoiceOwnerMatches(upstream, expectedVoiceRelease)) return upstream;
+    logLiveVoiceReleaseMismatch('ingress', expectedVoiceRelease, upstream.headers.get(liveVoiceOwnerReleaseHeader));
+    try { upstream.webSocket.close(1012, 'Live voice is updating'); }
+    catch { console.warn(JSON.stringify({ event: 'live_voice_stale_socket_close_failed', surface: 'browser' })); }
+    return new Response('Live voice is updating. Please retry shortly.', {
+      status: 503, headers: { 'cache-control': 'private, no-store', 'retry-after': String(liveVoiceRetryAfterSeconds) },
+    });
+  }
   const outgoing = new Headers(upstream.headers); outgoing.delete('set-cookie'); outgoing.set('cache-control', 'private, no-store'); outgoing.set('referrer-policy', 'no-referrer'); outgoing.set('x-content-type-options', 'nosniff');
   if(!outgoing.has('content-security-policy'))outgoing.set('content-security-policy',"frame-ancestors 'self'");
   const response = new Response(upstream.body, { status: upstream.status, headers: outgoing });

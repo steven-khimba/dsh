@@ -41,7 +41,7 @@ it('gates native live voice to the current private pilot workspace and disclosed
   db.raw.prepare('INSERT INTO user_preferences(user_id,updated_at,native_ai_consent_version) VALUES(?,?,?)')
     .run('alice', 0, 'reagent-ai-v1:deepseek:deepseek-flash');
   expect(await (await request(capability, { headers })).json()).toEqual({
-    enabled: true, consentRequired: true, supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true,
+    enabled: true, consentRequired: true, supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true, focusedCaptureEnabled: true,
   });
   expect(await (await request(session, { headers: { ...headers, Upgrade: 'websocket' } })).json()).toMatchObject({ code: 'ai_consent_required' });
   expect(stub.initialise).not.toHaveBeenCalled();
@@ -53,7 +53,7 @@ it('gates native live voice to the current private pilot workspace and disclosed
   expect(policy.disclosure.data).toMatch(/raw audio is not saved/u);
   expect((await consent(policy.disclosure.version)).status).toBe(200);
   expect(await (await request(capability, { headers })).json()).toEqual({
-    enabled: true, consentRequired: false, supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true,
+    enabled: true, consentRequired: false, supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true, focusedCaptureEnabled: true,
   });
   expect((await request(session, { headers })).status).toBe(426);
   expect(stub.fetch).not.toHaveBeenCalled();
@@ -110,4 +110,28 @@ it('preserves the upgraded workspace socket and rechecks the native device sessi
   expect((await request('/devices/current', { method: 'DELETE', headers: rotatedHeaders })).status).toBe(204);
   expect(ownerSocket.close).toHaveBeenCalledExactlyOnceWith(1000, 'Closed');
   expect((await request(session, { headers: { ...rotatedHeaders, Upgrade: 'websocket' } })).status).toBe(401);
+});
+
+it('rejects an unstamped stale native voice owner without starting a call', async () => {
+  const { env, stub, request, headers, session, preference, consent } = await voiceFixture();
+  env.ENVIRONMENT = 'production';
+  env.RELEASE_ID = 'release-current';
+  const policy = await (await request(preference, { headers })).json() as { disclosure: { version: string } };
+  expect((await consent(policy.disclosure.version)).status).toBe(200);
+  const staleSocket = { close: vi.fn() };
+  class WorkerResponse extends Response {
+    constructor() {
+      super(null);
+      Object.defineProperties(this, { status: { value: 101 }, webSocket: { value: staleSocket } });
+    }
+  }
+  stub.fetch.mockResolvedValue(new WorkerResponse());
+
+  const response = await request(session, { headers: { ...headers, Upgrade: 'websocket' } });
+
+  expect(response.status).toBe(503);
+  expect(response.headers.get('retry-after')).toBe('5');
+  expect(await response.json()).toMatchObject({ code: 'voice_updating', retryable: true });
+  expect(staleSocket.close).toHaveBeenCalledExactlyOnceWith(1012, 'Live voice is updating');
+  expect(stub.fetch.mock.calls[0]![0].headers.get('x-office-live-voice-release')).toBe('release-current');
 });

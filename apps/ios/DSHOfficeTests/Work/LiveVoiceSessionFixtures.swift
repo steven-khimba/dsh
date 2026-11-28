@@ -60,6 +60,7 @@ struct CapturedVoiceCommand: Decodable {
     let serverTurns: Bool?
     let addressReview: Bool?
     let valuationJobs: Bool?
+    let focusedCapture: Bool?
     let addressReviewId: String?
     let addressChoice: String?
     let playedMs: Int?
@@ -68,6 +69,9 @@ struct CapturedVoiceCommand: Decodable {
     let conversationId: String?
     let batchId: String?
     let answers: [LiveVoiceValuationAnswer]?
+    let intakeId: String?
+    let action: String?
+    let eircode: String?
 }
 
 actor VoiceSocketFixture: LiveVoiceSocket {

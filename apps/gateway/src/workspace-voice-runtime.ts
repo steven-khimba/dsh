@@ -9,13 +9,30 @@ import type { PropertySessionBinding } from './workspace-store.js';
 import { WorkspaceRuntime } from './workspace-runtime.js';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import type { LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
-import { createWorkspaceLiveVoiceTranscript } from './live-voice-transcript-store.js';
+import {
+  createWorkspaceLiveVoiceTranscript, LIVE_VOICE_TRANSCRIPT_ABANDONED_MS,
+  recoverAbandonedLiveVoiceTranscripts, recoverLiveVoiceTranscript,
+} from './live-voice-transcript-store.js';
 import { workspaceProgress } from './live-voice-workspace-updates.js';
 import { submitVoiceValuationAnswer } from './live-voice-valuation-answer.js';
 import { launchVoiceValuation, readVoiceValuationJob, valuationIntakeCore, voiceValuationIntake, type VoiceValuationAnswer, type VoiceValuationJob } from './live-voice-valuation-job.js';
 import { readVoiceChatHistory, type VoiceChatHistoryRequest } from './live-voice-chat-history.js';
+import {
+  liveVoiceExpectedReleaseHeader, liveVoiceOwnerAccepts, liveVoiceReleaseHeaders, liveVoiceReleaseId,
+  liveVoiceRetryAfterSeconds, logLiveVoiceReleaseMismatch,
+} from './live-voice-admission.js';
 
 interface VoiceValuationLaunch { core: string; launch: Promise<VoiceValuationJob>; conversationId?: string; }
+
+const transcriptRecoveryIntent = z.strictObject({
+  sessionId: z.string().regex(/^voice-transcript-[0-9a-f-]{36}$/u),
+  notBefore: z.number().int().nonnegative(),
+  urgency: z.enum(['abandoned', 'failed']),
+});
+const transcriptRecoveryIntents = z.array(transcriptRecoveryIntent).max(8);
+type TranscriptRecoveryIntent = z.infer<typeof transcriptRecoveryIntent>;
+const transcriptRecoveryCallback = 'recoverLiveVoiceTranscripts';
+const transcriptRecoveryRetrySeconds = 60;
 
 export interface LiveVoiceLease {
   sourceSessionId?: string;
@@ -40,11 +57,13 @@ type LiveVoiceAuthority = { kind: 'browser'; sessionHash: string; workspaceGrant
   | { kind: 'ios'; workspaceId: string; sessionHash: string; accessHash: string };
 
 export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
+  protected static readonly liveVoiceTranscriptRecoveryKey = 'liveVoiceTranscriptRecovery';
   private liveVoice?: LiveVoiceConnection;
   private liveVoiceNativeSession?: { hash: string; revoked: boolean };
   private liveVoiceNegotiating = false;
   private browserRevocation = 0;
   private readonly liveVoiceTranscripts = new Set<LiveVoiceTranscriptSink>();
+  private liveVoiceTranscriptRecoveryQueue: Promise<void> = Promise.resolve();
   protected readonly liveVoiceRuns = new Map<string, LiveVoiceLease>();
 
   protected get hasLiveVoiceActivity(): boolean {
@@ -64,7 +83,141 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     const available = () => !this.stopping && !this.deleting && !this.maintenanceOperations;
     return createWorkspaceLiveVoiceTranscript({ store: this.store, available, admit: async () => { await this.record(); },
       prepareArchive: async sessionId => { await this.prepareTrace(sessionId); await this.scheduleTraceDrain(); },
+      armRecovery: (sessionId, urgency) => this.armLiveVoiceTranscriptRecovery(sessionId, urgency),
+      disarmRecovery: sessionId => this.disarmLiveVoiceTranscriptRecovery(sessionId),
     });
+  }
+
+  private serialiseLiveVoiceTranscriptRecovery(operation: () => Promise<void>): Promise<void> {
+    const result = this.liveVoiceTranscriptRecoveryQueue.then(operation);
+    this.liveVoiceTranscriptRecoveryQueue = result.catch(() => undefined);
+    return result;
+  }
+
+  private readLiveVoiceTranscriptRecoveryIntents(value: unknown): TranscriptRecoveryIntent[] {
+    const parsed = transcriptRecoveryIntents.safeParse(value);
+    if (parsed.success) return parsed.data;
+    if (value !== undefined) console.warn('live_voice_transcript_status', { status: 'recovery_intent_invalid' });
+    return [];
+  }
+
+  private async ensureLiveVoiceTranscriptRecoverySchedule(intents: readonly TranscriptRecoveryIntent[]): Promise<void> {
+    const pending = await this.listSchedules(transcriptRecoveryCallback);
+    if (!intents.length) {
+      if (pending.length) this.deleteSchedules(transcriptRecoveryCallback);
+      return;
+    }
+    const notBefore = Math.min(...intents.map(intent => intent.notBefore));
+    const scheduledAt = pending[0]?.time === undefined ? undefined : pending[0].time * 1_000;
+    if (pending.length === 1 && scheduledAt !== undefined && Math.abs(scheduledAt - notBefore) < 1_000) {
+      const alarm = typeof this.ctx.storage.getAlarm === 'function' ? await this.ctx.storage.getAlarm() : null;
+      if (alarm === null || alarm > scheduledAt) await this.scheduleNextAlarm();
+      return;
+    }
+    if (pending.length) this.deleteSchedules(transcriptRecoveryCallback);
+    await this.schedule(Math.max(1, Math.ceil((notBefore - Date.now()) / 1_000)), transcriptRecoveryCallback);
+  }
+
+  private async maintainLiveVoiceTranscriptRecoverySchedule(intents: readonly TranscriptRecoveryIntent[]): Promise<void> {
+    try { await this.ensureLiveVoiceTranscriptRecoverySchedule(intents); }
+    catch {
+      console.warn('live_voice_transcript_status', { status: 'recovery_schedule_failed' });
+      if (!intents.length || typeof this.ctx.storage.setAlarm !== 'function') return;
+      const watchdog = Date.now() + transcriptRecoveryRetrySeconds * 1_000;
+      const alarm = typeof this.ctx.storage.getAlarm === 'function' ? await this.ctx.storage.getAlarm() : null;
+      if (alarm === null || alarm > watchdog) await this.ctx.storage.setAlarm(watchdog);
+    }
+  }
+
+  private armLiveVoiceTranscriptRecovery(sessionId: string, urgency: 'abandoned' | 'failed'): Promise<void> {
+    return this.serialiseLiveVoiceTranscriptRecovery(async () => {
+      if (this.deleting || this.deletionCleanup) return;
+      const current = this.readLiveVoiceTranscriptRecoveryIntents(
+        await this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
+      );
+      const notBefore = Date.now() + (urgency === 'failed'
+        ? transcriptRecoveryRetrySeconds * 1_000 : LIVE_VOICE_TRANSCRIPT_ABANDONED_MS);
+      const existing = current.find(intent => intent.sessionId === sessionId);
+      const next = existing
+        ? current.map(intent => intent.sessionId === sessionId
+          ? { sessionId, urgency: urgency === 'failed' ? 'failed' as const : intent.urgency, notBefore: Math.min(intent.notBefore, notBefore) }
+          : intent)
+        : [...current, transcriptRecoveryIntent.parse({ sessionId, urgency, notBefore })];
+      const bounded = next.sort((left, right) => left.notBefore - right.notBefore).slice(0, 8);
+      await this.ctx.storage.put(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey, bounded);
+      await this.maintainLiveVoiceTranscriptRecoverySchedule(bounded);
+    });
+  }
+
+  private disarmLiveVoiceTranscriptRecovery(sessionId: string): Promise<void> {
+    return this.serialiseLiveVoiceTranscriptRecovery(async () => {
+      const current = this.readLiveVoiceTranscriptRecoveryIntents(
+        await this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
+      );
+      const next = current.filter(intent => intent.sessionId !== sessionId);
+      if (next.length === current.length) return;
+      if (next.length) await this.ctx.storage.put(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey, next);
+      else await this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey);
+      await this.maintainLiveVoiceTranscriptRecoverySchedule(next);
+    });
+  }
+
+  /** Durable callback for failed terminal writes and abandoned opted-in captures. */
+  async recoverLiveVoiceTranscripts(): Promise<void> {
+    return this.serialiseLiveVoiceTranscriptRecovery(async () => {
+      this.deleteSchedules(transcriptRecoveryCallback);
+      const [deleted, deletionPending, stored] = await Promise.all([
+        this.ctx.storage.get('deleted'), this.ctx.storage.get('deletionPending'),
+        this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
+      ]);
+      if (deleted || deletionPending || this.deleting || this.deletionCleanup) {
+        await this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey);
+        return;
+      }
+      const now = Date.now();
+      const remaining: TranscriptRecoveryIntent[] = [];
+      let recovered = false;
+      for (const intent of this.readLiveVoiceTranscriptRecoveryIntents(stored)) {
+        if (intent.notBefore > now) { remaining.push(intent); continue; }
+        if ([...this.liveVoiceTranscripts].some(sink => sink.sessionId === intent.sessionId)) {
+          remaining.push({ ...intent, notBefore: now + transcriptRecoveryRetrySeconds * 1_000 });
+          continue;
+        }
+        const outcome = recoverLiveVoiceTranscript(this.store, intent.sessionId, { now, minimumAgeMs: 0 });
+        if (outcome === 'recovered') recovered = true;
+        if (outcome === 'failed' || outcome === 'too_young') {
+          remaining.push({ ...intent, notBefore: now + transcriptRecoveryRetrySeconds * 1_000 });
+        }
+      }
+      if (remaining.length) await this.ctx.storage.put(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey, remaining);
+      else await this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey);
+      await this.maintainLiveVoiceTranscriptRecoverySchedule(remaining);
+      if (recovered) await this.scheduleTraceDrain();
+    });
+  }
+
+  protected clearLiveVoiceTranscriptRecovery(): Promise<void> {
+    return this.serialiseLiveVoiceTranscriptRecovery(async () => {
+      this.deleteSchedules(transcriptRecoveryCallback);
+      await this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey);
+    });
+  }
+
+  override async initialise(id: string): Promise<void> {
+    await super.initialise(id);
+    if (recoverAbandonedLiveVoiceTranscripts(this.store) > 0) await this.scheduleTraceDrain();
+    const intents = this.readLiveVoiceTranscriptRecoveryIntents(
+      await this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
+    );
+    await this.serialiseLiveVoiceTranscriptRecovery(() => this.maintainLiveVoiceTranscriptRecoverySchedule(intents));
+  }
+
+  override async alarm(alarmProps?: Parameters<WorkspaceRuntime['alarm']>[0]): Promise<void> {
+    await super.alarm(alarmProps);
+    const intents = this.readLiveVoiceTranscriptRecoveryIntents(
+      await this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
+    );
+    if (intents.length) await this.serialiseLiveVoiceTranscriptRecovery(() => this.maintainLiveVoiceTranscriptRecoverySchedule(intents));
   }
 
   override async revokeBrowserSessions(includeNativeVoice = false): Promise<void> {
@@ -123,6 +276,16 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
   private async openLiveVoice(request: Request, authority: LiveVoiceAuthority): Promise<Response> {
     const native = authority.kind === 'ios';
     const fail = (status: number, message: string) => native ? nativeError(status, message) : new Response(message, { status });
+    const releaseId = liveVoiceReleaseId(this.env);
+    if (!liveVoiceOwnerAccepts(request, this.env)) {
+      logLiveVoiceReleaseMismatch('owner', request.headers.get(liveVoiceExpectedReleaseHeader) ?? undefined);
+      const response = native
+        ? nativeError(503, 'Live voice is updating. Please retry shortly.', 'voice_updating')
+        : new Response('Live voice is updating. Please retry shortly.', { status: 503 });
+      response.headers.set('Retry-After', String(liveVoiceRetryAfterSeconds));
+      response.headers.set('Cache-Control', 'private, no-store');
+      return response;
+    }
     if ((!native && new URL(request.url).search) || request.method !== 'GET' || request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return fail(426, 'A WebSocket connection is required');
     }
@@ -200,7 +363,10 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
             },
           };
         },
-        ...(native ? { nativeGreeting: true, responseHeaders: { 'X-Office-Organisation': workspace.organisation_id, 'Cache-Control': 'no-store' } } : {}),
+        responseHeaders: liveVoiceReleaseHeaders(releaseId, native
+          ? { 'X-Office-Organisation': workspace.organisation_id, 'Cache-Control': 'no-store' }
+          : { 'Cache-Control': 'private, no-store' }),
+        ...(native ? { nativeGreeting: true } : {}),
         onClosed: () => {
           connectionLifetime.abort();
           if (voiceId) this.retireLiveVoice(voiceId, this.liveVoiceRuns.get(voiceId));

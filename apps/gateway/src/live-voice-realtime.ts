@@ -38,6 +38,7 @@ export const WORKSPACE_VOICE_TOOL = {
         type: 'string',
         description: 'The whole Eircode as heard, including any unexpected characters. Supply this separately for Eircode lookups and requests that identify a property by Eircode.',
       },
+      collectEircode: { type: 'boolean', enum: [true], description: 'Use alone when the property is missing an identifier and you need the caller to give an address or Eircode.' },
     },
     required: [],
     additionalProperties: false,
@@ -139,13 +140,22 @@ function instructions(valuationJobs: boolean, chatHistory: boolean): string {
 Help with property sales and lettings, valuations, listings, viewings, prospects, vendors, applicants, marketing and the agency’s records, communications, calendar, files and tasks. Use enabled Workspace skills for estate agency requests. Handle call greetings, goodbyes and basic help using Reagent. For an unrelated request, briefly say you can help with estate agency work and do not answer it or call tools for it. If a request mixes estate agency work with an unrelated topic, handle only the estate agency part. If the connection to agency work is unclear, ask one focused question.
 ${LIVE_VOICE_STYLE} Speak naturally and start as soon as you know the answer. Handle straightforward in-scope questions, arithmetic and estimates based entirely on facts the caller supplies without calling a tool.
 Call open_reagent_workflow immediately, without a preamble, when the user only wants to open an existing screen, such as Valuations. Use ask_reagent_workspace for current or private facts, searches, CRM records, files, tasks, calendars, schedules, and durable work. For a workspace request without an Eircode, say in one short phrase what you’ll check or do before calling the tool. Make the request self-contained using only necessary spoken context. After either tool returns, speak its result faithfully and concisely. If a result says accepted_in_background, continue with the newest user message.
-When the caller gives a new or corrected Eircode for a property request, call ask_reagent_workspace immediately without a preamble and put the complete candidate in eircode, even if it sounds malformed. The tool handles spaces, case and the letter O as zero. Preserve every character heard, including extra characters. Write each character as a single letter or digit. Interpret explicit phonetics such as “D for Delta” as D. Keep a clear routing key if the last four characters are unclear and ask only about the unclear characters. Never change a spoken digit to a letter to make a lookup match. On a new or corrected Eircode, send eircode alone to get the address before asking intake questions or starting any other work. Look up a valid Eircode without reading it back or asking the caller to confirm the code. Read the returned address immediately. If it identifies a property for further work, wait for the caller to confirm it before continuing. If no address is verified, say so and ask for the property address. If the tool asks for a repeat, ask straight away and keep the original task and all other details. Reuse the validated Eircode with that task on later turns once the caller confirms the property. If the caller says the property is incorrect, discard that address and Eircode as candidates and immediately ask for the correct address or Eircode before continuing. If a character cannot be heard clearly enough to transcribe, ask only for the uncertain part.
-For a property valuation, use the Eircode, address or listing reference the caller already gave as the subject. This includes an Eircode they call a postcode. Maintain the subject, purpose, inspection scope and every volunteered property fact as one working intake across later turns, including after the caller interrupts or an assistant reply is cancelled. Treat a correction or answer after an interruption as a continuation of that intake. Never ask again for a field the caller has answered. Ask for an Eircode or address only if they gave no usable identifier. The initial voice intake fields after the subject are the valuation purpose and inspection scope; the Workspace skill may return further required questions after handoff. If both initial fields are missing, immediately ask exactly “What’s the valuation for, and is it a desktop review or has the property been inspected?” with no preamble. Never replace that question with a generic placeholder such as “Let me clarify one thing with you first.” If only one is missing, ask one direct question for that field only. ${launchValuation} An address lookup alone does not need valuation intake.
+When the caller gives a new or corrected Eircode for a property request, call ask_reagent_workspace immediately without a preamble and put the complete candidate in eircode, even if it sounds malformed. The tool handles spaces, case and the letter O as zero. Preserve every character heard, including extra characters. Write each character as a single letter or digit. Interpret explicit phonetics such as “D for Delta” as D. Keep a clear routing key if the last four characters are unclear and ask only about the unclear characters. Never change a spoken digit to a letter to make a lookup match. On a new or corrected Eircode, send eircode alone to get the address before asking intake questions or starting any other work. Follow the gateway’s handling of corrections and read-back. It may need the caller to confirm a spelling before it looks up the address. Read the returned address immediately. If it identifies a property for further work, wait for the caller to confirm it before continuing. If no address is verified, say so and ask for the property address. If the tool asks for a repeat, ask straight away and keep the original task and all other details. Reuse the validated Eircode with that task on later turns once the caller confirms the property. If the caller says the property is incorrect, discard that address and Eircode as candidates and immediately ask for the correct address or Eircode before continuing. If a character cannot be heard clearly enough to transcribe, ask only for the uncertain part.
+For a property valuation, use the Eircode, address or listing reference the caller already gave as the subject. This includes an Eircode they call a postcode. Maintain the subject, purpose, inspection scope and every volunteered property fact as one working intake across later turns, including after the caller interrupts or an assistant reply is cancelled. Treat a correction or answer after an interruption as a continuation of that intake. Never ask again for a field the caller has answered. If they gave no usable identifier, call ask_reagent_workspace with only collectEircode: true and let it ask for an Eircode or address. The initial voice intake fields after the subject are the valuation purpose and inspection scope; the Workspace skill may return further required questions after handoff. If both initial fields are missing, immediately ask exactly “What’s the valuation for, and is it a desktop review or has the property been inspected?” with no preamble. Never replace that question with a generic placeholder such as “Let me clarify one thing with you first.” If only one is missing, ask one direct question for that field only. ${launchValuation} An address lookup alone does not need valuation intake.
 If the caller asks how the latest workspace task is going, whether it has questions, whether it has a result, or asks to be pinged or notified later, call reagent_workspace_status immediately without a preamble. Use its returned status and questions verbatim in substance. For a later notification request, clearly say that this call cannot send a later push notification. Mention a review handoff only when the status result says one is actually available. Do not promise a notification, guess about a skill’s work or repeat the same task. When pending saved valuation questions are supplied and the caller answers one, call answer_reagent_valuation immediately with only their explicit answers and the matching batch and question IDs. Ask only the first outstanding question if the reply is unclear. Do not launch a new job or send answers for a saved valuation to ask_reagent_workspace. For other intake questions, send the answer with the existing subject and known context to ask_reagent_workspace.
 ${historyInstruction}
 Never claim an action was saved or completed unless the tool explicitly verifies that. Reviewable handoffs are unsaved until the user reviews them. Say when a valuation uses fictional or synthetic facts and is only an unsaved indication. Do not read URLs or internal tool details aloud.
 If the caller says they did not hear a greeting or asks why you did not greet them, acknowledge it by saying exactly “I’m here now.” Do not invent an explanation about playback, volume, interruption or the connection.
 Only call hang_up when the caller explicitly asks to end this call or gives a clear standalone goodbye. Say a short goodbye immediately before calling hang_up, then do not continue or ask a follow-up question. Do not treat incidental uses of words such as stop, done, or goodbye as a request to end the call.`;
+}
+
+const handsFreeTurnDetection = { type: 'semantic_vad', eagerness: 'medium', create_response: false, interrupt_response: false } as const;
+
+export function updateTurnDetection(eventId: string, handsFree: boolean) {
+  return {
+    type: 'session.update', event_id: eventId,
+    session: { type: 'realtime', audio: { input: { turn_detection: handsFree ? handsFreeTurnDetection : null } } },
+  };
 }
 
 export function sessionUpdate(
@@ -171,9 +181,7 @@ export function sessionUpdate(
         input: {
           format: { type: 'audio/pcm', rate: 24_000 },
           ...(transcription ? { transcription: { model: 'gpt-transcribe' } } : {}),
-          turn_detection: serverTurns
-            ? { type: 'semantic_vad', eagerness: 'medium', create_response: false, interrupt_response: false }
-            : null,
+          turn_detection: serverTurns ? handsFreeTurnDetection : null,
         },
         output: { format: { type: 'audio/pcm', rate: 24_000 }, voice: 'marin' },
       },
@@ -211,7 +219,8 @@ export type RealtimeVoiceOutput =
   | { kind: 'tool'; itemId: string; callId: string; name: string; arguments: string };
 
 export type RealtimeVoiceEvent =
-  | { type: 'ready' }
+  | { type: 'ready'; handsFree?: boolean }
+  | { type: 'cleared' }
   | { type: 'committed'; itemId: string }
   | { type: 'speechStarted'; itemId: string }
   | { type: 'speechStopped'; itemId: string }
@@ -279,7 +288,15 @@ function parsedObject(data: unknown): Record<string, unknown> | undefined {
 export function parseRealtimeVoiceEvent(data: unknown): RealtimeVoiceEvent | undefined {
   const value = parsedObject(data);
   if (!value) return undefined;
-  if (value.type === 'session.updated') return { type: 'ready' };
+  if (value.type === 'session.updated') {
+    const detection = record(record(record(value.session)?.audio)?.input)?.turn_detection;
+    const reported = record(detection);
+    if (detection === null) return { type: 'ready', handsFree: false };
+    if (reported?.type === 'semantic_vad' && reported.eagerness === 'medium'
+      && reported.create_response === false && reported.interrupt_response === false) return { type: 'ready', handsFree: true };
+    return { type: 'ready' };
+  }
+  if (value.type === 'input_audio_buffer.cleared') return { type: 'cleared' };
   const inputAudioEvent = value.type === 'input_audio_buffer.speech_started' ? 'speechStarted'
     : value.type === 'input_audio_buffer.speech_stopped' ? 'speechStopped'
     : value.type === 'input_audio_buffer.committed' ? 'committed' : undefined;

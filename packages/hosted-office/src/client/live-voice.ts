@@ -12,7 +12,8 @@ interface VoiceView {
 }
 
 interface LiveVoiceServerEvent {
-  type: 'ready' | 'transcript' | 'thinking' | 'working' | 'reply' | 'speaking' | 'idle' | 'draining' | 'done' | 'error';
+  type: 'ready' | 'transcript' | 'thinking' | 'working' | 'reply' | 'speaking' | 'idle' | 'draining' | 'done' | 'error'
+    | 'property_intake' | 'speech_started';
   text?: string;
   final?: boolean;
   playbackTiming?: boolean;
@@ -20,14 +21,16 @@ interface LiveVoiceServerEvent {
   handoffs?: readonly LiveVoiceHandoff[];
   workspacePending?: boolean;
   activitySound?: boolean;
+  active?: boolean;
 }
 
 const SERVER_EVENTS = new Set<LiveVoiceServerEvent['type']>([
   'ready', 'transcript', 'thinking', 'working', 'reply', 'speaking', 'idle', 'draining', 'done', 'error',
+  'property_intake', 'speech_started',
 ]);
 
 const initialView = (): VoiceView => ({ phase: 'idle', status: '', handoffs: [] });
-const TEMPORARY_VOICE_DISCLOSURE = 'AI voice. Reagent keeps voice turns temporary. Actions you review and save are kept in Reagent. Speech and model providers process audio and context.';
+const TEMPORARY_VOICE_DISCLOSURE = 'AI voice. Speech-to-text helps Reagent check Eircodes during the call. Voice turns are temporary. Actions you review and save stay in Reagent. Speech and model providers process audio and context.';
 const TRANSCRIBED_VOICE_DISCLOSURE = 'AI voice. A transcript of this spoken exchange will be saved privately as a Reagent conversation and can be reviewed or deleted. Raw audio remains temporary. Speech and model providers process audio and context.';
 
 /** Parse the narrow server event protocol and discard unrecognised navigation. */
@@ -36,7 +39,7 @@ export function parseLiveVoiceServerEvent(value: unknown): LiveVoiceServerEvent 
     || typeof value.type !== 'string' || !SERVER_EVENTS.has(value.type as LiveVoiceServerEvent['type'])) return undefined;
   const input = value as {
     type: LiveVoiceServerEvent['type']; text?: unknown; final?: unknown; playbackTiming?: unknown;
-    playbackSegment?: unknown; handoffs?: unknown; workspacePending?: unknown; activitySound?: unknown;
+    playbackSegment?: unknown; handoffs?: unknown; workspacePending?: unknown; activitySound?: unknown; active?: unknown;
   };
   if (input.text !== undefined && (typeof input.text !== 'string' || input.text.length > 24_000)) return undefined;
   if (input.playbackSegment !== undefined
@@ -52,6 +55,7 @@ export function parseLiveVoiceServerEvent(value: unknown): LiveVoiceServerEvent 
     ...(typeof input.playbackSegment === 'string' ? { playbackSegment: input.playbackSegment } : {}),
     ...(typeof input.workspacePending === 'boolean' ? { workspacePending: input.workspacePending } : {}),
     ...(typeof input.activitySound === 'boolean' ? { activitySound: input.activitySound } : {}),
+    ...(typeof input.active === 'boolean' ? { active: input.active } : {}),
     ...(handoffs === undefined ? {} : { handoffs }),
   };
 }
@@ -318,12 +322,14 @@ export function createComposerLiveVoice(
       connection.binaryType = 'arraybuffer';
       let serverReady = false;
       let mediaStarted = false;
+      let propertyIntake = false;
       const media = createLiveVoiceAudio({
         audio: bytes => {
           if (serverReady && generation.current === activeGeneration && connection.readyState === WebSocket.OPEN) connection.send(bytes);
         },
         speechStarted: () => {
           if (!serverReady || generation.current !== activeGeneration) return;
+          if (propertyIntake) return;
           const phase = viewRef.current.phase;
           media.stopActivitySound();
           if (viewRef.current.phase !== 'draining') {
@@ -343,7 +349,7 @@ export function createComposerLiveVoice(
         speechEnded: () => {
           if (!serverReady || generation.current !== activeGeneration || viewRef.current.phase === 'draining') return;
           if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify({ type: 'commit' }));
-          setView(current => current.phase === 'draining' ? current : { ...current, phase: 'working', status: 'Working…' });
+          if (!propertyIntake) setView(current => current.phase === 'draining' ? current : { ...current, phase: 'working', status: 'Working…' });
         },
         interrupted: () => {
           audio.current = undefined;
@@ -381,6 +387,13 @@ export function createComposerLiveVoice(
         try {
           const parsed = parseLiveVoiceServerEvent(JSON.parse(message.data) as unknown);
           if (!parsed) return;
+          if (parsed.type === 'property_intake') { propertyIntake = parsed.active === true; return; }
+          if (parsed.type === 'speech_started' && propertyIntake) {
+            media.stopActivitySound();
+            acceptAudio.current = false;
+            if (connection.readyState === WebSocket.OPEN) connection.send(JSON.stringify({ type: 'interrupt', ...media.stopPlayback() }));
+            return;
+          }
           handleEvent(parsed);
           if (parsed.type === 'ready' && viewRef.current.phase !== 'draining' && !mediaStarted) {
             serverReady = true;

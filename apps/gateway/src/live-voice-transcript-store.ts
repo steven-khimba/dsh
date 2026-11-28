@@ -21,6 +21,8 @@ const finishSchema = z.strictObject({
 interface LiveVoiceTranscriptStoreOwner {
   start(sessionId: string, events: readonly unknown[]): Promise<void>;
   append(sessionId: string, events: readonly unknown[]): Promise<void>;
+  armRecovery?(sessionId: string, urgency: 'abandoned' | 'failed'): Promise<void>;
+  disarmRecovery?(sessionId: string): Promise<void>;
 }
 
 interface WorkspaceTranscriptOwner {
@@ -28,13 +30,17 @@ interface WorkspaceTranscriptOwner {
   available(): boolean;
   admit(): Promise<void>;
   prepareArchive(sessionId: string): Promise<void>;
+  armRecovery(sessionId: string, urgency: 'abandoned' | 'failed'): Promise<void>;
+  disarmRecovery(sessionId: string): Promise<void>;
 }
 
 const RECOVERY_EVENT_LIMIT = 1_024;
 const RECOVERY_SESSION_LIMIT = 8;
 // A transcript younger than the ten-minute call plus two-minute drain window
 // can still belong to a connection whose cleanup is completing during redial.
-const RECOVERY_MIN_AGE_MS = 13 * 60 * 1_000;
+export const LIVE_VOICE_TRANSCRIPT_ABANDONED_MS = 13 * 60 * 1_000;
+
+export type LiveVoiceTranscriptRecovery = 'recovered' | 'terminal' | 'absent' | 'too_young' | 'invalid' | 'failed';
 
 function transcriptMessage(entry: LiveVoiceTranscriptEntry, seq: number, time: number): Record<string, unknown> {
   const metadata = {
@@ -63,59 +69,70 @@ function transcriptMessage(entry: LiveVoiceTranscriptEntry, seq: number, time: n
   };
 }
 
-/**
- * Completes abandoned capturing sessions when a later opted-in call proves no
- * earlier live connection is still their owner. Voice transcripts are bounded
- * to 512 segments; oversized or malformed sessions fail closed.
- */
+/** Finalise one bounded capture. The caller must separately fence its active owner. */
+export function recoverLiveVoiceTranscript(
+  store: WorkspaceStore,
+  sessionId: string,
+  { now = Date.now(), minimumAgeMs = LIVE_VOICE_TRANSCRIPT_ABANDONED_MS } = {},
+): LiveVoiceTranscriptRecovery {
+  const session = store.listSessions().find(candidate => candidate.header.id === sessionId);
+  if (!session) return 'absent';
+  if (session.header.voiceTranscript !== true
+    || typeof session.header.createdAt !== 'number' || !Number.isFinite(session.header.createdAt)
+    || session.eventCount < 2 || session.eventCount > RECOVERY_EVENT_LIMIT) return 'invalid';
+  if (now - session.header.createdAt < minimumAgeMs) return 'too_young';
+  const events = store.readEvents(session.header.id, 0, session.eventCount);
+  let capturing = false;
+  let terminal = false;
+  const entries = new Map<string, LiveVoiceTranscriptEntry>();
+  for (const value of events) {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
+    const event = value as { type?: unknown; data?: unknown };
+    if (event.type === 'plugin:reagent.voice/transcript-status'
+      && typeof event.data === 'object' && event.data !== null && !Array.isArray(event.data)) {
+      const status = (event.data as { status?: unknown }).status;
+      if (status === 'capturing') capturing = true;
+      if (status === 'complete' || status === 'incomplete') terminal = true;
+    }
+    if (event.type !== 'plugin:reagent.voice/transcript-segment') continue;
+    const parsed = entrySchema.safeParse(event.data);
+    if (!parsed.success) continue;
+    const entry = parsed.data;
+    entries.set(`${entry.speaker}:${entry.itemId}:${entry.part}`, entry);
+  }
+  if (!capturing) return 'invalid';
+  if (terminal) return 'terminal';
+  const ordered = [...entries.values()].sort((left, right) => left.turn - right.turn || left.order - right.order
+    || left.speaker.localeCompare(right.speaker) || left.part - right.part || left.itemId.localeCompare(right.itemId));
+  const appended = ordered.map((entry, offset) => transcriptMessage(entry, session.eventCount + offset, now));
+  appended.push(
+    { seq: session.eventCount + appended.length, time: now, type: 'session/title', data: { title: 'Live voice call (incomplete transcript)' } },
+    { seq: session.eventCount + appended.length + 1, time: now, type: 'plugin:reagent.voice/transcript-status', ignorable: true,
+      data: { status: 'incomplete', reason: 'recovered_after_interruption' } },
+  );
+  try {
+    // WorkspaceStore.append compares an overlapping prefix byte-for-byte and
+    // appends only a contiguous suffix, making duplicate callbacks idempotent.
+    store.append(session.header.id, appended);
+    return 'recovered';
+  } catch {
+    console.warn('live_voice_transcript_status', { status: 'recovery_failed' });
+    return 'failed';
+  }
+}
+
+/** Compatibility sweep for captures created before durable recovery intents. */
 export function recoverAbandonedLiveVoiceTranscripts(store: WorkspaceStore, timestamp = () => Date.now()): number {
-  let recovered = 0;
   const now = timestamp();
   const candidates = store.listSessions().filter(session => session.header.voiceTranscript === true
     && session.title === 'Live voice call (transcription in progress)'
     && typeof session.header.createdAt === 'number' && Number.isFinite(session.header.createdAt)
-    && now - session.header.createdAt >= RECOVERY_MIN_AGE_MS
+    && now - session.header.createdAt >= LIVE_VOICE_TRANSCRIPT_ABANDONED_MS
     && session.eventCount >= 2 && session.eventCount <= RECOVERY_EVENT_LIMIT)
     .sort((left, right) => Number(left.header.createdAt) - Number(right.header.createdAt))
     .slice(0, RECOVERY_SESSION_LIMIT);
-  for (const session of candidates) {
-    const events = store.readEvents(session.header.id, 0, session.eventCount);
-    let capturing = false;
-    let terminal = false;
-    const entries = new Map<string, LiveVoiceTranscriptEntry>();
-    for (const value of events) {
-      if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
-      const event = value as { type?: unknown; data?: unknown };
-      if (event.type === 'plugin:reagent.voice/transcript-status'
-        && typeof event.data === 'object' && event.data !== null && !Array.isArray(event.data)) {
-        const status = (event.data as { status?: unknown }).status;
-        if (status === 'capturing') capturing = true;
-        if (status === 'complete' || status === 'incomplete') terminal = true;
-      }
-      if (event.type !== 'plugin:reagent.voice/transcript-segment') continue;
-      const parsed = entrySchema.safeParse(event.data);
-      if (!parsed.success) continue;
-      const entry = parsed.data;
-      entries.set(`${entry.speaker}:${entry.itemId}:${entry.part}`, entry);
-    }
-    if (!capturing || terminal) continue;
-    const time = now;
-    const ordered = [...entries.values()].sort((left, right) => left.turn - right.turn || left.order - right.order
-      || left.speaker.localeCompare(right.speaker) || left.part - right.part || left.itemId.localeCompare(right.itemId));
-    const appended = ordered.map((entry, offset) => transcriptMessage(entry, session.eventCount + offset, time));
-    appended.push(
-      { seq: session.eventCount + appended.length, time, type: 'session/title', data: { title: 'Live voice call (incomplete transcript)' } },
-      { seq: session.eventCount + appended.length + 1, time, type: 'plugin:reagent.voice/transcript-status', ignorable: true,
-        data: { status: 'incomplete', reason: 'recovered_after_interruption' } },
-    );
-    try {
-      store.append(session.header.id, appended);
-      recovered += 1;
-    } catch {
-      console.warn('live_voice_transcript_status', { status: 'recovery_failed' });
-    }
-  }
-  return recovered;
+  return candidates.reduce((count, session) => count
+    + Number(recoverLiveVoiceTranscript(store, session.header.id, { now }) === 'recovered'), 0);
 }
 
 /** Bind transcript persistence to the existing private workspace owner. */
@@ -124,7 +141,6 @@ export function createWorkspaceLiveVoiceTranscript(owner: WorkspaceTranscriptOwn
     start: async (sessionId, events) => {
       await owner.admit();
       if (!owner.available()) throw new Error('Workspace is unavailable');
-      recoverAbandonedLiveVoiceTranscripts(owner.store);
       const existing = owner.store.session(sessionId);
       if (!existing) {
         owner.store.createSession({
@@ -142,6 +158,8 @@ export function createWorkspaceLiveVoiceTranscript(owner: WorkspaceTranscriptOwn
       if (!owner.available()) throw new Error('Workspace is unavailable');
       owner.store.append(sessionId, [...events]);
     },
+    armRecovery: (sessionId, urgency) => owner.armRecovery(sessionId, urgency),
+    disarmRecovery: sessionId => owner.disarmRecovery(sessionId),
   });
 }
 
@@ -151,7 +169,7 @@ export function createWorkspaceLiveVoiceTranscript(owner: WorkspaceTranscriptOwn
  * archive before the first events are appended.
  */
 export class DurableLiveVoiceTranscript implements LiveVoiceTranscriptSink {
-  private readonly sessionId = `voice-transcript-${crypto.randomUUID()}`;
+  readonly sessionId = `voice-transcript-${crypto.randomUUID()}`;
   private readonly keys = new Set<string>();
   private readonly entries = new Map<string, LiveVoiceTranscriptEntry>();
   private tail: Promise<void> = Promise.resolve();
@@ -195,10 +213,15 @@ export class DurableLiveVoiceTranscript implements LiveVoiceTranscriptSink {
       );
       await this.owner.append(this.sessionId, events);
       this.nextSeq += events.length;
+      try { await this.owner.disarmRecovery?.(this.sessionId); }
+      catch { console.warn('live_voice_transcript_status', { status: 'recovery_disarm_failed' }); }
     });
     this.finishing = attempt;
     void attempt.catch(() => {
       if (this.finishing === attempt) this.finishing = undefined;
+      this.owner.armRecovery?.(this.sessionId, 'failed').catch(() => {
+        console.warn('live_voice_transcript_status', { status: 'recovery_schedule_failed' });
+      });
     });
     return attempt;
   }
@@ -219,6 +242,8 @@ export class DurableLiveVoiceTranscript implements LiveVoiceTranscriptSink {
     await this.owner.start(this.sessionId, events);
     this.nextSeq = events.length;
     this.started = true;
+    try { await this.owner.armRecovery?.(this.sessionId, 'abandoned'); }
+    catch { console.warn('live_voice_transcript_status', { status: 'recovery_schedule_failed' }); }
   }
 
 }

@@ -443,7 +443,7 @@ test('live voice keeps the legacy temporary contract when transcript saving is u
   } }).__liveVoiceProof.changeTranscription?.(false));
 
   const start = page.getByRole('button', { name: 'Start live voice' });
-  await expect(start).toHaveAccessibleDescription('AI voice. Reagent keeps voice turns temporary. Actions you review and save are kept in Reagent. Speech and model providers process audio and context.');
+  await expect(start).toHaveAccessibleDescription(/Speech-to-text helps Reagent check Eircodes during the call\. Voice turns are temporary\./u);
   await start.click();
   await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
     sockets: Array<{ open(): void }>;
@@ -457,6 +457,40 @@ test('live voice keeps the legacy temporary contract when transcript saving is u
     organisationId: 'proof-org',
   }]);
   await expect(page.getByText('Temporary conversation')).toBeVisible();
+});
+
+test('Eircode intake waits for the gateway before stopping browser playback', async ({ page }) => {
+  await prepareLiveVoiceBrowser(page);
+  await page.goto('/live-voice-proof');
+  await page.getByRole('button', { name: 'Start live voice' }).click();
+  await page.evaluate(() => {
+    const proof = (window as unknown as { __liveVoiceProof: {
+      sockets: Array<{ open(): void; message(value: unknown): void }>;
+    } }).__liveVoiceProof;
+    proof.sockets[0]?.open();
+    proof.sockets[0]?.message({ type: 'ready', playbackTiming: true });
+  });
+  await expect.poll(() => page.evaluate(() => Boolean((window as unknown as {
+    __liveVoiceProof: { sendMicrophone?: unknown };
+  }).__liveVoiceProof.sendMicrophone))).toBe(true);
+  const evidence = await page.evaluate(() => {
+    const proof = (window as unknown as { __liveVoiceProof: {
+      sockets: Array<{ message(value: unknown): void; binary(): void; sent: Array<{ type?: string }> }>;
+      sendMicrophone?: (samples: Float32Array) => void;
+      playbackStops: number;
+    } }).__liveVoiceProof;
+    const socket = proof.sockets[0]!;
+    socket.message({ type: 'property_intake', active: true });
+    socket.message({ type: 'speaking', playbackSegment: 'address-read-back' });
+    socket.binary();
+    proof.sendMicrophone?.(new Float32Array(4_096).fill(0.1));
+    const tentativeStops = proof.playbackStops;
+    socket.message({ type: 'speech_started' });
+    return { tentativeStops, confirmedStops: proof.playbackStops, reports: socket.sent.filter(event => event.type === 'interrupt') };
+  });
+  expect(evidence).toEqual({
+    tentativeStops: 0, confirmedStops: 1, reports: [{ type: 'interrupt', playedMs: 0, playbackSegment: 'address-read-back' }],
+  });
 });
 
 for (const [width, height] of [[320, 568], [390, 844], [820, 1180]] as const) {

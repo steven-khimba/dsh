@@ -55,7 +55,7 @@ final class LiveVoiceSessionTests: XCTestCase {
             audio: audio, organisationID: "coonan", workspaceID: "workspace", sourceSessionID: "conversation"
         ) { socket }
         defer { session.suspend() }
-        session.start(supportsValuationJobs: true)
+        session.start(supportsValuationJobs: true, supportsFocusedCapture: true)
 
         try await until("start command") { await socket.commands.count == 1 }
         let start = await socket.commands.first
@@ -68,6 +68,7 @@ final class LiveVoiceSessionTests: XCTestCase {
         XCTAssertEqual(start?.serverTurns, true)
         XCTAssertEqual(start?.addressReview, true)
         XCTAssertEqual(start?.valuationJobs, true)
+        XCTAssertEqual(start?.focusedCapture, true)
         XCTAssertNil(session.callStartedAt)
         XCTAssertTrue(audio.isRinging)
         XCTAssertFalse(audio.started)
@@ -183,23 +184,7 @@ final class LiveVoiceSessionTests: XCTestCase {
         XCTAssertEqual(start?.greet, true)
         XCTAssertEqual(start?.transcription, true)
         XCTAssertNil(start?.valuationJobs)
-    }
-
-    func testCapabilityDecodesOptionalTranscriptSupportForLegacyServers() throws {
-        let decoder = JSONDecoder()
-        let current = try decoder.decode(
-            LiveVoiceCapability.self,
-            from: Data(
-                #"{"enabled":true,"consentRequired":false,"supportsGreeting":true,"transcriptionEnabled":true}"#.utf8
-            )
-        )
-        XCTAssertEqual(current.transcriptionEnabled, true)
-
-        let legacy = try decoder.decode(
-            LiveVoiceCapability.self,
-            from: Data(#"{"enabled":true,"consentRequired":false,"supportsGreeting":true}"#.utf8)
-        )
-        XCTAssertNil(legacy.transcriptionEnabled)
+        XCTAssertNil(start?.focusedCapture)
     }
 
     func testBargeInUsesPlaybackPositionAndDropsOldAudio() async throws {

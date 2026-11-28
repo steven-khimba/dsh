@@ -116,10 +116,12 @@ struct LiveVoiceView: View {
 
     private var idlePrivacyMessage: String {
         if case .ready(let capability) = privacy, capability.transcriptionEnabled == true {
-            return "Your spoken exchange is transcribed and saved privately in Reagent. "
+            return "Speech-to-text helps Reagent understand and recover Eircodes. "
+                + "Saving is enabled, so your spoken exchange is transcribed and saved privately in Reagent. "
                 + "The audio remains temporary. You can review or delete the transcript like a conversation."
         }
-        return "Talk to Reagent and hear replies. Voice is temporary. Saved work stays in Reagent."
+        return "Speech-to-text helps Reagent understand and recover Eircodes during the call. "
+            + "It stays temporary unless saving is enabled, and audio remains temporary. Saved work stays in Reagent."
     }
 
     private var headline: String {
@@ -145,7 +147,7 @@ struct LiveVoiceView: View {
             Button {
                 let origin = session.state == .failed
                     ? LiveVoiceGreetingLatencyOrigin.retry : .explicitCall
-                session.start(capability: capability, greetingLatencyOrigin: origin)
+                access.startPresentedCall(session, capability: capability, greetingLatencyOrigin: origin)
             } label: {
                 Label(session.state == .failed ? "Try again" : "Call Reagent", systemImage: "phone")
                     .frame(minHeight: OfficeTheme.minimumTarget)
@@ -202,8 +204,8 @@ struct LiveVoiceView: View {
                     privacy = .failed
                 }
             } else {
+                session.cancelGreetingLatency()
                 privacy = .ready(capability)
-                access.startPresentedCall(session, capability: capability)
             }
         } catch {
             session.cancelGreetingLatency()
@@ -237,7 +239,9 @@ private extension LiveVoiceView {
             GeometryReader { geometry in
                 ScrollView {
                     VStack(spacing: 22) {
-                        if let review = session.addressReview, session.state != .ending {
+                        if session.eircodeRecovery != nil, session.state != .ending {
+                            LiveVoiceEircodeRecoveryView(session: session)
+                        } else if let review = session.addressReview, session.state != .ending {
                             addressReview(review)
                         } else if let job = session.valuationJob {
                             compactStatus

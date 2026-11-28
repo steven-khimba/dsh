@@ -82,7 +82,7 @@ describe('live voice Realtime protocol', () => {
     expect(instructions).toContain('put the complete candidate in eircode, even if it sounds malformed');
     expect(instructions).toContain('Preserve every character heard, including extra characters');
     expect(instructions).toContain('send eircode alone to get the address before asking intake questions');
-    expect(instructions).toContain('Look up a valid Eircode without reading it back');
+    expect(instructions).toContain('It may need the caller to confirm a spelling before it looks up the address.');
     expect(instructions).toContain('Read the returned address immediately.');
     expect(instructions).toContain('wait for the caller to confirm it before continuing');
     expect(instructions).toContain('use ask_reagent_workspace to check authorised saved chat context');

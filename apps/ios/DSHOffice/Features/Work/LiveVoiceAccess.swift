@@ -8,6 +8,7 @@ struct LiveVoiceCapability: Decodable, Sendable {
     let transcriptionEnabled: Bool?
     let valuationJobs: Bool?
     let valuationLiveActivities: Bool?
+    let focusedCaptureEnabled: Bool?
 
     static let path = "/api/mobile/v1/workspace/live-voice"
 
@@ -100,10 +101,14 @@ final class LiveVoiceAccess {
         presentation = Presentation(content: .call(session))
     }
 
-    func startPresentedCall(_ session: LiveVoiceSession, capability: LiveVoiceCapability) {
-        guard presentation?.session === session, presentation?.callPending == true else { return }
+    func startPresentedCall(
+        _ session: LiveVoiceSession, capability: LiveVoiceCapability,
+        greetingLatencyOrigin: LiveVoiceGreetingLatencyOrigin? = nil
+    ) {
+        guard presentation?.session === session,
+              presentation?.callPending == true || session.state == .failed else { return }
         presentation?.callPending = false
-        session.start(capability: capability)
+        session.start(capability: capability, greetingLatencyOrigin: greetingLatencyOrigin)
     }
 
     func completePresentedCall(_ session: LiveVoiceSession) {
@@ -135,7 +140,8 @@ extension LiveVoiceSession {
         start(
             expectGreeting: capability.supportsGreeting == true,
             saveTranscript: capability.transcriptionEnabled == true,
-            supportsValuationJobs: capability.valuationJobs == true
+            supportsValuationJobs: capability.valuationJobs == true,
+            supportsFocusedCapture: capability.focusedCaptureEnabled == true
         )
     }
 }

@@ -9,6 +9,7 @@ export interface LiveVoiceTranscriptEntry {
 }
 
 export interface LiveVoiceTranscriptSink {
+  readonly sessionId?: string;
   write(entry: LiveVoiceTranscriptEntry): Promise<void>;
   finish(result: { status: 'complete' | 'incomplete'; reason?: string }): Promise<void>;
 }

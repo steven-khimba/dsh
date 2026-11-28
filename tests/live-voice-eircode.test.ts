@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { propertyPriceRegisterSourceUrl } from '../apps/gateway/src/property-price-register-snapshot.js';
 import { activeTurn, baseConnection } from './live-voice-gateway-fixture.js';
 
+const asr = (itemId: string, text: string) => JSON.stringify({
+  type: 'conversation.item.input_audio_transcription.completed', item_id: itemId, content_index: 0, transcript: text,
+});
+
 describe('live voice Eircode address confirmation', () => {
   const workspaceDone = (args: Record<string, unknown>) => JSON.stringify({
     type: 'response.done', response: { id: 'response-one', status: 'completed', output: [{
@@ -18,10 +22,12 @@ describe('live voice Eircode address confirmation', () => {
     { eircode: 'W910Y04D', request: 'Check if the earlier valuation finished.' },
     { eircode: 'W91YBBB', request: 'Look up this property address.' },
     { request: 'Check the previous valuation at Eircode W910Y04D.' },
-  ])('asks only for the suffix when the routing key was clear', args => {
+  ])('asks only for the suffix when the routing key was clear', async args => {
     const send = vi.fn();
     const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }), send });
+    connection.receiveProvider(asr('user-one', 'W nine one'));
     connection.receiveProvider(workspaceDone(args));
+    await connection.activeTurn.toolWork;
     const output = JSON.parse(provider.send.mock.calls[0]![0]);
     expect(JSON.parse(output.item.output)).toMatchObject({
       eircodeCorrection: 'I heard W 9 1. Could you repeat the last four characters, one at a time?',
@@ -42,15 +48,16 @@ describe('live voice Eircode address confirmation', () => {
       })),
     }));
     connection.options.env = { FILES: { get: vi.fn(async () => null) }, DB: { prepare: vi.fn(() => ({ bind })) } };
+    connection.receiveProvider(asr('user-one', 'W nine one Y zero four D for Delta'));
     connection.receiveProvider(workspaceDone(args));
     await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(2));
     const output = JSON.parse(provider.send.mock.calls[0]![0]);
-    expect(JSON.parse(output.item.output)).toEqual({
+    expect(JSON.parse(output.item.output)).toMatchObject({
       validatedEircode: 'W91 Y04D', verifiedAddress: '12 Example Road, Kildare',
     });
     const { instructions } = JSON.parse(provider.send.mock.calls[1]![0]).response;
-    expect(instructions).toContain('immediately read the address as returned and ask “Is that the property?”');
-    expect(instructions).toContain('Keep validatedEircode in context without reading it aloud');
+    expect(instructions).toContain('The address I found is 12 Example Road, Kildare. Is that the correct property?');
+    expect(instructions).not.toContain('W91 Y04D');
     expect(bind.mock.calls[0]?.[0]).toBe('W91Y04D');
     expect(browser.send).not.toHaveBeenCalledWith(expect.stringContaining('address_review'));
     expect(runtime.turn).not.toHaveBeenCalled();
@@ -66,11 +73,12 @@ describe('live voice Eircode address confirmation', () => {
       })).body,
     }));
     connection.options.env = { FILES: { get } };
+    connection.receiveProvider(asr('user-one', 'W91 Y040'));
     connection.receiveProvider(workspaceDone({ eircode: 'W91 YO40', request: 'Prepare a valuation.' }));
     await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(2));
     const output = JSON.parse(provider.send.mock.calls[0]![0]);
-    expect(JSON.parse(output.item.output)).toEqual({ validatedEircode: 'W91 Y040', addressLookupStatus: 'no_match' });
-    expect(JSON.parse(provider.send.mock.calls[1]![0]).response.instructions).toContain('say you couldn’t confirm the address and ask for the property address');
+    expect(JSON.parse(output.item.output)).toMatchObject({ validatedEircode: 'W91 Y040', addressLookupStatus: 'no_match' });
+    expect(JSON.parse(provider.send.mock.calls[1]![0]).response.instructions).toContain('What’s the full street address of the property?');
     expect(get).toHaveBeenCalledOnce();
     expect(runtime.turn).not.toHaveBeenCalled();
     clearTimeout(connection.activeTurn?.responseTimer);
@@ -82,14 +90,15 @@ describe('live voice Eircode address confirmation', () => {
       const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }) });
       const get = vi.fn(() => new Promise(() => {}));
       connection.options.env = { FILES: { get } };
+      connection.receiveProvider(asr('user-one', 'W91 Y04D'));
       connection.receiveProvider(workspaceDone({ eircode: 'W91 Y04D' }));
       await vi.advanceTimersByTimeAsync(2_999);
       expect(get).toHaveBeenCalledOnce();
       expect(provider.send).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       const output = JSON.parse(provider.send.mock.calls[0]![0]);
-      expect(JSON.parse(output.item.output)).toEqual({ validatedEircode: 'W91 Y04D', addressLookupStatus: 'timed_out' });
-      expect(JSON.parse(provider.send.mock.calls[1]![0]).response.instructions).toContain('ask for the property address');
+      expect(JSON.parse(output.item.output)).toMatchObject({ validatedEircode: 'W91 Y04D', addressLookupStatus: 'timed_out' });
+      expect(JSON.parse(provider.send.mock.calls[1]![0]).response.instructions).toContain('What’s the full street address of the property?');
       expect(runtime.turn).not.toHaveBeenCalled();
       clearTimeout(connection.activeTurn?.responseTimer);
     } finally {
@@ -101,6 +110,7 @@ describe('live voice Eircode address confirmation', () => {
     const { connection, provider } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }) });
     const get = vi.fn(() => new Promise(() => {}));
     connection.options.env = { FILES: { get } };
+    connection.receiveProvider(asr('user-one', 'W91 Y04D'));
     connection.receiveProvider(workspaceDone({ eircode: 'W91 Y04D' }));
     await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
     const turn = connection.activeTurn;
@@ -115,14 +125,79 @@ describe('live voice Eircode address confirmation', () => {
 
   it('passes the checked Eircode to the workspace for follow-up work', async () => {
     const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }) });
-    connection.lastCheckedProperty = { eircode: 'W91 Y04D' };
+    connection.confirmedProperty = { eircode: 'W91 Y04D', address };
     runtime.turn.mockResolvedValue({ text: 'A verified result.' });
+    connection.receiveProvider(asr('user-one', 'Please prepare the valuation.'));
     connection.receiveProvider(workspaceDone({ eircode: 'W91 YO4D', request: 'Prepare a valuation.' }));
+    await connection.activeTurn.toolWork;
     expect(runtime.turn).toHaveBeenCalledExactlyOnceWith({
       voiceId: 'voice-test', turnId: 'commit-one', text: 'Eircode: W91 Y04D. Prepare a valuation.',
     });
     await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(2));
     clearTimeout(connection.activeTurn?.responseTimer);
+  });
+
+  it('recovers the final letter from the same audio item when the model drops it', async () => {
+    const { connection, provider, runtime } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }) });
+    const database = addressDatabase();
+    connection.options.env = { FILES: { get: vi.fn(async () => null) }, DB: database };
+    connection.receiveProvider(workspaceDone({ eircode: 'W91 Y04' }));
+    connection.receiveProvider(asr('other-item', 'W91 Y040'));
+    connection.receiveProvider(asr('user-one', 'W nine one Y zero four D for Delta'));
+    await connection.activeTurn.toolWork;
+    expect(database.prepare).toHaveBeenCalledOnce();
+    const output = JSON.parse(provider.send.mock.calls[0]![0]);
+    expect(JSON.parse(output.item.output)).toMatchObject({ verifiedAddress: address, validatedEircode: 'W91 Y04D' });
+    expect(runtime.turn).not.toHaveBeenCalled();
+    await connection.close(false);
+  });
+
+  it('requires a model-only read-back and ignores a transcript that arrives after the decision', async () => {
+    vi.useFakeTimers();
+    try {
+      const { connection, provider } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }) });
+      const database = addressDatabase();
+      connection.options.env = { FILES: { get: vi.fn(async () => null) }, DB: database };
+      connection.receiveProvider(workspaceDone({ eircode: 'W91 Y04D' }));
+      await vi.advanceTimersByTimeAsync(400);
+      expect(JSON.parse(provider.send.mock.calls[1]![0]).response.instructions).toContain('Is that the correct Eircode?');
+      connection.receiveProvider(asr('user-one', 'W91 Y040'));
+      expect(database.prepare).not.toHaveBeenCalled();
+      await connection.close(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('leaves the verified address unset when credible complete candidates disagree', async () => {
+    const { connection, provider } = baseConnection({ activeTurn: activeTurn({ responseId: 'response-one' }) });
+    const database = addressDatabase();
+    connection.options.env = { FILES: { get: vi.fn(async () => null) }, DB: database };
+    connection.receiveProvider(asr('user-one', 'W91 Y04D'));
+    connection.receiveProvider(workspaceDone({ eircode: 'W91 Y040' }));
+    await connection.activeTurn.toolWork;
+    expect(JSON.parse(provider.send.mock.calls[1]![0]).response.instructions).toContain('the last character');
+    expect(database.prepare).not.toHaveBeenCalled();
+    expect(connection.confirmedProperty).toBeUndefined();
+    await connection.close(false);
+  });
+
+  it('accepts only one typed Eircode for the current offer and ignores an earlier intake', async () => {
+    const { browser, connection, runtime } = baseConnection({ supportsFocusedCapture: true, serverTurns: true });
+    const database = addressDatabase();
+    connection.options.env = { FILES: { get: vi.fn(async () => null) }, DB: database };
+    const old = connection.startPropertyIntake();
+    const intake = connection.startPropertyIntake();
+    intake.tool('one', 'W91Y04', undefined);
+    intake.tool('two', 'W91Y04', undefined);
+    expect(browser.send).toHaveBeenCalledWith(JSON.stringify({ type: 'eircode_recovery', intakeId: intake.id, available: true }));
+    const submit = (intakeId: string) => connection.receive({ data: JSON.stringify({ type: 'eircode_submit', intakeId, eircode: 'W91 Y04D' }) });
+    await submit(old.id);
+    expect(database.prepare).not.toHaveBeenCalled();
+    await Promise.all([submit(intake.id), submit(intake.id)]);
+    await vi.waitFor(() => expect(connection.lastCheckedProperty?.eircode).toBe('W91 Y04D'));
+    expect(database.prepare).toHaveBeenCalledOnce();
+    expect(connection.confirmedProperty).toBeUndefined();
+    expect(runtime.turn).not.toHaveBeenCalled();
+    await connection.close(false);
   });
 
   async function addressReviewCall() {
@@ -137,6 +212,7 @@ describe('live voice Eircode address confirmation', () => {
     const pressAddress = (id: string, choice: 'confirm' | 'correct') => connection.receive({
       data: JSON.stringify({ type: 'address_choice', addressReviewId: id, addressChoice: choice }),
     });
+    connection.receiveProvider(asr('user-one', 'W91 Y04D'));
     connection.receiveProvider(workspaceDone({ eircode: 'W91 Y04D', request: 'Prepare a valuation.' }));
     await vi.waitFor(() => expect(clientEvents()).toContainEqual({
       type: 'address_review', addressReview: { id: expect.any(String), address },
@@ -145,7 +221,7 @@ describe('live voice Eircode address confirmation', () => {
     const workflowResult = readMessages().find(message => message.item?.type === 'function_call_output');
     expect(JSON.parse(workflowResult.item.output)).toMatchObject({ verifiedAddress: address, addressReviewOnScreen: true });
     const previous = readMessages().find(message => message.type === 'response.create');
-    expect(previous.response.instructions).toContain('the caller can answer aloud or use the controls on screen');
+    expect(previous.response.instructions).toContain('Is that the correct property?');
     const finishPrevious = () => {
       connection.receiveProvider(JSON.stringify({
         type: 'response.created', response: { id: 'follow-up', metadata: previous.response.metadata },
@@ -178,6 +254,7 @@ describe('live voice Eircode address confirmation', () => {
       speaker: 'user', text: '[Confirmed address on screen]', phase: 'complete',
     }));
     finishPrevious();
+    await vi.waitFor(() => expect(connection.confirmedProperty?.eircode).toBe('W91 Y04D'));
     const followUps = readMessages().filter(message => message.type === 'response.create');
     expect(followUps).toHaveLength(2);
     expect(followUps[1].response.input).toEqual(expect.arrayContaining([
@@ -201,12 +278,16 @@ describe('live voice Eircode address confirmation', () => {
     clearTimeout(connection.activeTurn?.responseTimer);
   });
 
-  it('closes the card when the caller speaks and ignores a delayed tap', async () => {
+  it('keeps the card during unrelated speech and ignores a tap while speech is in progress', async () => {
     const { connection, id, clientEvents, readMessages, pressAddress, finishPrevious } = await addressReviewCall();
     finishPrevious();
     connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.speech_started', item_id: 'voice-confirmation' }));
     await pressAddress(id, 'confirm');
-    expect(clientEvents().filter(event => event.type === 'address_review_closed')).toHaveLength(1);
+    connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.speech_stopped', item_id: 'voice-confirmation' }));
+    connection.receiveProvider(asr('voice-confirmation', 'Could you turn the radio down?'));
+    connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'voice-confirmation' }));
+    await connection.scopedCommits;
+    expect(clientEvents().filter(event => event.type === 'address_review_closed')).toHaveLength(0);
     expect(readMessages().some(message => message.item?.role === 'user')).toBe(false);
     clearTimeout(connection.playbackReportTimer);
   });

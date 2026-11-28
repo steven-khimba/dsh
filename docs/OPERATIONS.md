@@ -281,6 +281,21 @@ two more minutes to settle, subject to continued workspace access. Run
 `npm run test:live-voice` for the synthetic Harness integration proof and the
 live voice Playwright spec for the browser control flow.
 
+After a gateway release, verify the authenticated browser and native WebSocket
+upgrades have the expected `X-Office-Live-Voice-Owner-Release` header. Close
+the sockets without sending `start`. This checks the actual workspace handler
+without contacting the speech provider. During a deferred Durable Object
+update, a version mismatch returns a retryable `503`. Existing calls can
+finish on their current handler.
+
+Review the next 20 ordinary pilot calls before widening `liveVoiceOrganisations`.
+Use `live_voice_release_mismatch`, `live_voice_eircode_recovery`,
+`live_voice_turn_timing` and `live_voice_transcript_status` to check version
+agreement, recovery, speech-end-to-audio timing and saved transcript
+finalisation. A wrong property confirmation, duplicate job or stale admission
+requires removing the affected organisations from the pilot and deploying the
+gateway directly. Keep the last verified compatible Worker version for rollback.
+
 Use synthetic audio and local provider fixtures for release testing.
 Cover microphone permission, interruption, backgrounding and Bluetooth where
 the local fixture supports device playback. Verify transcript disclosure,

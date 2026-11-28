@@ -5,6 +5,10 @@ import { nativeVoiceAIAllowed } from './native-ai.js';
 import { nativeError } from './native-errors.js';
 import { nativeTokenPattern } from './native-sessions.js';
 import { applePushConfiguration } from './native-valuation-live-activity.js';
+import {
+  liveVoiceOwnerMatches, liveVoiceOwnerReleaseHeader, liveVoiceReleaseRequired,
+  liveVoiceRetryAfterSeconds, logLiveVoiceReleaseMismatch, stampLiveVoiceIngress,
+} from './live-voice-admission.js';
 import type { AppBindings, Env, NativePrincipal } from './types.js';
 
 const internalOrigin = 'https://office.internal';
@@ -30,10 +34,18 @@ export function nativeLiveVoiceAuthority(request: Request) {
   return { workspaceId, sessionHash, accessHash };
 }
 
-function ownerUpgrade(workspaceId: string, principal: NativePrincipal): Request {
+function ownerUpgrade(workspaceId: string, principal: NativePrincipal, env: Env): { request: Request; expectedRelease?: string } {
   const url = new URL(internalPath, internalOrigin);
   url.searchParams.set('expectedWorkspaceId', workspaceId);
-  return new Request(url, { headers: { Upgrade: 'websocket', [sessionHeader]: principal.sessionHash, [accessHeader]: principal.accessHash } });
+  const headers = new Headers({ Upgrade: 'websocket', [sessionHeader]: principal.sessionHash, [accessHeader]: principal.accessHash });
+  const expectedRelease = stampLiveVoiceIngress(headers, env);
+  return { request: new Request(url, { headers }), expectedRelease };
+}
+
+function updating(): Response {
+  const response = nativeError(503, 'Live voice is updating. Please retry shortly.', 'voice_updating');
+  response.headers.set('Retry-After', String(liveVoiceRetryAfterSeconds));
+  return response;
 }
 
 export function nativeLiveVoiceConsentRequired(): Response {
@@ -62,7 +74,7 @@ export function nativeLiveVoiceRoute(upgrade: boolean): Handler<AppBindings> {
     const enabled = liveVoiceEnabled(c.env, workspace.organisation_id);
     const consentRequired = enabled && !await nativeVoiceAIAllowed(c.env, principal.userId);
     if (!upgrade) return c.json({ enabled, consentRequired,
-      ...(enabled ? { supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true,
+      ...(enabled ? { supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true, focusedCaptureEnabled: true,
         ...(applePushConfiguration(c.env) ? { valuationLiveActivities: true } : {}) } : {}) },
     200, { 'Cache-Control': 'no-store' });
     if (!enabled) return nativeError(404, 'Live voice is unavailable');
@@ -70,9 +82,19 @@ export function nativeLiveVoiceRoute(upgrade: boolean): Handler<AppBindings> {
     if (c.req.method !== 'GET' || c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {
       return nativeError(426, 'A WebSocket connection is required', 'websocket_required');
     }
+    const owner = ownerUpgrade(workspace.id, principal, c.env);
+    if (liveVoiceReleaseRequired(c.env) && !owner.expectedRelease) {
+      logLiveVoiceReleaseMismatch('ingress', owner.expectedRelease);
+      return updating();
+    }
     const stub = c.env.WORKSPACES.getByName(workspace.id);
     await stub.initialise(workspace.id);
     // Only Durable Object fetch can carry the upgraded socket back to the device.
-    return stub.fetch(ownerUpgrade(workspace.id, principal));
+    const response = await stub.fetch(owner.request);
+    if (!response.webSocket || liveVoiceOwnerMatches(response, owner.expectedRelease)) return response;
+    logLiveVoiceReleaseMismatch('ingress', owner.expectedRelease, response.headers.get(liveVoiceOwnerReleaseHeader));
+    try { response.webSocket.close(1012, 'Live voice is updating'); }
+    catch { console.warn(JSON.stringify({ event: 'live_voice_stale_socket_close_failed', surface: 'ios' })); }
+    return updating();
   };
 }

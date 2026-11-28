@@ -37,6 +37,7 @@ const clientEvent = z.discriminatedUnion('type', [
     serverTurns: z.literal(true).optional(),
     addressReview: z.literal(true).optional(),
     valuationJobs: z.literal(true).optional(),
+    focusedCapture: z.literal(true).optional(),
   }).strict(),
   z.object({ type: z.literal('commit') }).strict(),
   z.object({
@@ -54,6 +55,9 @@ const clientEvent = z.discriminatedUnion('type', [
       answer => answer.selected.length > 0 || answer.custom !== undefined,
     )).min(1).max(3),
   }),
+  z.strictObject({ type: z.literal('focus_capture'), intakeId: z.uuid(), action: z.enum(['begin', 'end', 'cancel']) }),
+  z.strictObject({ type: z.literal('eircode_submit'), intakeId: z.uuid(), eircode: z.string().trim().min(1).max(32) }),
+  z.strictObject({ type: z.literal('eircode_recovery_decline'), intakeId: z.uuid() }),
   z.object({ type: z.literal('end') }).strict(),
   z.object({ type: z.literal('stop') }).strict(),
 ]);
@@ -66,11 +70,15 @@ export type LiveVoiceEvent = {
   text?: string;
   playbackTiming?: true;
   serverTurns?: true;
+  focusedCapture?: true;
   playbackSegment?: string;
   handoffs?: RuntimeReply['handoffs'];
   workspacePending?: boolean;
   activitySound?: boolean;
 } | { type: 'address_review'; addressReview: AddressReview }
+  | { type: 'property_intake'; active: boolean }
+  | { type: 'eircode_recovery'; intakeId: string; available: boolean }
+  | { type: 'focus_capture'; intakeId: string; state: 'capturing' | 'idle' | 'unavailable' }
   | { type: 'valuation_job'; valuationJob: VoiceValuationJob }
   | { type: 'valuation_answer_result'; conversationId: string; batchId: string; accepted: boolean; message?: string };
 
@@ -111,7 +119,7 @@ export function buildAddressChoiceTurn(choice: AddressChoiceEvent['addressChoice
   const id = 'item_' + crypto.randomUUID().replaceAll('-', '').slice(0, 20);
   const commit: PendingCommit = {
     id, startedAt: Date.now(), index, acknowledged: Promise.resolve(), acknowledge() {},
-    ...(choice === 'correct' ? { addressCorrection: true } : {}),
+    ...(choice === 'correct' ? { addressCorrection: true } : { addressConfirmed: true }),
   };
   return {
     commit,
@@ -148,6 +156,12 @@ export function encodeAudio(bytes: ArrayBuffer): string {
 export type PendingCommit = {
   id: string; startedAt: number; index: number; interrupted?: boolean;
   addressCorrection?: true;
+  addressConfirmed?: true;
+  speechEndedAt?: number;
+  typedEircode?: string;
+  eircodeIntakeId?: string;
+  eircodeReply?: string;
+  addressFallback?: true;
   acknowledged: Promise<void>; acknowledge(): void;
 };
 export type AcceptedTurn = PendingCommit & { itemId: string; acceptedAt: number };

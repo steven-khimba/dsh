@@ -21,6 +21,7 @@ capability:
                 consentRequired: { type: boolean }
                 supportsGreeting: { type: boolean, description: Native sessions can request a spoken opening greeting. }
                 transcriptionEnabled: { type: boolean, description: Native sessions can request a saved call transcript. }
+                focusedCaptureEnabled: { type: boolean, description: Native sessions can request focused Eircode capture. }
                 valuationJobs: { type: boolean, description: Native sessions can launch saved valuation jobs. }
                 valuationLiveActivities: { type: boolean, description: The gateway can send opted-in valuation updates through APNs. }
       default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
@@ -46,6 +47,24 @@ session:
       and send interrupt with any available playback timing. The provider
       commits each utterance. Legacy clients send commit and interrupt
       themselves.
+
+      During Eircode intake, the gateway uses temporary speech-to-text to
+      reconcile characters from the same committed audio item. The gateway
+      waits for relevant speech before interrupting an in-progress reply.
+      Transcription evidence is kept for the call. Saving the conversation
+      requires the existing separate transcript option.
+
+      When the capability advertises focusedCaptureEnabled, clients with
+      serverTurns may include focusedCapture set to true in
+      start and check that ready echoes it. An eircode_recovery event with
+      available true identifies the intakeId eligible for focused capture or
+      typed entry. Send focus_capture with that intakeId and action begin,
+      wait for focus_capture state capturing, then stream audio while the
+      control is active. Send end to commit it once or cancel to discard it.
+      The gateway reports idle when hands-free input has been restored, and
+      unavailable when typed entry is needed. Send eircode_submit with the
+      intakeId and eircode, or eircode_recovery_decline to supply a street
+      address instead. Dismiss the controls when available becomes false.
 
       For accepted workspace work, working events report workspacePending.
       The optional activitySound flag enables local waiting audio after a
@@ -95,11 +114,17 @@ session:
       - { $ref: '#/expectedWorkspace' }
       - { name: Upgrade, in: header, required: true, schema: { const: websocket } }
     responses:
-      '101': { description: Opened a temporary live voice connection }
+      '101':
+        description: Opened a temporary live voice connection
+        headers:
+          X-Office-Live-Voice-Owner-Release:
+            description: Release running inside the workspace call handler.
+            schema: { type: string }
       '403': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
       '404': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
       '409': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
       '426': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      '503': { description: The voice handler is updating. Retry after the supplied delay. }
       default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
 
 expectedWorkspace:

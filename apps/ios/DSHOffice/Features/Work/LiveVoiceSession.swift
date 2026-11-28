@@ -12,15 +12,16 @@ final class LiveVoiceSession {
         case unavailable, requested, ready
     }
 
-    private let audio: any LiveVoiceAudioServing
+    let audio: any LiveVoiceAudioServing
     private let openSocket: @MainActor () async throws -> any LiveVoiceSocket
     private let startCommand: LiveVoiceCommand
     @ObservationIgnored private var reader: Task<Void, Never>?
     @ObservationIgnored private var writer: Task<Void, Never>?
     @ObservationIgnored private var timeout: Task<Void, Never>?
+    @ObservationIgnored var focusedCaptureTimeout: Task<Void, Never>?
     @ObservationIgnored private var socket: (any LiveVoiceSocket)?
-    @ObservationIgnored private var attempt: UUID?
-    @ObservationIgnored private var frames: [URLSessionWebSocketTask.Message] = []
+    @ObservationIgnored var attempt: UUID?
+    @ObservationIgnored var frames: [URLSessionWebSocketTask.Message] = []
     private var providerSpeechActive = false
     private var addressChoicePending = false
     @ObservationIgnored private var playbackTiming = false
@@ -32,18 +33,20 @@ final class LiveVoiceSession {
     @ObservationIgnored private var eventFailure: String?
     @ObservationIgnored private var workspacePending = false
     @ObservationIgnored private var activitySound: Bool?
+    @ObservationIgnored private var requestsFocusedCapture = false
 
     private(set) var state = State.idle
-    private(set) var message: String?
+    var message: String?
     private(set) var handoffs: [LiveVoiceHandoff] = []
-    private(set) var outputRoute = LiveVoiceOutputRoute.speaker
+    var outputRoute = LiveVoiceOutputRoute.speaker
     private(set) var activitySoundsEnabled = true
     private(set) var isPlayingReply = false
-    private(set) var isMicrophoneMuted = false
+    var isMicrophoneMuted = false
     private(set) var callStartedAt: Date?
     private(set) var addressReview: LiveVoiceAddressReview?
     private(set) var valuationJob: LiveVoiceValuationJob?
     private(set) var valuationAnswer = LiveVoiceValuationAnswerState()
+    var eircodeRecovery: EircodeRecovery?
 
     var canAnswerValuation: Bool {
         [.listening, .working, .speaking].contains(state) && valuationJob?.questions != nil
@@ -104,15 +107,20 @@ final class LiveVoiceSession {
         if attempt != nil { reset() }
     }
 
-    func start(expectGreeting: Bool = false, saveTranscript: Bool = false, supportsValuationJobs: Bool = false) {
+    func start(
+        expectGreeting: Bool = false, saveTranscript: Bool = false,
+        supportsValuationJobs: Bool = false, supportsFocusedCapture: Bool = false
+    ) {
         guard !isActive else { return }
         let id = UUID()
         attempt = id
         greeting = expectGreeting ? .requested : .unavailable
         requestsTranscription = saveTranscript
         requestsValuationJobs = supportsValuationJobs
+        requestsFocusedCapture = supportsFocusedCapture
         valuationJob = nil
         valuationAnswer = LiveVoiceValuationAnswerState()
+        eircodeRecovery = nil
         handoffs.removeAll()
         message = nil
         state = .connecting
@@ -159,41 +167,10 @@ final class LiveVoiceSession {
         state = .idle
     }
 
-    func dismiss() {
-        guard !isActive else { return }
-        suspend()
-    }
-
-    func selectOutputRoute(_ route: LiveVoiceOutputRoute) {
-        guard route != .external else { return }
-        do {
-            try audio.setOutputRoute(route)
-            outputRoute = audio.outputRoute
-        } catch {
-            message = "The audio route could not be changed."
-        }
-    }
-
     func setActivitySoundsEnabled(_ enabled: Bool) {
         activitySoundsEnabled = enabled
         updateActivitySound()
     }
-
-    func setMicrophoneMuted(_ muted: Bool) {
-        guard isActive, state != .ending, muted != isMicrophoneMuted else { return }
-        isMicrophoneMuted = muted
-        audio.setMicrophoneMuted(muted)
-        if muted {
-            frames.removeAll { frame in
-                if case .data = frame { return true }
-                return false
-            }
-        }
-    }
-
-    func beginGreetingLatency(_ origin: LiveVoiceGreetingLatencyOrigin) { audio.beginGreetingLatency(origin) }
-
-    func cancelGreetingLatency() { audio.cancelGreetingLatency() }
 
     func chooseAddress(_ choice: LiveVoiceAddressChoice) {
         guard canChooseAddress, let id = attempt, let review = addressReview else { return }
@@ -224,6 +201,7 @@ final class LiveVoiceSession {
         if greeting == .requested { command.greet = true }
         if requestsTranscription { command.transcription = true }
         if requestsValuationJobs { command.valuationJobs = true }
+        if requestsFocusedCapture { command.focusedCapture = true }
         send(command, id: id)
         return true
     }
@@ -254,6 +232,8 @@ final class LiveVoiceSession {
         eventFailure = nil
         timeout?.cancel()
         timeout = nil
+        focusedCaptureTimeout?.cancel()
+        focusedCaptureTimeout = nil
         reader?.cancel()
         reader = nil
         writer?.cancel()
@@ -275,6 +255,7 @@ final class LiveVoiceSession {
         callStartedAt = nil
         addressReview = nil
         addressChoicePending = false
+        eircodeRecovery = nil
         greeting = .unavailable
         requestsTranscription = false
         requestsValuationJobs = false
@@ -301,7 +282,7 @@ final class LiveVoiceSession {
         scheduleTimeout(id, after: .seconds(130), message: "Live voice ended before the result could be confirmed.")
     }
 
-    private func send(_ command: LiveVoiceCommand, id: UUID) {
+    func send(_ command: LiveVoiceCommand, id: UUID) {
         guard let data = try? JSONEncoder().encode(command) else {
             finish(id, failure: "The live voice command could not be sent.")
             return
@@ -374,6 +355,10 @@ private extension LiveVoiceSession {
             valuationAnswer.update(job: valuationJob)
         case .valuationAnswerResult:
             valuationAnswer.accept(event)
+        case .eircodeRecovery:
+            updateEircodeRecovery(event)
+        case .focusCapture:
+            updateFocusedCapture(event)
         case .addressReview, .addressReviewClosed: updateAddressReview(event.addressReview)
         case .speaking where state == .connecting && greeting == .ready:
             audio.stopActivitySound()
@@ -512,6 +497,17 @@ private extension LiveVoiceSession {
     func input(_ pcm: Data, id: UUID) {
         guard attempt == id, [.listening, .working, .speaking].contains(state),
               !pcm.isEmpty, pcm.count <= 64 * 1_024, pcm.count.isMultiple(of: 2) else { return }
+        if let focus = eircodeRecovery?.state {
+            switch focus {
+            case .starting, .ending, .submitted, .unavailable, .declining:
+                return
+            case .offered:
+                break
+            case .capturing:
+                enqueue(.data(pcm), id: id)
+                return
+            }
+        }
         // Keep provider turn detection running with synthetic silence while the microphone is muted.
         enqueue(.data(isMicrophoneMuted ? Data(count: pcm.count) : pcm), id: id)
     }

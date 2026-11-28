@@ -41,7 +41,7 @@ describe('starting a saved valuation from live voice', () => {
   it('carries the exact Eircode for the read-back address into the saved valuation', async () => {
     const { connection, runtime } = baseConnection({
       activeTurn: activeTurn({ responseId: 'response-one' }), supportsValuationJobs: true,
-      lastCheckedProperty: { eircode: 'W91 Y04D', address: 'OAKFIELD HOUSE, NAAS' },
+      confirmedProperty: { eircode: 'W91 Y04D', address: 'OAKFIELD HOUSE, NAAS' },
     });
     const startValuation = vi.fn(async () => queued);
     Object.assign(runtime, { startValuation });

@@ -40,6 +40,9 @@ struct LiveVoiceCommand: Encodable {
         case start, interrupt, end
         case addressChoice = "address_choice"
         case valuationAnswer = "valuation_answer"
+        case focusCapture = "focus_capture"
+        case eircodeSubmit = "eircode_submit"
+        case eircodeRecoveryDecline = "eircode_recovery_decline"
     }
 
     let type: Kind
@@ -51,6 +54,7 @@ struct LiveVoiceCommand: Encodable {
     var serverTurns: Bool?
     var addressReview: Bool?
     var valuationJobs: Bool?
+    var focusedCapture: Bool?
     var addressReviewId: String?
     var addressChoice: LiveVoiceAddressChoice?
     var playedMs: Int?
@@ -59,6 +63,9 @@ struct LiveVoiceCommand: Encodable {
     var conversationId: String?
     var batchId: String?
     var answers: [LiveVoiceValuationAnswer]?
+    var intakeId: String?
+    var action: LiveVoiceFocusCaptureAction?
+    var eircode: String?
 }
 
 struct LiveVoiceServerEvent: Decodable {
@@ -70,12 +77,15 @@ struct LiveVoiceServerEvent: Decodable {
         case addressReviewClosed = "address_review_closed"
         case valuationJob = "valuation_job"
         case valuationAnswerResult = "valuation_answer_result"
+        case eircodeRecovery = "eircode_recovery"
+        case focusCapture = "focus_capture"
     }
 
     let type: Kind
     let final: Bool?
     let playbackTiming: Bool?
     let serverTurns: Bool?
+    let focusedCapture: Bool?
     let workspacePending: Bool?
     let activitySound: Bool?
     let playbackSegment: String?
@@ -85,13 +95,17 @@ struct LiveVoiceServerEvent: Decodable {
     let batchId: String?
     let accepted: Bool?
     let message: String?
+    let intakeId: String?
+    let available: Bool?
+    let focusCaptureState: LiveVoiceFocusCaptureServerState?
     private let text: String?
     private let rawHandoffs: [LiveVoiceHandoff.Wire]?
 
     enum CodingKeys: String, CodingKey {
-        case type, final, playbackTiming, serverTurns, workspacePending, activitySound, playbackSegment
+        case type, final, playbackTiming, serverTurns, focusedCapture, workspacePending, activitySound, playbackSegment
         case addressReview, valuationJob
-        case text, conversationId, batchId, accepted, message
+        case text, conversationId, batchId, accepted, message, intakeId, available
+        case focusCaptureState = "state"
         case rawHandoffs = "handoffs"
     }
 
@@ -119,8 +133,25 @@ struct LiveVoiceServerEvent: Decodable {
         if event.type == .valuationJob, event.valuationJob == nil { return nil }
         if event.type == .valuationAnswerResult,
            event.conversationId == nil || event.batchId == nil || event.accepted == nil { return nil }
+        if event.type == .eircodeRecovery,
+           !validIntakeID(event.intakeId) || event.available == nil { return nil }
+        if event.type == .focusCapture,
+           !validIntakeID(event.intakeId) || event.focusCaptureState == nil { return nil }
         return event
     }
+
+    private static func validIntakeID(_ value: String?) -> Bool {
+        guard let value else { return false }
+        return UUID(uuidString: value) != nil
+    }
+}
+
+enum LiveVoiceFocusCaptureAction: String, Encodable {
+    case begin, end, cancel
+}
+
+enum LiveVoiceFocusCaptureServerState: String, Decodable {
+    case capturing, idle, unavailable
 }
 
 enum LiveVoiceAddressChoice: String, Encodable {

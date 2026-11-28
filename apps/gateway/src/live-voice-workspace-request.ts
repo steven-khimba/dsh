@@ -10,13 +10,29 @@ const labelledCandidate = /\b(?:eircode|air[ \t]+code|postcode)(?: is)?[ \t:=]+(
 const workspaceToolInput = z.strictObject({
   request: z.string().trim().min(1).max(MAX_REQUEST_CHARS).optional(),
   eircode: z.string().trim().max(256).optional(),
-}).refine(value => value.request !== undefined || value.eircode !== undefined);
+  collectEircode: z.literal(true).optional(),
+}).refine(value => value.request !== undefined || value.eircode !== undefined || value.collectEircode === true);
+
+export function voiceWorkspaceEircodeCandidate(input: unknown): {
+  request?: string; candidate?: string; collectEircode: boolean;
+} {
+  const { request, eircode, collectEircode } = workspaceToolInput.parse(input);
+  const candidate = eircode ?? (request && labelledCandidate.exec(request)?.[1]);
+  return {
+    ...(request === undefined ? {} : { request }),
+    ...(candidate === undefined ? {} : { candidate }),
+    collectEircode: collectEircode === true,
+  };
+}
 
 export type WorkspaceRequestResult = { request: string } | { result: WorkspaceResult } | { eircode: string };
 
 export function prepareVoiceWorkspaceRequest(input: unknown, lastCheckedEircode: string | undefined): WorkspaceRequestResult {
-  const { request, eircode } = workspaceToolInput.parse(input);
-  const candidate = eircode ?? (request && labelledCandidate.exec(request)?.[1]);
+  const { request, candidate, collectEircode } = voiceWorkspaceEircodeCandidate(input);
+  const eircode = typeof input === 'object' && input !== null && 'eircode' in input;
+  if (candidate === undefined && request === undefined && collectEircode) {
+    return { result: { eircodeCorrection: 'Could you give me the Eircode one character at a time, starting with the first three?' } };
+  }
   if (candidate === undefined) return { request: normaliseVoiceWorkspaceRequest(request!) };
   const compact = normaliseEircodeInput(candidate);
   if (!compact) {
@@ -28,7 +44,7 @@ export function prepareVoiceWorkspaceRequest(input: unknown, lastCheckedEircode:
   }
   const formatted = `${compact.slice(0, 3)} ${compact.slice(3)}`;
   if (!request || formatted !== lastCheckedEircode) return { eircode: formatted };
-  if (eircode === undefined) return { request: normaliseVoiceWorkspaceRequest(request) };
+  if (!eircode) return { request: normaliseVoiceWorkspaceRequest(request) };
   const text = `Eircode: ${formatted}. ${normaliseVoiceWorkspaceRequest(request)}`;
   if (text.length > MAX_REQUEST_CHARS) throw new Error('Voice workspace request is too long');
   return { request: text };

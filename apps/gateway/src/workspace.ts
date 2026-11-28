@@ -578,7 +578,7 @@ export class Workspace extends WorkspacePropertyRuntime {
     this.deleteSchedules('wakeScheduledTask');
     this.deleteSchedules('drainTraceArchive');
     this.deleteSchedules('maintainTodoReceipts');
-    await this.clearNativeValuationLiveActivities();
+    await Promise.all([this.clearLiveVoiceTranscriptRecovery(), this.clearNativeValuationLiveActivities()]);
     await this.ctx.storage.delete(Workspace.todoMaintenanceKey);
     const owner = await this.env.DB.prepare('SELECT organisation_id FROM workspaces WHERE id=?').bind(workspaceId).first<{ organisation_id: string }>();
     if (!owner) throw new Error('Workspace deletion owner is unavailable');
