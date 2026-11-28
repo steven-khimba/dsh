@@ -62,9 +62,19 @@ test('mobile account Back follows the active marked page and rejects inactive re
   await expect(frame.getByRole('heading', { name: 'Edit Ada' })).toBeVisible();
   const cancel = frame.getByRole('button', { name: 'Cancel', exact: true });
   await expect(cancel).toBeVisible();
+  await frame.locator('body').evaluate(() => {
+    const proof = { received: false };
+    Object.assign(window, { mobileBackRequestProof: proof });
+    window.addEventListener('message', event => {
+      if (event.source === window.parent && event.origin === location.origin
+        && typeof event.data === 'object' && event.data !== null
+        && (event.data as { type?: unknown }).type === 'dsh-office:back') proof.received = true;
+    });
+  });
   await cancel.evaluate(element => { (element as HTMLButtonElement).disabled = true; });
   await expect.poll(() => page.evaluate(() => (window as unknown as { backProof: { available: boolean } }).backProof.available)).toBe(false);
   await send({ type: 'dsh-office:back' });
+  await expect.poll(() => frame.locator('body').evaluate(() => (window as unknown as { mobileBackRequestProof: { received: boolean } }).mobileBackRequestProof.received)).toBe(true);
   await expect(frame.getByRole('heading', { name: 'Edit Ada' })).toBeVisible();
   await cancel.evaluate(element => { (element as HTMLButtonElement).disabled = false; });
   await expect.poll(() => page.evaluate(() => (window as unknown as { backProof: { available: boolean } }).backProof.available)).toBe(true);

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { liveVoiceWorkflow, liveVoiceWorkflows } from '@dsh-office/hosted-office/live-voice-workflows';
-import { CHAT_HISTORY_VOICE_TOOL, greetingResponse, HANG_UP_VOICE_TOOL, NAVIGATION_VOICE_TOOL, parseRealtimeVoiceEvent, REALTIME_VOICE_URL, sessionUpdate, START_VALUATION_VOICE_TOOL, WORKSPACE_STATUS_VOICE_TOOL, WORKSPACE_VOICE_TOOL, type RealtimeVoiceEvent, type RealtimeVoiceOutput } from './live-voice-realtime.js';
+import { CHAT_HISTORY_VOICE_TOOL, greetingResponse, HANG_UP_VOICE_TOOL, NAVIGATION_VOICE_TOOL, parseRealtimeVoiceEvent, REALTIME_VOICE_URL, sendRealtimeToolOutput, sessionUpdate, START_VALUATION_VOICE_TOOL, WORKSPACE_STATUS_VOICE_TOOL, WORKSPACE_VOICE_TOOL, type RealtimeVoiceEvent, type RealtimeVoiceOutput } from './live-voice-realtime.js';
 import { configureVoiceProvider, openProviderSocket, providerFailureCode, voiceStartup } from './live-voice-startup.js';
 import { MAX_ACTIVE_MS, MAX_DRAIN_MS, IDLE_MS, AUTHORITY_MS, MAX_TURNS, MAX_COMMIT_ATTEMPTS, MAX_PENDING_COMMITS, MAX_SPEECH_BYTES, MAX_GREETING_BYTES, MAX_CONTEXT_ITEMS, MAX_PLAYBACK_SEGMENTS, PROVIDER_COMMIT_MS, PROVIDER_RESPONSE_IDLE_MS, PROVIDER_RESPONSE_MAX_MS, PROVIDER_WATCHDOG_REFRESH_MS, WORKSPACE_AUDIO_REPLY_CHARS, TRANSCRIPT_GRACE_MS, MAX_HANG_UP_PLAYBACK_MS, buildAddressChoiceTurn, encodeAudio, makeAddressReview, parseLiveVoiceClientEvent, validLiveVoiceAudioFrame, type AcceptedTurn, type ActiveGreeting, type ActiveTurn, type AddressChoiceEvent, type ClientEvent, type LiveVoiceConnectionOptions, type LiveVoiceEvent, type PendingCommit, type Playback, type TurnOutcome, type VoiceEndTrigger } from './live-voice-protocol.js';
 import { MAX_DAILY_ADMISSIONS } from './live-voice-admission.js';
@@ -583,7 +583,7 @@ export class LiveVoiceConnection {
       try { z.strictObject({}).parse(JSON.parse(tool.arguments)); }
       catch { return this.failTurn(turn); }
       turn.items.push(tool.itemId);
-      this.sendToolOutput(turn, tool.callId, { ...this.updates.status(), scope: 'current_call', notificationDelivery: 'unavailable' });
+      sendRealtimeToolOutput(this.provider, turn.items, tool.callId, { ...this.updates.status(), scope: 'current_call', notificationDelivery: 'unavailable' });
       turn.continuation = true;
       return this.createResponse(turn);
     }
@@ -615,7 +615,7 @@ export class LiveVoiceConnection {
   private hangUp(turn: ActiveTurn, tool: Extract<RealtimeVoiceOutput, { kind: 'tool' }>): void {
     try { z.strictObject({}).parse(JSON.parse(tool.arguments)); }
     catch { return this.failTurn(turn); }
-    this.sendToolOutput(turn, tool.callId, { status: 'ending' });
+    sendRealtimeToolOutput(this.provider, turn.items, tool.callId, { status: 'ending' });
     if (this.state === 'active') {
       const delay = Math.min(MAX_HANG_UP_PLAYBACK_MS, Math.max(0, (this.playbackUntil || 0) - Date.now() + 150));
       this.assistantHangUp = setTimeout(() => this.finish('assistant_hang_up'), delay);
@@ -688,7 +688,7 @@ export class LiveVoiceConnection {
       result.addressReviewOnScreen = true;
       this.send({ type: 'address_review', addressReview });
     }
-    this.sendToolOutput(turn, tool.callId, result);
+    sendRealtimeToolOutput(this.provider, turn.items, tool.callId, result);
     if (turn.interrupted || this.state !== 'active') return this.settleTurn(turn, turn.interrupted ? 'interrupted' : 'completed');
     turn.continuation = true;
     this.createResponse(turn);
@@ -705,15 +705,6 @@ export class LiveVoiceConnection {
       ...(reply.handoffs?.length ? { reviewOnScreen: true } : {}),
       ...(reply.handoffs?.some(handoff => 'taskPrompt' in handoff) ? { chatDraftReady: true } : {}),
     };
-  }
-
-  private sendToolOutput(turn: ActiveTurn, callId: string, result: Record<string, unknown>): void {
-    const resultId = 'item_' + crypto.randomUUID().replaceAll('-', '').slice(0, 20);
-    this.provider?.send(JSON.stringify({
-      type: 'conversation.item.create', event_id: crypto.randomUUID(),
-      item: { type: 'function_call_output', id: resultId, call_id: callId, output: JSON.stringify(result) },
-    }));
-    turn.items.push(resultId);
   }
 
   private providerError(event: Extract<RealtimeVoiceEvent, { type: 'error' }>): void {
@@ -829,12 +820,12 @@ export class LiveVoiceConnection {
     if (turn?.interrupted && turn.toolRoute === 'workspace' && turn.toolPending && turn.toolWork && turn.toolCallId) {
       if (turn.addressLookup) {
         turn.addressLookup.abort();
-        this.sendToolOutput(turn, turn.toolCallId, { status: 'interrupted' });
+        sendRealtimeToolOutput(this.provider, turn.items, turn.toolCallId, { status: 'interrupted' });
         return this.settleTurn(turn, 'interrupted');
       }
       // The accepted lookup may still offer a review link, while the provider
       // can answer the user's new question without waiting for the workspace.
-      this.sendToolOutput(turn, turn.toolCallId, { status: 'accepted_in_background', interrupted: true });
+      sendRealtimeToolOutput(this.provider, turn.items, turn.toolCallId, { status: 'accepted_in_background', interrupted: true });
       this.detachedToolWork.set(turn.id, turn.toolWork);
       return this.settleTurn(turn, 'interrupted');
     }

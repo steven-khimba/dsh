@@ -168,6 +168,14 @@ export function greetingResponse(commandId: string): Record<string, unknown> {
   };
 }
 
+export function sendRealtimeToolOutput(socket: WebSocket | undefined, items: string[], callId: string,
+  result: Record<string, unknown>): void {
+  const resultId = 'item_' + crypto.randomUUID().replaceAll('-', '').slice(0, 20);
+  socket?.send(JSON.stringify({ type: 'conversation.item.create', event_id: crypto.randomUUID(),
+    item: { type: 'function_call_output', id: resultId, call_id: callId, output: JSON.stringify(result) } }));
+  items.push(resultId);
+}
+
 export type RealtimeVoiceOutput =
   | { kind: 'audio'; itemId: string }
   | { kind: 'tool'; itemId: string; callId: string; name: string; arguments: string };
