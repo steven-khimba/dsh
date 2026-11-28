@@ -1,13 +1,17 @@
 import { z } from 'zod';
 import type { Env } from './types.js';
 
-type ModelEnv = Pick<Env, 'MODEL_PROVIDER' | 'DEEPSEEK_API_KEY' | 'DEEPSEEK_MODEL' | 'OPENROUTER_API_KEY' | 'OPENROUTER_MODEL'>;
+type ModelEnv = Pick<Env, 'MODEL_PROVIDER' | 'DEEPSEEK_API_KEY' | 'DEEPSEEK_MODEL'
+  | 'OPENROUTER_API_KEY' | 'OPENROUTER_MODEL' | 'OPENROUTER_REASONING_EFFORT'>;
+const reasoningEffort = z.enum(['low', 'medium', 'high', 'xhigh', 'max']);
+type ReasoningEffort = z.infer<typeof reasoningEffort>;
 
 export interface ModelConnection {
   provider: 'deepseek' | 'openrouter';
   endpoint: string;
   apiKey: string;
   upstreamModel: string;
+  reasoningEffort?: ReasoningEffort;
 }
 
 const nonBlank = (value: string | undefined): value is string => Boolean(value?.trim());
@@ -16,11 +20,14 @@ export function modelConnection(env: ModelEnv): ModelConnection | undefined {
   const provider = env.MODEL_PROVIDER?.trim() || 'deepseek';
   if (provider === 'openrouter') {
     if (!nonBlank(env.DEEPSEEK_MODEL) || !nonBlank(env.OPENROUTER_API_KEY) || !nonBlank(env.OPENROUTER_MODEL)) return undefined;
+    const effort = reasoningEffort.optional().safeParse(env.OPENROUTER_REASONING_EFFORT);
+    if (!effort.success) return undefined;
     return {
       provider,
       endpoint: 'https://openrouter.ai/api/v1/messages',
       apiKey: env.OPENROUTER_API_KEY,
       upstreamModel: env.OPENROUTER_MODEL,
+      ...(effort.data ? { reasoningEffort: effort.data } : {}),
     };
   }
   if (provider === 'deepseek' && nonBlank(env.DEEPSEEK_API_KEY) && nonBlank(env.DEEPSEEK_MODEL)) {
@@ -44,6 +51,7 @@ const MAX_OPENROUTER_OUTPUT_TEXT_CHARS = 256 * 1024;
 const MAX_REPORTED_SERVER_TOOL_CALLS = 10_000;
 const MAX_OPENROUTER_TRACKED_BLOCKS = MAX_REPORTED_SERVER_TOOL_CALLS;
 const MAX_TRACKED_CLIENT_TOOL_INPUT_CHARS = 1024 * 1024;
+const MODEL_THINKING_SIGNATURE = '\u0000dsh:openrouter:thinking:';
 const REDACTED_THINKING_SIGNATURE = '\u0000dsh:openrouter:redacted_thinking:';
 const HOSTED_TOOL_ACTIVITY_SIGNATURE = '\u0000dsh:openrouter:hosted_tool:v1:';
 
@@ -55,6 +63,7 @@ export interface EffectiveModelRequestSummary {
   upstreamModel: string;
   clientTools: readonly string[];
   hostedTools: readonly HostedWebTool[];
+  reasoningEffort?: ReasoningEffort;
   maxHostedToolCalls?: number;
 }
 
@@ -255,6 +264,13 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
       changed = true;
     }
     if (block.type === 'thinking' && block.signature === null) { delete block.signature; changed = true; }
+    if (block.type === 'thinking' && state.upstreamModel.startsWith('openai/')) {
+      // The Harness concatenates signature deltas onto the start signature.
+      // The prefix lets the next request replay it to the same model only.
+      block.signature = modelThinkingPrefix(state.upstreamModel)
+        + (typeof block.signature === 'string' ? block.signature : '');
+      changed = true;
+    }
     if (block.type === 'text') appendOutputText(state, block.text);
     if (block.type === 'tool_use' && trackedIndex) {
       const initial = typeof block.input === 'object' && block.input !== null && !Array.isArray(block.input)
@@ -468,7 +484,7 @@ const messageRequest = z.object({
   tool_choice: z.unknown().optional(),
   thinking: thinking.optional(),
   output_config: z.object({
-    effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).nullable().optional(),
+    effort: reasoningEffort.nullable().optional(),
     format: z.unknown().optional(),
   }).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
@@ -481,13 +497,27 @@ function redactedThinkingPrefix(upstreamModel: string): string {
   return REDACTED_THINKING_SIGNATURE + encodeURIComponent(upstreamModel) + ':';
 }
 
+function modelThinkingPrefix(upstreamModel: string): string {
+  return MODEL_THINKING_SIGNATURE + encodeURIComponent(upstreamModel) + ':';
+}
+
 function modelHistory(messages: unknown[], connection: ModelConnection): unknown[] {
   const openRouterPrefix = connection.provider === 'openrouter' ? redactedThinkingPrefix(connection.upstreamModel) : undefined;
+  const signedThinking = connection.provider === 'openrouter' && connection.upstreamModel.startsWith('openai/')
+    ? modelThinkingPrefix(connection.upstreamModel) : undefined;
   return messages.flatMap((message) => {
     if (typeof message !== 'object' || message === null || Array.isArray(message)) return [message];
-    const record = message as Record<string, unknown>;
-    if (!Array.isArray(record.content)) return [message];
-    let changed = false;
+    const original = message as Record<string, unknown>;
+    let record = original;
+    if (connection.reasoningEffort && original.role === 'system'
+      && ('output_config' in original || 'configuration_update' in original)) {
+      // OpenRouter also accepts inline effort updates. The deployment setting
+      // owns that choice, including for histories produced by older runtimes.
+      const { output_config: _output, configuration_update: _update, ...contentOnly } = original;
+      record = contentOnly;
+    }
+    if (!Array.isArray(record.content)) return record !== original && !record.content ? [] : [record];
+    let changed = record !== original;
     const blocks: unknown[] = record.content;
     const content = blocks.flatMap((block) => {
       if (typeof block !== 'object' || block === null || Array.isArray(block)) return [block];
@@ -503,6 +533,18 @@ function modelHistory(messages: unknown[], connection: ModelConnection): unknown
         return openRouterPrefix && value.signature.startsWith(openRouterPrefix)
           ? { type: 'redacted_thinking', data: value.signature.slice(openRouterPrefix.length) }
           : [];
+      }
+      if (record.role === 'assistant' && value.type === 'thinking') {
+        const signature = typeof value.signature === 'string' ? value.signature : '';
+        if (signedThinking && signature.startsWith(signedThinking)) {
+          changed = true;
+          const original = signature.slice(signedThinking.length);
+          return original ? { ...value, signature: original } : [];
+        }
+        if (signedThinking || signature.startsWith(MODEL_THINKING_SIGNATURE)) {
+          changed = true;
+          return [];
+        }
       }
       if (!openRouterPrefix || record.role !== 'system' || (value.type !== 'tool_addition' && value.type !== 'tool_removal')) return [block];
       changed = true;
@@ -536,7 +578,10 @@ export function modelRequestBody(raw: unknown, env: ModelEnv, connection: ModelC
     { type: 'openrouter:web_fetch', parameters: { engine: 'openrouter', max_uses: 5, max_content_tokens: 16000 } },
   ];
   outgoing.max_tool_calls = 8;
-  if (body.thinking?.type === 'enabled') {
+  if (connection.reasoningEffort) {
+    outgoing.thinking = { type: 'adaptive' };
+    outgoing.output_config = { ...body.output_config, effort: connection.reasoningEffort };
+  } else if (body.thinking?.type === 'enabled') {
     const budget = body.thinking.budget_tokens
       ?? Math.min(8192, Math.max(1024, Math.floor(body.max_tokens / 2)), body.max_tokens - 1);
     if (budget < 1024 || budget >= body.max_tokens) {
@@ -597,6 +642,7 @@ export function effectiveModelRequestSummary(body: Record<string, unknown>, conn
   return Object.freeze({
     provider: connection.provider,
     upstreamModel: connection.upstreamModel,
+    ...(connection.reasoningEffort ? { reasoningEffort: connection.reasoningEffort } : {}),
     clientTools: Object.freeze([...new Set(clientTools)].sort()),
     hostedTools: Object.freeze([...new Set(hostedTools)]),
     ...(maxHostedToolCalls === undefined ? {} : { maxHostedToolCalls }),

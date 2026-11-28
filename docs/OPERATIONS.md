@@ -294,6 +294,8 @@ Clear the organisation allowlist to disable new connections.
 
 Set `modelProvider` to `deepseek` for direct DeepSeek or `openrouter` to proxy through OpenRouter. The OpenRouter default is `deepseek/deepseek-v4.1-flash-1017`. Use an identifier supported by the deployed gateway when overriding `openrouterModel`. The Worker maps the Harness model request to the selected upstream model.
 
+Set `openrouterReasoningEffort` to pin the reasoning effort for workspace requests to an OpenRouter model that supports it. Accepted values are `low`, `medium`, `high`, `xhigh` and `max`. Omit the setting to use the Harness request's reasoning controls.
+
 Only the selected provider's API key is required in full mode. The key remains in the Worker and is never passed to the workspace container. Changing providers requires updating the deployment setting, confirming the corresponding secret is configured, and repeating streaming, cancellation, quota and error-path checks against local provider fixtures.
 
 ### Web search and fetch

@@ -10,6 +10,7 @@ export interface DeploymentSettings {
   modelProvider: 'deepseek' | 'openrouter';
   deepseekModel: string;
   openrouterModel: string;
+  openrouterReasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   traceBucketName: string;
   traceBucketJurisdiction: 'eu' | 'fedramp';
   googleClientId: string;

@@ -569,13 +569,21 @@ describe('workspace model gateway', () => {
     expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'tool-calls' } });
   });
 
-  it('replays opaque OpenRouter thinking only to the same upstream model', async () => {
-    const opaqueThinking = 'opaque-google-signature';
-    const upstreamModel = 'google/gemini-4-neon';
+  it.each(['google/gemini-4-neon', 'openai/gpt-6.2-sol'])('scope-checks OpenRouter thinking when replaying a %s tool call', async upstreamModel => {
+    const opaqueThinking = 'opaque-encrypted-reasoning';
+    const hasSummary = upstreamModel.startsWith('openai/');
+    const summary = 'Reasoning summary';
+    const signature = 'opaque-summary-signature';
     const events = [
       'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":12}}}\n\n',
       `event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'redacted_thinking', data: opaqueThinking } })}\n\n`,
       'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+      ...(hasSummary ? [
+        `event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: 2, content_block: { type: 'thinking', thinking: summary } })}\n\n`,
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"opaque-"}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"summary-signature"}}\n\n',
+        'event: content_block_stop\ndata: {"type":"content_block_stop","index":2}\n\n',
+      ] : []),
       'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tool_neon_1","name":"record_check","input":{}}}\n\n',
       'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"passed\\":true}"}}\n\n',
       'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
@@ -620,6 +628,7 @@ describe('workspace model gateway', () => {
     const blocks = chunks.filter(chunk => chunk.type === 'block-end').map(chunk => chunk.block);
     expect(blocks).toEqual([
       { type: 'reasoning', text: '' },
+      ...(hasSummary ? [{ type: 'reasoning', text: summary }] : []),
       { type: 'tool-call', id: 'tool_neon_1', name: 'record_check', arguments: '{"passed":true}' },
     ]);
     const visibleText = chunks
@@ -655,6 +664,29 @@ describe('workspace model gateway', () => {
     expect(JSON.stringify(otherModel.messages)).not.toContain(opaqueThinking);
     expect(JSON.stringify(otherModel.messages)).not.toContain('redacted_thinking');
     expect(JSON.stringify(otherModel.messages)).toContain('tool_neon_1');
+    if (hasSummary) {
+      expect(sameModel.messages).toEqual(expect.arrayContaining([expect.objectContaining({
+        role: 'assistant', content: expect.arrayContaining([{ type: 'thinking', thinking: summary, signature }]),
+      })]));
+      expect(JSON.stringify(otherModel.messages)).not.toContain(signature);
+      const legacy = modelRequestBody({
+        ...replayRequest,
+        messages: [
+          { role: 'user', content: 'Old question' },
+          { role: 'assistant', content: [
+            { type: 'thinking', thinking: 'Legacy signed reasoning', signature: 'old-tencent' },
+            { type: 'thinking', thinking: 'Legacy unsigned reasoning' },
+            { type: 'text', text: 'Old answer' },
+          ] },
+          { role: 'user', content: 'Continue' },
+        ],
+      }, openRouterEnv, modelConnection(openRouterEnv)!);
+      expect(legacy.messages).toEqual([
+        { role: 'user', content: 'Old question' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Old answer' }] },
+        { role: 'user', content: 'Continue' },
+      ]);
+    }
   });
 
   it('pins OpenRouter model and credentials while streaming a tool response unchanged', async () => {
@@ -723,6 +755,64 @@ describe('workspace model gateway', () => {
     expect(JSON.stringify(diagnosticLogs)).not.toContain('container-secret');
     expect(JSON.stringify(diagnosticLogs)).not.toContain('Create a document');
     expect(warnings).not.toHaveBeenCalled();
+  });
+
+  it('sends Sol Medium through the existing workspace request and reports the effective effort', async () => {
+    const { env, request } = await workspaceFixture();
+    configureOpenRouter(env);
+    env.OPENROUTER_MODEL = 'openai/gpt-6.2-sol';
+    env.OPENROUTER_REASONING_EFFORT = 'medium';
+    const upstream = vi.fn(async (_url: string, _init: RequestInit) => new Response(
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      { headers: { 'content-type': 'text/event-stream' } },
+    ));
+    vi.stubGlobal('fetch', upstream);
+    const { info } = captureModelLogs();
+    const response = await request({
+      model: 'deepseek-flash', max_tokens: 8192, stream: true,
+      thinking: { type: 'enabled', budget_tokens: 4096 },
+      output_config: { effort: 'high', format: { type: 'json_schema', schema: { type: 'object' } } },
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: 'Keep this history.' }], output_config: { effort: 'max' } },
+        { role: 'system', content: [], output_config: { effort: 'low' } },
+        { role: 'user', content: 'Continue' },
+      ],
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(url).toBe('https://openrouter.ai/api/v1/messages');
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({
+      model: 'openai/gpt-6.2-sol', thinking: { type: 'adaptive' }, max_tokens: 8192,
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema: { type: 'object' } } },
+      tools: [{ type: 'openrouter:web_search' }, { type: 'openrouter:web_fetch' }],
+    });
+    expect(body.thinking).not.toHaveProperty('budget_tokens');
+    expect(body.messages).toEqual([
+      { role: 'system', content: [{ type: 'text', text: 'Keep this history.' }] },
+      { role: 'user', content: 'Continue' },
+    ]);
+    expect(info.mock.calls.some(([entry]) => {
+      const diagnostic = JSON.parse(String(entry));
+      return diagnostic.event === 'model_request_effective' && diagnostic.effective.reasoningEffort === 'medium';
+    })).toBe(true);
+  });
+
+  it('applies configured effort even when an older Harness asks to disable thinking', () => {
+    const env = {
+      MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', OPENROUTER_API_KEY: 'test',
+      OPENROUTER_MODEL: 'openai/gpt-6.2-sol', OPENROUTER_REASONING_EFFORT: 'medium',
+    };
+    const raw = {
+      model: 'deepseek-flash', max_tokens: 8192, stream: true,
+      messages: [{ role: 'user', content: 'Hello' }], thinking: { type: 'disabled' },
+    };
+    expect(modelRequestBody(raw, env, modelConnection(env)!)).toMatchObject({
+      thinking: { type: 'adaptive' }, output_config: { effort: 'medium' },
+    });
+    expect(modelConnection({ ...env, OPENROUTER_REASONING_EFFORT: 'invalid' })).toBeUndefined();
   });
 
   it('fails closed when the selected OpenRouter credential is missing', async () => {
