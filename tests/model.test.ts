@@ -802,8 +802,8 @@ describe('workspace model gateway', () => {
 
   it('applies configured effort even when an older Harness asks to disable thinking', () => {
     const env = {
-      MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', OPENROUTER_API_KEY: 'test',
-      OPENROUTER_MODEL: 'openai/gpt-6.2-sol', OPENROUTER_REASONING_EFFORT: 'medium',
+      MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', DEEPSEEK_API_KEY: '',
+      OPENROUTER_API_KEY: 'test', OPENROUTER_MODEL: 'openai/gpt-6.2-sol', OPENROUTER_REASONING_EFFORT: 'medium',
     };
     const raw = {
       model: 'deepseek-flash', max_tokens: 8192, stream: true,
