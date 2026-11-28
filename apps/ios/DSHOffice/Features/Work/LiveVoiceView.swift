@@ -124,12 +124,12 @@ struct LiveVoiceView: View {
             + "It stays temporary unless saving is enabled, and audio remains temporary. Saved work stays in Reagent."
     }
 
-    private var headline: String {
+    static func headline(for session: LiveVoiceSession) -> String {
         switch session.state {
         case .idle: "Talk to Reagent"
         case .connecting: "Ringing…"
         case .greeting: "Reagent answered"
-        case .listening: "Listening"
+        case .listening: session.isMicrophoneMuted ? "Microphone muted" : "Listening"
         case .speaking: "Reagent is speaking"
         case .working: "Reagent is working"
         case .ending: "Ending call…"
@@ -321,7 +321,7 @@ private extension LiveVoiceView {
                 Text("Accepted work can finish after you close this screen.")
                     .foregroundStyle(OfficeTheme.secondaryText)
                     .multilineTextAlignment(.center)
-            } else if microphoneAvailable {
+            } else if microphoneAvailable && !waitingWhileMuted {
                 Label(
                     session.isMicrophoneMuted ? "Microphone muted" : "Microphone on",
                     systemImage: session.isMicrophoneMuted ? "mic.slash" : "mic"
@@ -333,7 +333,7 @@ private extension LiveVoiceView {
     }
 
     var statusText: some View {
-        Text(headline)
+        Text(Self.headline(for: session))
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("work.liveVoice.status")
     }
@@ -341,6 +341,8 @@ private extension LiveVoiceView {
     var microphoneAvailable: Bool {
         session.state == .listening || session.state == .working || session.state == .speaking
     }
+
+    var waitingWhileMuted: Bool { session.state == .listening && session.isMicrophoneMuted }
 
     var compactStatus: some View {
         HStack(spacing: 12) {
@@ -434,7 +436,7 @@ private extension LiveVoiceView {
                     Circle().strokeBorder(OfficeTheme.accent.opacity(0.11)).frame(width: size + 56, height: size + 56)
                     Circle().strokeBorder(OfficeTheme.accent.opacity(0.19)).frame(width: size + 28, height: size + 28)
                 }
-                Image(systemName: "waveform")
+                Image(systemName: waitingWhileMuted ? "mic.slash" : "waveform")
                     .font(.system(size: size * 0.37, weight: .medium))
                     .foregroundStyle(OfficeTheme.accent)
                     .frame(width: size, height: size)

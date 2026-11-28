@@ -19,13 +19,16 @@ func ringingVoice() async throws -> (LiveVoiceSession, VoiceSocketFixture, Voice
 
 @MainActor
 func activeVoice(
-    supportsValuationJobs: Bool = false
+    supportsValuationJobs: Bool = false, supportsMicrophoneStatus: Bool = false
 ) async throws -> (LiveVoiceSession, VoiceSocketFixture, VoiceAudioFixture) {
     let socket = VoiceSocketFixture()
     let audio = VoiceAudioFixture()
     let session = LiveVoiceSession(audio: audio, organisationID: "coonan", workspaceID: "workspace") { socket }
     session.start(supportsValuationJobs: supportsValuationJobs)
-    await socket.deliver(.string(#"{"type":"ready","playbackTiming":true,"serverTurns":true}"#))
+    let ready = supportsMicrophoneStatus
+        ? #"{"type":"ready","playbackTiming":true,"serverTurns":true,"microphoneStatus":true}"#
+        : #"{"type":"ready","playbackTiming":true,"serverTurns":true}"#
+    await socket.deliver(.string(ready))
     do {
         try await until("listening") { session.state == .listening }
         return (session, socket, audio)
@@ -69,6 +72,7 @@ struct CapturedVoiceCommand: Decodable {
     let conversationId: String?
     let batchId: String?
     let answers: [LiveVoiceValuationAnswer]?
+    let muted: Bool?
     let intakeId: String?
     let action: String?
     let eircode: String?

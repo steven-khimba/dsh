@@ -148,6 +148,56 @@ private func voiceCapability(supportsGreeting: Bool) -> LiveVoiceCapability {
     )
 }
 
+@MainActor
+final class LiveVoiceMuteStatusTests: XCTestCase {
+    func testMutedCallStatusTracksMicrophoneAndReagentActivity() async throws {
+        let (session, socket, audio) = try await activeVoice()
+        defer { session.suspend() }
+
+        XCTAssertEqual(LiveVoiceView.headline(for: session), "Listening")
+        session.setMicrophoneMuted(true)
+        XCTAssertEqual(LiveVoiceView.headline(for: session), "Microphone muted")
+
+        await socket.deliver(.string(#"{"type":"thinking"}"#))
+        try await until("working while muted") { session.state == .working }
+        XCTAssertEqual(LiveVoiceView.headline(for: session), "Reagent is working")
+        await socket.deliver(.string(#"{"type":"speaking"}"#))
+        try await until("speaking while muted") { session.state == .speaking }
+        XCTAssertEqual(LiveVoiceView.headline(for: session), "Reagent is speaking")
+        await socket.deliver(.string(#"{"type":"idle"}"#))
+        try await until("waiting after reply") { session.state == .listening }
+        XCTAssertEqual(LiveVoiceView.headline(for: session), "Microphone muted")
+
+        session.setMicrophoneMuted(false)
+        XCTAssertEqual(LiveVoiceView.headline(for: session), "Listening")
+        let pcm = voicePCM(milliseconds: 100, amplitude: 2_000)
+        audio.capture(pcm)
+        try await until("audio sent to legacy gateway") { await socket.sentAudio == [pcm] }
+        let commands = await socket.commands.map(\.type)
+        XCTAssertEqual(commands, ["start"])
+    }
+
+    func testMuteAndUnmuteAreSentOnlyAfterTheGatewayAdvertisesSupport() async throws {
+        let (session, socket, audio) = try await activeVoice(supportsMicrophoneStatus: true)
+        defer { session.suspend() }
+        let pcm = voicePCM(milliseconds: 100, amplitude: 2_000)
+        let silence = Data(count: pcm.count)
+
+        session.setMicrophoneMuted(true)
+        session.setMicrophoneMuted(true)
+        audio.capture(pcm)
+        try await until("muted audio is silence") { await socket.sentAudio == [silence] }
+        let muted = await socket.commands.filter { $0.type == "microphone_status" }.compactMap(\.muted)
+        XCTAssertEqual(muted, [true])
+
+        session.setMicrophoneMuted(false)
+        audio.capture(pcm)
+        try await until("unmuted audio is sent") { await socket.sentAudio == [silence, pcm] }
+        let transitions = await socket.commands.filter { $0.type == "microphone_status" }.compactMap(\.muted)
+        XCTAssertEqual(transitions, [true, false])
+    }
+}
+
 private enum LiveVoiceAudioTestError: Error {
     case missingChannel
 }

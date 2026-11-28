@@ -8,6 +8,24 @@ protocol LiveVoiceSocket: Sendable {
 
 extension URLSessionWebSocketTask: LiveVoiceSocket {}
 
+extension LiveVoiceSession {
+    convenience init(
+        api: APIClient, tokens: any AccessTokenProviding,
+        organisationID: String, workspaceID: String, sourceSessionID: String? = nil
+    ) {
+        self.init(
+            audio: LiveVoiceAudio(), organisationID: organisationID, workspaceID: workspaceID,
+            sourceSessionID: sourceSessionID
+        ) {
+            let token = try await tokens.validAccessToken()
+            try Task.checkCancellation()
+            return try await api.openLiveVoiceSocket(
+                token: token, organisationID: organisationID, workspaceID: workspaceID
+            )
+        }
+    }
+}
+
 @MainActor
 protocol LiveVoiceAudioServing: AnyObject {
     var isPlaying: Bool { get }
@@ -39,6 +57,7 @@ struct LiveVoiceCommand: Encodable {
     enum Kind: String, Encodable {
         case start, interrupt, end
         case addressChoice = "address_choice"
+        case microphoneStatus = "microphone_status"
         case valuationAnswer = "valuation_answer"
         case focusCapture = "focus_capture"
         case eircodeSubmit = "eircode_submit"
@@ -63,6 +82,7 @@ struct LiveVoiceCommand: Encodable {
     var conversationId: String?
     var batchId: String?
     var answers: [LiveVoiceValuationAnswer]?
+    var muted: Bool?
     var intakeId: String?
     var action: LiveVoiceFocusCaptureAction?
     var eircode: String?
@@ -85,6 +105,7 @@ struct LiveVoiceServerEvent: Decodable {
     let final: Bool?
     let playbackTiming: Bool?
     let serverTurns: Bool?
+    let microphoneStatus: Bool?
     let focusedCapture: Bool?
     let workspacePending: Bool?
     let activitySound: Bool?
@@ -103,7 +124,7 @@ struct LiveVoiceServerEvent: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case type, final, playbackTiming, serverTurns, focusedCapture, workspacePending, activitySound, playbackSegment
-        case addressReview, valuationJob
+        case addressReview, valuationJob, microphoneStatus
         case text, conversationId, batchId, accepted, message, intakeId, available
         case focusCaptureState = "state"
         case rawHandoffs = "handoffs"

@@ -26,6 +26,9 @@ extension LiveVoiceSession {
                 return false
             }
         }
+        if supportsMicrophoneStatus, let id = attempt {
+            send(LiveVoiceCommand(type: .microphoneStatus, muted: muted), id: id)
+        }
     }
 
     func beginGreetingLatency(_ origin: LiveVoiceGreetingLatencyOrigin) {

@@ -25,6 +25,7 @@ final class LiveVoiceSession {
     private var providerSpeechActive = false
     private var addressChoicePending = false
     @ObservationIgnored private var playbackTiming = false
+    @ObservationIgnored private(set) var supportsMicrophoneStatus = false
     @ObservationIgnored private var playbackSegment: String?
     @ObservationIgnored private var acceptsPlayback = false
     @ObservationIgnored private var greeting = Greeting.unavailable
@@ -71,22 +72,6 @@ final class LiveVoiceSession {
         switch state {
         case .connecting, .greeting, .listening, .working, .speaking, .ending: true
         case .idle, .completed, .failed: false
-        }
-    }
-
-    convenience init(
-        api: APIClient, tokens: any AccessTokenProviding,
-        organisationID: String, workspaceID: String, sourceSessionID: String? = nil
-    ) {
-        self.init(
-            audio: LiveVoiceAudio(), organisationID: organisationID, workspaceID: workspaceID,
-            sourceSessionID: sourceSessionID
-        ) {
-            let token = try await tokens.validAccessToken()
-            try Task.checkCancellation()
-            return try await api.openLiveVoiceSocket(
-                token: token, organisationID: organisationID, workspaceID: workspaceID
-            )
         }
     }
 
@@ -261,6 +246,7 @@ final class LiveVoiceSession {
         requestsValuationJobs = false
         playbackSegment = nil
         playbackTiming = false
+        supportsMicrophoneStatus = false
         workspacePending = false
         activitySound = nil
     }
@@ -437,6 +423,7 @@ private extension LiveVoiceSession {
             return
         }
         playbackTiming = event.playbackTiming == true
+        supportsMicrophoneStatus = event.microphoneStatus == true
         if greeting == .requested {
             guard startAudio(id) else { return }
             greeting = .ready
