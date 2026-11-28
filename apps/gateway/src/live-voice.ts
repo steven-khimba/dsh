@@ -78,6 +78,10 @@ export class LiveVoiceConnection {
     this.response = new Response(null, { status: 101, webSocket: client, headers: options.responseHeaders });
   }
 
+  valuationActivity(conversationId: string): void {
+    this.workspaceUpdates?.valuationActivity(conversationId);
+  }
+
   private send(event: LiveVoiceEvent): void {
     if (this.state === 'closed' || !this.browserOpen) return;
     try { this.browser.send(JSON.stringify(event)); }

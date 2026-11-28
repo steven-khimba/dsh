@@ -815,6 +815,10 @@ export class Workspace extends WorkspacePropertyRuntime {
         if (epoch !== await this.ctx.storage.get('epoch')) return new Response('Stale runtime', { status: 403 });
         if (this.bindingSessions.has(id)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
         const result = this.store.append(id, body);
+        if (Array.isArray(body) && body.some(event => {
+          const type = event?.type;
+          return type === 'tool/result' || type === 'tool/ptc-dispatch' || type === 'turn/end';
+        })) this.notifyVoiceValuationActivity(id);
         if (this.env.TRACE_ARCHIVE && Array.isArray(body) && (JSON.stringify(body).length >= 1024 * 1024 || body.some(isTurnEndEvent))) {
           this.ctx.waitUntil(this.drainTraceArchive());
         }

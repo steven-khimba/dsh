@@ -55,7 +55,8 @@ export type VoiceValuationJob = {
   referenceId?: string;
   questions?: VoiceValuationQuestions;
   progress?: ValuationProgress;
-  failureReason?: 'model_quota';
+  crmLookupFailed?: true;
+  failureReason?: 'model_quota' | 'model_request_rejected';
 };
 
 type ValuationStore = Pick<WorkspaceStore,
@@ -249,6 +250,26 @@ function valuationProgress(newestFirst: readonly Record<string, unknown>[], acti
   };
 }
 
+function crmLookupFailed(newestFirst: readonly Record<string, unknown>[]): boolean {
+  const results = new Map<string, boolean>();
+  for (const event of newestFirst) {
+    const data = record(event.data);
+    if (event.type === 'tool/result') {
+      const message = record(data?.message);
+      const callId = message?.toolCallId;
+      if (typeof callId === 'string' && !results.has(callId)) {
+        results.set(callId, message?.isError === true || data?.error !== undefined);
+      }
+    } else if (data?.name === 'estate_valuation_property_search') {
+      if (event.type === 'tool/ptc-dispatch') return data.isError === true;
+      if (event.type === 'tool/call' && typeof data.callId === 'string' && results.has(data.callId)) {
+        return results.get(data.callId) === true;
+      }
+    }
+  }
+  return false;
+}
+
 function readValuationActivity(store: ValuationStore, conversationId: string) {
   const events: Record<string, unknown>[] = [];
   let before: number | undefined;
@@ -282,7 +303,8 @@ export function readVoiceValuationJob(store: ValuationStore, conversationId: str
   const questions = waitingForAnswer?.batch;
   // Only display exact counts when the bounded activity scan contains the full job history.
   const progress = complete ? valuationProgress(newest, boundary.type === 'turn/start' ? startSeq : undefined) : undefined;
-  const details = { ...(questions ? { questions } : {}), ...(progress ? { progress } : {}) };
+  const evidence = { ...(progress ? { progress } : {}), ...(crmLookupFailed(lastTurn) ? { crmLookupFailed: true as const } : {}) };
+  const details = { ...evidence, ...(questions ? { questions } : {}) };
   const stageEvent = lastTurn.find(event => {
     const name = record(event.data)?.name;
     return (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start' || event.type === 'tool/ptc-dispatch')
@@ -298,13 +320,11 @@ export function readVoiceValuationJob(store: ValuationStore, conversationId: str
   const reason = record(record(boundary.data)?.reason);
   if (reason?.kind !== 'completed' || typeof boundary.seq !== 'number') {
     const error = reason?.kind === 'error' ? record(reason.error) : undefined;
-    const modelQuota = error?.code === 'QUOTA' && error.status === 402;
-    return {
-      conversationId, status: 'failed', ...(progress ? { progress } : {}),
-      ...(modelQuota ? { failureReason: 'model_quota' as const } : {}),
-    };
+    const failureReason = error?.code === 'QUOTA' && error.status === 402 ? 'model_quota'
+      : error?.code === 'INVALID_REQUEST' && error.status === 400 ? 'model_request_rejected' : undefined;
+    return { conversationId, status: 'failed', ...evidence, ...(failureReason ? { failureReason } : {}) };
   }
   const result = finalWordResult(store, conversationId, startSeq, boundary.seq);
-  if (result) return { conversationId, status: 'completed', filename: result.filename, referenceId: result.referenceId, ...(progress ? { progress } : {}) };
+  if (result) return { conversationId, status: 'completed', filename: result.filename, referenceId: result.referenceId, ...evidence };
   return { conversationId, status: waitingForAnswer ? 'needs_input' : 'failed', ...details };
 }

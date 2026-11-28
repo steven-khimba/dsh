@@ -573,7 +573,14 @@ export function modelRequestBody(raw: unknown, env: ModelEnv, connection: ModelC
     : Array.isArray(body.system)
       ? [...body.system, { type: 'text', text: OPENROUTER_WEB_SYSTEM_NOTICE }]
       : OPENROUTER_WEB_SYSTEM_NOTICE;
-  outgoing.tools = [...(body.tools ?? []),
+  // The OpenAI Messages bridge accepts ordinary function schemas but
+  // rejects Anthropic deferred tool declarations.
+  const tools = (body.tools ?? []).map(tool => {
+    if (!connection.upstreamModel.startsWith('openai/') || tool.defer_loading === undefined) return tool;
+    const { defer_loading: _deferred, ...eagerTool } = tool;
+    return eagerTool;
+  });
+  outgoing.tools = [...tools,
     { type: 'openrouter:web_search', parameters: { engine: 'exa', max_results: 5, max_total_results: 15, max_uses: 3 } },
     { type: 'openrouter:web_fetch', parameters: { engine: 'openrouter', max_uses: 5, max_content_tokens: 16000 } },
   ];

@@ -51,6 +51,10 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     return this.liveVoiceNegotiating || this.liveVoiceRuns.size !== 0 || this.liveVoiceTranscripts.size !== 0;
   }
 
+  protected notifyVoiceValuationActivity(conversationId: string): void {
+    this.liveVoice?.valuationActivity(conversationId);
+  }
+
   private createLiveVoiceTranscript(_voiceId: string): LiveVoiceTranscriptSink {
     const available = () => !this.stopping && !this.deleting && !this.maintenanceOperations;
     return createWorkspaceLiveVoiceTranscript({ store: this.store, available, admit: async () => { await this.record(); },

@@ -71,8 +71,10 @@ session:
       events for valuations launched during the call. Each event includes a
       saved conversationId and the current job status. A completed job can
       include a filename and referenceId for the exact Word deliverable.
-      A failed job can include failureReason model_quota when the configured
-      model service rejects the request for its payment or usage limit.
+      A failed job can include failureReason model_quota for a payment or
+      usage limit, or model_request_rejected for an invalid model request.
+      A failed CRM property check is reported with crmLookupFailed and can
+      be announced while the job is still running.
       Progress can include counts of observed valuation tool steps and the
       state of delegated comparable research. When questions are present,
       submit the complete batch in valuation_answer with conversationId,
@@ -167,3 +169,5 @@ valuationJob:
     referenceId: { type: string, format: uuid }
     questions: { type: object }
     progress: { type: object }
+    crmLookupFailed: { const: true }
+    failureReason: { enum: [model_quota, model_request_rejected] }
