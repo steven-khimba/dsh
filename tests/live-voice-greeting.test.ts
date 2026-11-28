@@ -163,8 +163,8 @@ describe('native live voice greeting', () => {
     connection.startGreeting(provider);
     connection.providerSocketEnded(provider, 'close', 1006);
     expect(info.mock.calls).toEqual([
-      ['live_voice_socket_status', { side: 'provider', event: 'close', code: 1006, phase: 'greeting', client: 'ios', elapsedMs: expect.any(Number) }],
-      ['live_voice_socket_status', { side: 'gateway', event: 'close', code: 1000, phase: 'greeting', client: 'ios', elapsedMs: expect.any(Number) }],
+      ['live_voice_socket_status', { callId: 'voice-test', side: 'provider', event: 'close', code: 1006, phase: 'greeting', client: 'ios', elapsedMs: expect.any(Number) }],
+      ['live_voice_socket_status', { callId: 'voice-test', side: 'gateway', event: 'close', code: 1000, phase: 'greeting', client: 'ios', elapsedMs: expect.any(Number) }],
     ]);
     expect(warning).toHaveBeenCalledExactlyOnceWith('live_voice_greeting_status', {
       outcome: 'failed', code: 'provider_disconnected', elapsedMs: expect.any(Number),
@@ -198,7 +198,7 @@ describe('native live voice greeting', () => {
     connection.options.nativeGreeting = true;
     await expect(connection.configureProvider(socket)).rejects.toThrow('Live voice provider disconnected');
     expect(info).toHaveBeenCalledExactlyOnceWith('live_voice_socket_status', {
-      side: 'provider', event: 'close', code: 1011, phase: 'configure', client: 'ios', elapsedMs: expect.any(Number),
+      callId: 'voice-test', side: 'provider', event: 'close', code: 1011, phase: 'configure', client: 'ios', elapsedMs: expect.any(Number),
     });
   });
 });

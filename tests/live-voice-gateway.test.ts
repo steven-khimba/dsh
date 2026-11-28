@@ -871,7 +871,7 @@ describe('live voice connection races', () => {
       browserOpen: true, browser, pendingCommits: [], queuedTurns: [], commitItems: new Set(),
       ignoredProviderErrors: new Set(), detachedToolWork: new Map(),
       contextItems: [], contextTurns: [], playbackSegments: [],
-      options: { runtime: { stop: vi.fn(() => stopped) }, onClosed },
+      options: { env: enabled, runtime: { stop: vi.fn(() => stopped) }, onClosed },
     });
     const closing = connection.close(true, 'Your workspace session ended.');
     expect(connection.state).toBe('closed');
@@ -963,7 +963,7 @@ describe('live voice connection races', () => {
     expect(connection.isClosed).toBe(true);
     expect(info.mock.calls.filter(([tag, context]) => tag === 'live_voice_socket_status' && context.side === 'gateway'))
       .toEqual([['live_voice_socket_status', {
-        side: 'gateway', event: 'client_end', phase: 'active', client: 'web', elapsedMs: expect.any(Number),
+        callId: 'voice-test', side: 'gateway', event: 'client_end', phase: 'active', client: 'web', elapsedMs: expect.any(Number),
       }]]);
   });
 
