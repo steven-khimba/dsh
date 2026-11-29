@@ -21,16 +21,17 @@
     }
   },
   "dependencies": {
-    "@deepseek-ai/dsh-session-projection": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-subagent": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-user-questions": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-agent": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-subagent": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
+    "@deepseek-ai/dsh-user-questions": "0.2.3-alpha.3",
     "zod": "4.6.7"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "4.1.0"
+    "@deepseek-ai/cordis": "4.2.0-alpha.2"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0"
+    "@deepseek-ai/cordis": "4.2.0-alpha.2"
   }
 }

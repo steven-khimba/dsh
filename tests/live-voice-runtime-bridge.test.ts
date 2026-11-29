@@ -35,6 +35,12 @@ describe('temporary live voice internal bridge', () => {
     expect(receiptAdmission).toBeGreaterThan(guard);
   });
 
+  it('authenticates private durability barriers with the native browser cookie', () => {
+    const source = readFileSync('runtime/bridge.mjs', 'utf8');
+    expect(source).toMatch(/fetch\(`\$\{target\}\/__office\/stop`,\s*\{[\s\S]*?headers:\s*nativeAuthHeaders\(\)/u);
+    expect(source).toMatch(/fetch\(`\$\{target\}\/__office\/flush`,\{method:'POST',headers:nativeAuthHeaders\(\)/u);
+  });
+
   it('forwards only exact bounded JSON POST routes with the private native cookie', async () => {
     const received: Array<{ url?: string; cookie?: string; body: string }> = [];
     const native = createServer((request, response) => {

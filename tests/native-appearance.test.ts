@@ -15,7 +15,7 @@ describe('native Office appearance bridge', () => {
     expect(registration).toBeDefined();
     const required = (id: string): Record<string, unknown> => {
       if (id === 'react/jsx-runtime') return { jsx: () => undefined, jsxs: () => undefined };
-      if (id === '@deepseek-ai/dsh-client-ui-primitives') return { ICON_SYMBOLS: {} };
+      if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return { ICON_SYMBOLS: {} };
       if (id === '@deepseek-ai/dsh-client-store') return {};
       if (id === 'react') return {};
       throw new Error(`Unexpected native theme dependency: ${id}`);

@@ -14,6 +14,7 @@ const projectRoot = resolve('.');
 const require = createRequire(import.meta.url);
 const gatewayPath = require.resolve('@deepseek-ai/dsh-api-gateway');
 const connectionPath = require.resolve('@deepseek-ai/dsh-client-connection');
+const authenticationPath = require.resolve('@deepseek-ai/dsh-host-authentication-token');
 const policyEnabled = process.argv.includes('--browser-policy');
 const helpOnly = process.argv.includes('--office-help');
 const valuationIntakeOnly = process.argv.includes('--valuation-intake');
@@ -37,6 +38,7 @@ const lifecycle = {
   /** @type {number | undefined} */ fixturePort: undefined,
   /** @type {Buffer | undefined} */ originalGateway: undefined,
   /** @type {Buffer | undefined} */ originalConnection: undefined,
+  /** @type {Buffer | undefined} */ originalAuthentication: undefined,
 };
 let smokeOutput = '';
 /** @type {Promise<void> | undefined} */
@@ -45,6 +47,7 @@ let cleanupPromise;
 const activeChildren = new Set();
 const gatewayBackupPath = resolve(dataRoot, 'dsh-api-gateway.original');
 const connectionBackupPath = resolve(dataRoot, 'dsh-client-connection.original');
+const authenticationBackupPath = resolve(dataRoot, 'dsh-host-authentication-token.original');
 const recoveryMarkerPath = resolve(dataRoot, 'browser-policy-patch-active');
 const receiptPath = resolve(dataParent, 'frontend-workspace-receipt.json');
 
@@ -123,14 +126,17 @@ async function cleanup() {
     await lifecycle.browser?.close().catch(() => undefined);
     await stopSmoke();
     for (const child of activeChildren) child.kill('SIGTERM');
-    let restored = lifecycle.originalGateway === undefined && lifecycle.originalConnection === undefined;
+    let restored = lifecycle.originalGateway === undefined && lifecycle.originalConnection === undefined
+      && lifecycle.originalAuthentication === undefined;
     try {
       if (!restored) {
         const gateway = lifecycle.originalGateway ?? await readFile(gatewayBackupPath);
         const connection = lifecycle.originalConnection ?? await readFile(connectionBackupPath);
-        await Promise.all([writeFile(gatewayPath, gateway), writeFile(connectionPath, connection)]);
+        const authentication = lifecycle.originalAuthentication ?? await readFile(authenticationBackupPath);
+        await Promise.all([writeFile(gatewayPath, gateway), writeFile(connectionPath, connection), writeFile(authenticationPath, authentication)]);
         assert.deepEqual(await readFile(gatewayPath), gateway, 'Gateway bundle was not restored after the workspace proof');
         assert.deepEqual(await readFile(connectionPath), connection, 'Connection bundle was not restored after the workspace proof');
+        assert.deepEqual(await readFile(authenticationPath), authentication, 'Authentication bundle was not restored after the workspace proof');
         restored = true;
       }
     } finally {
@@ -147,7 +153,7 @@ async function cleanup() {
 function startRecoveryGuardian() {
   const source = `
 const fs = require('node:fs');
-const [ownerText, marker, gatewayBackup, connectionBackup, gateway, connection] = process.argv.slice(1);
+const [ownerText, marker, gatewayBackup, connectionBackup, authenticationBackup, gateway, connection, authentication] = process.argv.slice(1);
 const owner = Number(ownerText);
 const timer = setInterval(() => {
   if (!fs.existsSync(marker)) { clearInterval(timer); process.exit(0); }
@@ -155,8 +161,10 @@ const timer = setInterval(() => {
   try {
     fs.copyFileSync(gatewayBackup, gateway);
     fs.copyFileSync(connectionBackup, connection);
+    fs.copyFileSync(authenticationBackup, authentication);
     if (!fs.readFileSync(gatewayBackup).equals(fs.readFileSync(gateway))) throw new Error('gateway recovery mismatch');
     if (!fs.readFileSync(connectionBackup).equals(fs.readFileSync(connection))) throw new Error('connection recovery mismatch');
+    if (!fs.readFileSync(authenticationBackup).equals(fs.readFileSync(authentication))) throw new Error('authentication recovery mismatch');
     fs.rmSync(marker, { force: true });
     clearInterval(timer);
     process.exit(0);
@@ -167,7 +175,7 @@ const timer = setInterval(() => {
 `;
   const guardian = spawn(process.execPath, [
     '--eval', source, String(process.pid), recoveryMarkerPath,
-    gatewayBackupPath, connectionBackupPath, gatewayPath, connectionPath,
+    gatewayBackupPath, connectionBackupPath, authenticationBackupPath, gatewayPath, connectionPath, authenticationPath,
   ], { detached: true, stdio: 'ignore' });
   guardian.unref();
 }
@@ -691,8 +699,8 @@ async function verifyOfficeHelp(page) {
 }
 
 const verificationEnvironment = {
-  lifecycle, run, policyEnabled, gatewayPath, connectionPath, gatewayBackupPath,
-  connectionBackupPath, recoveryMarkerPath, startRecoveryGuardian, freePort, capture,
+  lifecycle, run, policyEnabled, gatewayPath, connectionPath, authenticationPath, gatewayBackupPath,
+  connectionBackupPath, authenticationBackupPath, recoveryMarkerPath, startRecoveryGuardian, freePort, capture,
   projectRoot, dataRoot, waitFor, webkitBrowser, helpOnly, agencyShellEnabled,
   valuationIntakeOnly, verifyValuationIntakeResume, valuationRegisterOnly, verifyValuationRegister, verifyOfficeHelp, mobileOnly,
   verifyMobileShell, verifyAgencyMobileShellHeader, verifyMobilePageHeader,

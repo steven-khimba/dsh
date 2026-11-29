@@ -10,7 +10,7 @@ import {
   browserPolicySource, browserRemoteAllowed, drainDeniedBrowserRequest,
 } from '../runtime/browser-policy.mjs';
 import {
-  assertBrowserPolicyUnpatched, patchBrowserPolicy, patchConnectionSource, patchGatewaySource,
+  assertBrowserPolicyUnpatched, patchAuthenticationSource, patchBrowserPolicy, patchConnectionSource, patchGatewaySource,
 } from '../runtime/patch-browser-policy.mjs';
 
 const temporary: string[] = [];
@@ -28,6 +28,7 @@ describe('browser product policy', () => {
     expect(browserRemoteAllowed('$events')).toBe(true);
     for (const endpoint of [
       'messageFeedback/delete', 'messageFeedback/list', 'messageFeedback/put',
+      'sessionStatus/follow', 'sessionStatus/mark',
       'workspace/archiveSession', 'workspace/create', 'workspace/delete', 'workspace/follow',
       'workspace/initializeDefault', 'workspace/insertBefore',
       'workspace/pinSession', 'workspace/rename', 'workspace/unarchiveSession', 'workspace/unpinSession',
@@ -35,7 +36,7 @@ describe('browser product policy', () => {
     for (const endpoint of [
       '$host/isLoopback', 'actionCards/act', 'agentPresets/read',
       'cotTranslation/limits', 'cotTranslation/translate', 'schedule/view',
-      'session/canOpenWorkspacePath', 'session/initializeDefaultModel',
+      'session/canOpenWorkspacePath', 'session/initializeDefaultModel', 'sessionStatus/delete',
       'workspace/insertSessionBefore',
     ]) expect(browserRemoteAllowed(endpoint)).toBe(false);
     expect(browserRemoteAllowed('pluginManager/installBundle')).toBe(false);
@@ -142,25 +143,29 @@ describe('browser product policy', () => {
   });
 
   it('patches and syntax-checks the actual pinned upstream bundles', async () => {
-    const [gateway, connection] = await Promise.all([
+    const [gateway, connection, authentication] = await Promise.all([
       readFile(require.resolve('@deepseek-ai/dsh-api-gateway'), 'utf8'),
       readFile(require.resolve('@deepseek-ai/dsh-client-connection'), 'utf8'),
+      readFile(require.resolve('@deepseek-ai/dsh-host-authentication-token'), 'utf8'),
     ]);
     const patchedGateway = patchGatewaySource(gateway);
     const patchedConnection = patchConnectionSource(connection);
+    const patchedAuthentication = patchAuthenticationSource(authentication);
     expect(patchedGateway).toContain('__dshOfficeBrowserRemoteAllowed(endpoint)');
     expect(patchedGateway).toContain('__dshOfficeBrowserEventAllowed(frame.event)');
     expect(patchedGateway).toContain('__dshOfficeBrowserEventAllowed(pending.source.event)');
     expect(patchedConnection).toContain('await __dshOfficeBrowserFetchAllowed(request)');
     expect(patchedConnection).toContain('await __dshOfficeBrowserDrainDeniedRequest(request)');
     expect(patchedConnection).toContain('this.browserPeer.__dshOfficeBrowser = true');
+    expect(patchedAuthentication).toContain('peer.__dshOfficeBrowser = true');
     expect(patchGatewaySource(patchedGateway)).toBe(patchedGateway);
     expect(patchConnectionSource(patchedConnection)).toBe(patchedConnection);
+    expect(patchAuthenticationSource(patchedAuthentication)).toBe(patchedAuthentication);
     expect(() => patchGatewaySource(patchedGateway.replace(
       '__dshOfficeBrowserEventAllowed(frame.event)) continue',
       '__dshOfficeBrowserEventAllowed(frame.event)) void 0',
     ))).toThrow('enforcement is incomplete');
-    expect(() => patchConnectionSource(patchedConnection.replace(
+    expect(() => patchAuthenticationSource(patchedAuthentication.replace(
       'peer.__dshOfficeBrowser = true', 'peer.__dshOfficeBrowser = false',
     ))).toThrow('enforcement is incomplete');
     expect(() => patchGatewaySource(patchedGateway.replace(
@@ -179,9 +184,14 @@ describe('browser product policy', () => {
     temporary.push(directory);
     const gatewayPath = join(directory, 'gateway.mjs');
     const connectionPath = join(directory, 'connection.mjs');
-    await Promise.all([writeFile(gatewayPath, patchedGateway), writeFile(connectionPath, patchedConnection)]);
+    const authenticationPath = join(directory, 'authentication.mjs');
+    await Promise.all([
+      writeFile(gatewayPath, patchedGateway), writeFile(connectionPath, patchedConnection),
+      writeFile(authenticationPath, patchedAuthentication),
+    ]);
     execFileSync(process.execPath, ['--check', gatewayPath]);
     execFileSync(process.execPath, ['--check', connectionPath]);
+    execFileSync(process.execPath, ['--check', authenticationPath]);
   });
 
   it('patches real bundle files and refuses a lingering opt-in proof patch', async () => {
@@ -189,13 +199,15 @@ describe('browser product policy', () => {
     temporary.push(directory);
     const gatewayPath = join(directory, 'gateway.mjs');
     const connectionPath = join(directory, 'connection.mjs');
+    const authenticationPath = join(directory, 'authentication.mjs');
     await Promise.all([
       writeFile(gatewayPath, await readFile(require.resolve('@deepseek-ai/dsh-api-gateway'), 'utf8')),
       writeFile(connectionPath, await readFile(require.resolve('@deepseek-ai/dsh-client-connection'), 'utf8')),
+      writeFile(authenticationPath, await readFile(require.resolve('@deepseek-ai/dsh-host-authentication-token'), 'utf8')),
     ]);
-    await assertBrowserPolicyUnpatched({ gatewayPath, connectionPath });
-    await patchBrowserPolicy({ gatewayPath, connectionPath });
-    await expect(assertBrowserPolicyUnpatched({ gatewayPath, connectionPath })).rejects.toThrow(
+    await assertBrowserPolicyUnpatched({ gatewayPath, connectionPath, authenticationPath });
+    await patchBrowserPolicy({ gatewayPath, connectionPath, authenticationPath });
+    await expect(assertBrowserPolicyUnpatched({ gatewayPath, connectionPath, authenticationPath })).rejects.toThrow(
       'while DSH_ENABLE_BROWSER_PRODUCT_POLICY is disabled',
     );
   });

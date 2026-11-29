@@ -24,6 +24,7 @@ export const BROWSER_REMOTE_ENDPOINTS = Object.freeze([
   'session/list', 'session/modelCatalog', 'session/page', 'session/projections',
   'session/prompt', 'session/rename', 'session/search', 'session/updateQueue',
   'sessionFeedback/record', 'sessionReferenceResolver/candidates',
+  'sessionStatus/follow', 'sessionStatus/mark',
   'subagents/interruptByParent', 'subagents/prompt',
   'toolResults/watch', 'userQuestions/answer', 'userQuestions/attachWait',
   'workspace/archiveSession', 'workspace/create', 'workspace/delete', 'workspace/follow',

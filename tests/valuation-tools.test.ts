@@ -57,19 +57,24 @@ it('reads a uniquely matched valuation subject in voice without opening the prop
 it('releases the valuation turn even when the client keeps a timed question open', async () => {
   vi.useFakeTimers();
   const restrict = vi.fn(() => vi.fn());
+  const include = vi.fn();
   const session = { id: 'session-1' };
-  const agent = { session, ctx: { tools: { definitions: () => [{ name: 'prepare_voice_task' }], restrict } } };
+  const agent = { session, ctx: { tools: { getAll: () => [{ name: 'prepare_voice_task' }], restrict } } };
   const listeners = new Map<string, (...args: any[]) => any>();
   await apply({
     agents: { get: () => agent },
-    tools: { register: vi.fn() },
+    tools: { register: vi.fn(), include },
+    subagents: { getProvider: () => undefined },
     userQuestions: { ask: vi.fn() },
     sessionProjections: { register: async () => ({ stateOf: () => ({ calls: [] }) }) },
     on: (event: string, listener: (...args: any[]) => any) => listeners.set(event, listener),
     effect: vi.fn(),
   } as unknown as Context);
   listeners.get('session/event')!(session, { type: 'user/message', data: { source: { kind: 'skill-invocation', name: 'property-valuation' } } });
-  expect(restrict).toHaveBeenCalledExactlyOnceWith({ allow: ['prepare_voice_task'] });
+  expect(restrict).toHaveBeenCalledExactlyOnceWith({
+    allow: ['prepare_voice_task', 'document_render', 'document_convert', 'document_recalculate'],
+  });
+  expect(include.mock.calls[0]![0].getAll(agent)).toEqual([]);
 
   const question = listeners.get('user-questions/request')!;
   const timed = { agent, wait: { timed: true } };

@@ -8,8 +8,8 @@ import { assertBrowserPolicyUnpatched, patchBrowserPolicy } from '../runtime/pat
 /** @param {Record<string, any>} env */
 export async function verifyWorkspaceSetup(env) {
   const {
-    lifecycle, run, policyEnabled, gatewayPath, connectionPath, gatewayBackupPath,
-    connectionBackupPath, recoveryMarkerPath, startRecoveryGuardian, freePort, capture,
+    lifecycle, run, policyEnabled, gatewayPath, connectionPath, authenticationPath, gatewayBackupPath,
+    connectionBackupPath, authenticationBackupPath, recoveryMarkerPath, startRecoveryGuardian, freePort, capture,
     projectRoot, dataRoot, waitFor, webkitBrowser, helpOnly, agencyShellEnabled,
     valuationIntakeOnly, verifyValuationIntakeResume, valuationRegisterOnly, verifyValuationRegister, verifyOfficeHelp, mobileOnly,
     verifyMobileShell, verifyAgencyMobileShellHeader,
@@ -17,15 +17,19 @@ export async function verifyWorkspaceSetup(env) {
   } = env;
   await run(process.execPath, ['scripts/build-packages.mjs'], 240_000);
   if (policyEnabled) {
-    await assertBrowserPolicyUnpatched({ gatewayPath, connectionPath });
-    [lifecycle.originalGateway, lifecycle.originalConnection] = await Promise.all([readFile(gatewayPath), readFile(connectionPath)]);
+    const policyPaths = { gatewayPath, connectionPath, authenticationPath };
+    await assertBrowserPolicyUnpatched(policyPaths);
+    [lifecycle.originalGateway, lifecycle.originalConnection, lifecycle.originalAuthentication] = await Promise.all([
+      readFile(gatewayPath), readFile(connectionPath), readFile(authenticationPath),
+    ]);
     await Promise.all([
       writeFile(gatewayBackupPath, lifecycle.originalGateway, { mode: 0o600 }),
       writeFile(connectionBackupPath, lifecycle.originalConnection, { mode: 0o600 }),
+      writeFile(authenticationBackupPath, lifecycle.originalAuthentication, { mode: 0o600 }),
     ]);
     await writeFile(recoveryMarkerPath, 'active\n', { mode: 0o600 });
     startRecoveryGuardian();
-    await patchBrowserPolicy({ gatewayPath, connectionPath });
+    await patchBrowserPolicy(policyPaths);
   }
 
   lifecycle.runtimePort = await freePort();

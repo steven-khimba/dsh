@@ -17,6 +17,8 @@ const require = createRequire(import.meta.url);
 const WebSocket = /** @type {WebSocketConstructor} */ (require('ws'));
 const gatewayPath = require.resolve('@deepseek-ai/dsh-api-gateway');
 const connectionPath = require.resolve('@deepseek-ai/dsh-client-connection');
+const authenticationPath = require.resolve('@deepseek-ai/dsh-host-authentication-token');
+const policyPaths = { gatewayPath, connectionPath, authenticationPath };
 const runtimePort = 8187;
 const fixturePort = 8897;
 const runtimeBase = `http://127.0.0.1:${runtimePort}`;
@@ -101,13 +103,13 @@ async function run(command, args, env, timeoutMs) {
   return output;
 }
 
-/** @param {string} method @param {Record<string, unknown>} [request] @returns {Promise<RpcEnvelope>} */
-async function rawRpc(method, request = {}) {
+/** @param {string} method @param {Record<string, unknown>} [args] @returns {Promise<RpcEnvelope>} */
+async function rawRpc(method, args = { request: {} }) {
   const rpcId = crypto.randomUUID();
   const response = await fetch(`${runtimeBase}/api/${method}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: runtimeBase },
-    body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args: { request } } }),
+    body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }),
     signal: AbortSignal.timeout(30_000),
   });
   const envelope = /** @type {RpcEnvelope} */ (await response.json());
@@ -117,7 +119,7 @@ async function rawRpc(method, request = {}) {
 
 /** @param {string} method @param {Record<string, unknown>} [request] */
 async function rpc(method, request = {}) {
-  const envelope = await rawRpc(method, request);
+  const envelope = await rawRpc(method, { request });
   assert.equal(envelope.result?.ok, true, JSON.stringify(envelope.result?.error));
   assert.ok(envelope.result?.value);
   return envelope.result.value;
@@ -207,13 +209,13 @@ async function verifyDeniedEventAndChat() {
   await closeMux(socket);
 }
 
-await assertBrowserPolicyUnpatched({ gatewayPath, connectionPath });
-const [originalGateway, originalConnection] = await Promise.all([
-  readFile(gatewayPath), readFile(connectionPath),
+await assertBrowserPolicyUnpatched(policyPaths);
+const [originalGateway, originalConnection, originalAuthentication] = await Promise.all([
+  readFile(gatewayPath), readFile(connectionPath), readFile(authenticationPath),
 ]);
 
 try {
-  await patchBrowserPolicy({ gatewayPath, connectionPath });
+  await patchBrowserPolicy(policyPaths);
   const proofEnv = { ...process.env, DSH_ENABLE_BROWSER_PRODUCT_POLICY: '1' };
 
   await run(process.execPath, ['scripts/verify-session-recovery.mjs'], proofEnv, 6 * 60_000);
@@ -222,6 +224,21 @@ try {
 
   const allowed = await rpc('session/create', { cwd: resolve(dataRoot, 'workspace') });
   assert.equal(typeof allowed.sessionId, 'string');
+
+  const statusMux = await openMux();
+  try {
+    const streamId = crypto.randomUUID();
+    statusMux.socket.send(JSON.stringify({ type: 'open', streamId, endpoint: 'sessionStatus/follow', payload: { args: {} } }));
+    const first = await statusMux.reader.next(frame => frame.streamId === streamId);
+    assert.equal(first.type, 'item');
+    assert.equal(first.value?.type, 'baseline');
+    const mark = await rawRpc('sessionStatus/mark', { sessionId: allowed.sessionId, action: { type: 'unread' } });
+    assert.equal(mark.result?.ok, true, JSON.stringify(mark.result?.error));
+    const changed = await statusMux.reader.next(frame => frame.type === 'item' && frame.streamId === streamId);
+    assert.deepEqual(changed.value, {
+      type: 'changed', state: { sessionId: allowed.sessionId, completedTurn: 0, failed: false, readTurn: 0, manualUnread: true },
+    });
+  } finally { await closeMux(statusMux.socket); }
 
   for (const endpoint of ['session/openWorkspacePath']) {
     const denied = await rawRpc(endpoint);
@@ -318,9 +335,11 @@ try {
   await Promise.all([
     writeFile(gatewayPath, originalGateway),
     writeFile(connectionPath, originalConnection),
+    writeFile(authenticationPath, originalAuthentication),
   ]);
   assert.deepEqual(await readFile(gatewayPath), originalGateway, 'Gateway bundle was not restored after the proof');
   assert.deepEqual(await readFile(connectionPath), originalConnection, 'Connection bundle was not restored after the proof');
+  assert.deepEqual(await readFile(authenticationPath), originalAuthentication, 'Authentication bundle was not restored after the proof');
   assert.ok(dataRoot.startsWith(`${dataParent}/browser-policy-`));
   await rm(dataRoot, { recursive: true, force: true });
 }

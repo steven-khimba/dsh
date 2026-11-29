@@ -2,12 +2,14 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { Script } from 'node:vm';
 
-const EXPECTED_SOURCE_DIGEST = '6e7533db5f5a84dee81e4c7d4271e3ac34ec94220375e9c08a8dd3f8caaa8de9';
+const EXPECTED_SOURCE_DIGEST = 'ebd5f6a15d57b7ffc771e81b6fec848e189ef1ad5535b0a2cdc0bbd9e6a53285';
 const PATCH_SPEC = JSON.stringify({
-  version: 1,
+  version: 2,
   tabs: ['mailbox', 'drafts'],
   actions: ['compose'],
   hiddenPanels: ['contacts', 'accounts', 'rules', 'tasks'],
+  defaultMailboxView: '3pane',
+  draftSelection: 'single',
 });
 const PATCH_DIGEST = createHash('sha256').update(PATCH_SPEC).digest('hex');
 const MARKER = `/* DSH Office hosted email UI patch sha256=${PATCH_DIGEST} */`;
@@ -50,9 +52,13 @@ function assertPatched(source) {
     'false && h("div", panel("tasks")',
     'false && h(W.Button, { key: "courier"',
     'onConfigure: () => setTab("mailbox")',
+    "return VIEW_MODES.includes(value) ? value : '3pane';",
+    "gridTemplateColumns: 'minmax(0, 1fr)'",
   ];
   const missing = required.filter(fingerprint => !source.includes(fingerprint));
-  if (missing.length !== 0) throw new Error('dsh-email: hosted UI patch is incomplete; restore the pinned package.');
+  if (missing.length !== 0 || source.includes('className: draftCss.batchBar') || source.includes('onChange: value => toggleDraftChecked(draft.id, value)')) {
+    throw new Error('dsh-email: hosted UI patch is incomplete; restore the pinned package.');
+  }
   return source;
 }
 
@@ -64,7 +70,7 @@ export function patchHostedEmailClientSource(source) {
     return assertPatched(source);
   }
   if (digest(source) !== EXPECTED_SOURCE_DIGEST) {
-    throw new Error('dsh-email changed from pinned 0.31.0; review the hosted Email UI projection before building.');
+    throw new Error('dsh-email changed from pinned 1.0.1; review the hosted Email UI projection before building.');
   }
 
   let next = replaceOnce(source, '// Generated: shared optional update controls; edit the original client templates.\n',
@@ -118,6 +124,22 @@ export function patchHostedEmailClientSource(source) {
   }
   next = replaceOnce(next, 'onConfigure: () => setTab("accounts")',
     'onConfigure: () => setTab("mailbox")', 'hosted email configure action');
+  next = replaceOnce(next, "    return VIEW_MODES.includes(value) ? value : 'desk';\n  } catch {\n    return 'desk';",
+    "    return VIEW_MODES.includes(value) ? value : '3pane';\n  } catch {\n    return '3pane';", 'hosted email default view');
+  // The hosted browser policy authorises individual draft deletion only.
+  next = replaceDelimitedOnce(next,
+    "        h('div', { className: draftCss.batchBar },", '        data.drafts.map(draft => {',
+    '        data.drafts.map(draft => {', 'hosted email batch action bar');
+  next = replaceDelimitedOnce(next,
+    '          const isChecked = checkedSet.has(draft.id);',
+    '            onChange: value => toggleDraftChecked(draft.id, value),\n          })),',
+    `          return h('div', {
+            key: draft.id,
+            className: draftCss.draftRow,
+            style: { gridTemplateColumns: 'minmax(0, 1fr)' },
+            'data-dsh-row': '',
+            'data-active': selected?.id === draft.id ? 'true' : 'false',
+          },`, 'hosted email individual draft rows');
   new Script(next, { filename: 'dsh-email/lib/client.js' });
   return assertPatched(next);
 }

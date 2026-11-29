@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router';
 import { OfficeRequestError } from '../adapters/office-client.js';
 import { useOfficeClient } from '../adapters/use-office-client.js';
 import { accountHost } from '../adapters/account-host.js';

@@ -1,6 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis';
+import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
 import { isTimedAskUserQuestionSchema, UserQuestionError, type UserQuestionService } from '@deepseek-ai/dsh-user-questions';
 import { z } from 'zod';
 import { isValuationComparableSession } from './contracts.js';
@@ -153,11 +155,12 @@ function valuationQuestionScope(capabilities: ReadonlySet<string>): QuestionScop
 export async function apply(ctx: Context): Promise<void> {
   const valuation = estateValuationTools(ctx.userQuestions);
   const restrictions = new Map<string, () => void>();
+  const valuationAgents = new Map<string, Agent>();
   const research = valuationComparableResearch(ctx, id => restrictions.has(id));
   for (const tool of [...estateBrochureTools(), ...valuation]) ctx.tools.register(tool);
-  for (const tool of [research.start, research.collect]) {
-    ctx.tools.register(tool, { when: ({ agent }) => research.admitted(agent.session.id) });
-  }
+  const researchTools = new AgentToolRegistry();
+  for (const tool of [research.start, research.collect]) researchTools.register(tool);
+  ctx.tools.include(researchTools);
   ctx.on('agent/created', ({ agent }) => {
     if (!isValuationComparableSession(agent.session.header)) return;
     // Keep the child-local structured output tool and the gateway's public web
@@ -171,11 +174,15 @@ export async function apply(ctx: Context): Promise<void> {
     research.start.name, research.collect.name,
     'ask_user_question', 'ask_voice_question', 'skill', 'load_workspace_dependencies', 'prepare_voice_task',
     'read', 'read_image', 'write', 'edit', 'bash',
-    'job_output', 'job_list', 'job_kill', 'office_render', 'office_convert', 'present',
+    'job_output', 'job_list', 'job_kill',
+    'document_render', 'document_convert', 'document_recalculate', 'present',
   ]);
   const questionScopes = await ctx.sessionProjections.register(valuationQuestionScope(valuationCapabilities));
   function release(id: string): void {
     research.cancel(id);
+    const agent = valuationAgents.get(id);
+    if (agent) researchTools.set(agent, []);
+    valuationAgents.delete(id);
     restrictions.get(id)?.();
     restrictions.delete(id);
   }
@@ -205,7 +212,17 @@ export async function apply(ctx: Context): Promise<void> {
       if (!source || typeof source !== 'object' || !('kind' in source) || source.kind !== 'skill-invocation'
         || !('name' in source) || source.name !== 'property-valuation') return;
     }
-    const allow = agent.ctx.tools.definitions(agent).map(tool => tool.name).filter(name => valuationCapabilities.has(name));
+    if (ctx.subagents.getProvider('spawn') !== undefined) {
+      researchTools.set(agent, [research.start.name, research.collect.name]);
+      valuationAgents.set(session.id, agent);
+    }
+    // Keep the Agent's currently callable valuation surface, plus the document
+    // tools that Office's AgentToolRegistry adds only after its skill loads.
+    // Restrictions may name those known inherited tools before they are added.
+    const allow = [...new Set([
+      ...agent.ctx.tools.getAll(agent).map(tool => tool.name).filter(name => valuationCapabilities.has(name)),
+      'document_render', 'document_convert', 'document_recalculate',
+    ])];
     restrictions.set(session.id, agent.ctx.tools.restrict({ allow }));
   });
   ctx.on('user-questions/request', async (request, next) => {

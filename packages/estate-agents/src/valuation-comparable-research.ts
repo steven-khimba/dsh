@@ -185,5 +185,5 @@ export function valuationComparableResearch(ctx: Context, inValuation: (id: stri
       }
     },
   });
-  return { start, collect, admitted, cancel };
+  return { start, collect, cancel };
 }

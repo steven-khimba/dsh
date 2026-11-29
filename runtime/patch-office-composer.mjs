@@ -169,10 +169,13 @@ export async function patchOfficeComposer(
       '',
       'composer command-menu toggle',
     );
+    const primitives = conversation.includes('_deepseek_ai_dsh_client_ui_primitives_client.Tooltip')
+      ? '_deepseek_ai_dsh_client_ui_primitives_client'
+      : '_deepseek_ai_dsh_client_ui_primitives';
     conversation = replaceExactlyOnce(
       conversation,
-      '(0,react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Tooltip,{label:t(`input.commands`),side:`top`,delayMs:500,portal:true,children:(0,react_jsx_runtime.jsx)(`button`,{type:`button`,className:InputBar_module_css_default.add,"aria-label":t(`input.commands`),"aria-haspopup":`listbox`,"aria-expanded":commandMenuOpen,disabled:locked||toggleCommandMenu===void 0,onMouseDown:keepFocus,onClick:onToggleCommandMenu,children:(0,react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconPlusOutlineMedium,{size:14})})})',
-      '(0,react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.Tooltip,{label:t(`input.commands`),side:`top`,delayMs:500,portal:true,children:(0,react_jsx_runtime.jsx)(`button`,{type:`button`,className:InputBar_module_css_default.add,"aria-label":t(`input.commands`),disabled:!canAcceptDrop||subagent!==null,onMouseDown:keepFocus,onClick:()=>fileInputRef.current?.click(),children:(0,react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconPlusOutlineMedium,{size:14})})})',
+      `(0,react_jsx_runtime.jsx)(${primitives}.Tooltip,{label:t(\`input.commands\`),side:\`top\`,delayMs:500,portal:true,children:(0,react_jsx_runtime.jsx)(\`button\`,{type:\`button\`,className:InputBar_module_css_default.add,"aria-label":t(\`input.commands\`),"aria-haspopup":\`listbox\`,"aria-expanded":commandMenuOpen,disabled:locked||toggleCommandMenu===void 0,onMouseDown:keepFocus,onClick:onToggleCommandMenu,children:(0,react_jsx_runtime.jsx)(${primitives}.IconPlusOutlineMedium,{size:14})})})`,
+      `(0,react_jsx_runtime.jsx)(${primitives}.Tooltip,{label:t(\`input.commands\`),side:\`top\`,delayMs:500,portal:true,children:(0,react_jsx_runtime.jsx)(\`button\`,{type:\`button\`,className:InputBar_module_css_default.add,"aria-label":t(\`input.commands\`),disabled:!canAcceptDrop||subagent!==null,onMouseDown:keepFocus,onClick:()=>fileInputRef.current?.click(),children:(0,react_jsx_runtime.jsx)(${primitives}.IconPlusOutlineMedium,{size:14})})})`,
       'composer add button',
     );
     conversation = replaceExactlyOnce(

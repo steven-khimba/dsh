@@ -28,7 +28,7 @@ const unitName = z.string().max(64).regex(/^[a-z][a-z0-9_]*$/);
 const tableName = z.string().max(64).regex(/^[a-z][a-z0-9_]*$/);
 const storedDescriptor = z.object({ name: z.string().regex(/^[a-z][a-z0-9_]*$/), version: z.number().int().nonnegative(), tables: z.array(z.string().regex(/^[a-z][a-z0-9_]*$/)), hasGlobal: z.boolean() });
 const descriptor = z.object({ name: unitName, version: z.number().int().nonnegative(), tables: z.array(tableName).max(64), hasGlobal: z.boolean() })
-  .refine(value => new Set(value.tables).size === value.tables.length, { path: ['tables'], message: 'Storage table names must be unique' });
+  .refine(value => new Set(value.tables).size === value.tables.length, { path: ['tables'], error: 'Storage table names must be unique' });
 const promptReceipt = z.object({ sessionId: identifier, requestId: identifier, fingerprint: z.string().regex(/^[a-f0-9]{64}$/), owner: identifier }).strict();
 const MAX_METADATA_BYTES = 256 * 1024 * 1024;
 const metadataAccountingKey = 'workspace:metadata-quota:version';

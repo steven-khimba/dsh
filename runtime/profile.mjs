@@ -8,7 +8,7 @@ export async function prepareProfile(home, root, gateway) {
   const profile = resolve(home, 'profiles/hosted-office'); await mkdir(profile, { recursive: true });
   const manifest = { name: 'dsh-office-profile', private: true, version: '0.1.0', type: 'module',
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
-    dependencies: { '@deepseek-ai/dsh-base': '0.2.2-rc.5', '@deepseek-ai/dsh-web-app': '0.2.2-rc.5', '@dsh-office/hosted-office': '0.1.0', '@dsh-office/estate-agents': '0.1.0', '@khimba/dsh-crm-tools': '0.1.0' } };
+    dependencies: { '@deepseek-ai/dsh-base': '0.2.3-alpha.3', '@deepseek-ai/dsh-web-app': '0.2.3-alpha.3', '@dsh-office/hosted-office': '0.1.0', '@dsh-office/estate-agents': '0.1.0', '@khimba/dsh-crm-tools': '0.1.0' } };
   await writeFile(resolve(profile, 'package.json'), JSON.stringify(manifest, null, 2));
   await writeFile(resolve(profile, 'cordis.yml'), '[]\n');
   try { await symlink(resolve(root, 'node_modules'), resolve(profile, 'node_modules'), 'dir'); } catch (e) { if (!(e instanceof Error) || !('code' in e) || e.code !== 'EEXIST') throw e; }
@@ -44,7 +44,7 @@ export async function prepareProfile(home, root, gateway) {
     plugin('skill-office'), plugin('tool-skill'),
     // The Web bundle mounts the Office kit globally. Mount its model-facing
     // tool in this preset so an Office skill load can activate rendering.
-    plugin('tool-office', { maxImages: 20 }),
+    plugin('tool-document', { maxImages: 20 }),
     plugin('tool-workspace-dependencies', { source: process.env.DSH_PRIMARY_RUNTIME ?? '/opt/primary-runtime' }),
     // Let unanswered forms persist in the conversation and wake a new turn on reply.
     plugin('tool-ask-user', { mode: 'timed', timeout: 45 }), plugin('tool-todo', { allowParallelInProgress: true }),

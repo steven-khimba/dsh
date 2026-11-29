@@ -84,4 +84,21 @@ describe('native workspace mobile navigation', () => {
       await rm(directory, { recursive: true });
     }
   });
+
+  it('patches the alpha.3 inert helper without weakening the centre-column guard', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'dsh-layout-patch-alpha-'));
+    const path = join(directory, 'client.js');
+    await writeFile(path, 'function frame(viewport,foldedLandscape,layoutInfo,narrow,windowsTitlebar,props){const drawer=viewport<768&&!windowsTitlebar;const centeredSidebar=foldedLandscape&&viewport>=768;const sidebarCollapsed=narrow?!layoutInfo.narrowExpanded:layoutInfo.sidebar===0;const drawerOpen=drawer&&!sidebarCollapsed;const darwin=document.documentElement.dataset.platform===`darwin`;const collapsedWidth=drawer||darwin||windowsTitlebar?0:56;return {className:AppFrame_module_css_default.centerCol,...inertProps(props.inert),drawer,drawerOpen,centeredSidebar,collapsedWidth}}function MainPanel({usePanelInfo,renderSlot}){const panelId=usePanelInfo(info=>info.activePanelId);return(0,react_jsx_runtime.jsx)(`div`,{className:AppFrame_module_css_default.mainPanel,"data-global-panel":panelId!==null||void 0,children:renderSlot(`main`,{},{entryKey:panelId??`conversation`})})}');
+    try {
+      await patchClientLayout(path);
+      await patchClientLayout(path);
+      execFileSync(process.execPath, ['--check', path]);
+      const bundle = await readFile(path, 'utf8');
+      expect(bundle).toContain('className:AppFrame_module_css_default.centerCol,"data-center-col":true,...inertProps(props.inert)');
+      expect(bundle.match(/"data-center-col":true/gu)).toHaveLength(1);
+      expect(bundle).toContain('const DSH_RETAINED_MAIN_PANELS=new Set');
+    } finally {
+      await rm(directory, { recursive: true });
+    }
+  });
 });

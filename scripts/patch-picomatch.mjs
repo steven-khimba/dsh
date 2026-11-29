@@ -18,8 +18,8 @@ const copies = [
   },
   {
     path: '@deepseek-ai/dsh-client-ui-sidebar-right/lib/client.js',
-    original: '8d46bbd47ad345dd485c984b7d299d6d401797089548137ecf958e3dd1b007bc',
-    patched: '710e4f976f79b00d1c78553383c1611b238bdbf89267943595b0a2de8c54e11c',
+    original: '97edda40337f19435b4a957d15a8f3f28e55f440b086c069c21d09a995fafcfa',
+    patched: '81413abaa84b97a8e2a7251b66b9fefdc08d0d5080d8d7945fe7adc33e516b4e',
     from: 'const analysis=analyzeRepeatedExtglob(input.slice(token.startIndex+2,state.index),opts);',
     to: 'const open=tokens[token.tokensIndex];',
     replacement: 'if(token.type===`plus`||token.type===`star`){',

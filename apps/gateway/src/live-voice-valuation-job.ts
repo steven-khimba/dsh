@@ -100,6 +100,8 @@ const progressTools: Readonly<Record<string, VoiceValuationStage>> = {
   estate_valuation_check_price_register: 'checking_comparables',
   estate_valuation_comparables_start: 'checking_comparables',
   estate_valuation_comparables_collect: 'checking_comparables',
+  document_render: 'preparing_review',
+  // Retain progress projection for reports created before the Harness rename.
   office_render: 'preparing_review',
   present: 'preparing_review',
 };

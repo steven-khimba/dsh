@@ -22,21 +22,26 @@ it('mounts the Office renderer beside skill activation', async () => {
     const plugins = patch.find(item => item.id === 'preset-standard')?.config?.plugins ?? [];
     const ids = plugins.map(plugin => plugin.id);
 
-    expect(ids.indexOf('tool-office')).toBeGreaterThan(ids.indexOf('skill-office'));
-    expect(plugins.find(plugin => plugin.id === 'tool-office')).toMatchObject({
-      name: '@deepseek-ai/dsh-tool-office',
+    expect(ids.indexOf('tool-document')).toBeGreaterThan(ids.indexOf('skill-office'));
+    expect(plugins.find(plugin => plugin.id === 'tool-document')).toMatchObject({
+      name: '@deepseek-ai/dsh-tool-document',
       config: { maxImages: 20 },
     });
+    expect(ids).not.toContain('tool-plugin-manager');
+    expect(ids).not.toContain('tool-plugin-market');
 
     const connection = resolveAdapterOptions({ baseURL: 'http://office.internal/anthropic' }, undefined);
     expect(connection.models.find(model => model.id === 'deepseek-flash')?.inputModalities)
       .toEqual(['text', 'image']);
 
+    const nativeKit = process.platform === 'linux'
+      ? `@deepseek-ai/libreoffice-kit-linux-${process.arch}-glibc`
+      : `@deepseek-ai/libreoffice-kit-${process.platform}-${process.arch}`;
     for (const packageName of [
       '@deepseek-ai/dsh-office-kit',
-      '@deepseek-ai/dsh-tool-office',
+      '@deepseek-ai/dsh-tool-document',
       '@deepseek-ai/libreoffice-kit',
-      '@deepseek-ai/libreoffice-kit-wasm',
+      nativeKit,
     ]) expect(import.meta.resolve(`${packageName}/package.json`)).toContain('/node_modules/');
   } finally {
     await rm(home, { recursive: true, force: true });

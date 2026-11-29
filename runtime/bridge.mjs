@@ -67,6 +67,10 @@ proxy.on('error', (_error, _req, res) => { if ('writeHead' in res && !res.header
 proxy.on('proxyRes', response => { delete response.headers['set-cookie']; response.headers['cache-control'] = 'private, no-store'; });
 /** @param {IncomingMessage} req */
 function prepare(req) { req.headers.cookie = cookie; req.headers.host = `127.0.0.1:${nativePort}`; if (req.headers.origin) req.headers.origin = target; delete req.headers.authorization; }
+function nativeAuthHeaders() {
+  if (!cookie) throw new Error('Native authentication is unavailable');
+  return { cookie };
+}
 /** @param {unknown} value @returns {string} */
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -97,7 +101,9 @@ function quiesceNative() {
   quiesceRequest = (async () => {
     let result; let nativeRejected = false;
     try {
-      const response = await fetch(`${target}/__office/stop`, { method: 'POST', signal: AbortSignal.timeout(55000) });
+      const response = await fetch(`${target}/__office/stop`, {
+        method: 'POST', headers: nativeAuthHeaders(), signal: AbortSignal.timeout(55000),
+      });
       nativeRejected = response.status === 503;
       result = { ok: response.ok, status: response.status, body: await response.text() };
     } catch {
@@ -218,7 +224,7 @@ async function handleRequest(req, res) {
           const text=await response.text(),outcome=promptResponse(text);
           if(outcome.disposition==='rejected'){await receipt('release',descriptor).catch(()=>{});return {status:response.status,contentType:response.headers.get('content-type')??'application/json',response:text};}
           if(outcome.disposition==='ambiguous')return {status:response.status,contentType:response.headers.get('content-type')??'application/json',response:text};
-          const saved=await fetch(`${target}/__office/flush`,{method:'POST',signal:AbortSignal.timeout(30000)});
+          const saved=await fetch(`${target}/__office/flush`,{method:'POST',headers:nativeAuthHeaders(),signal:AbortSignal.timeout(30000)});
           if(!saved.ok)return {status:503,contentType:'application/json',response:JSON.stringify({result:{ok:false,error:{code:'gateway/internal',message:'Your message could not be confirmed saved. Reopen the conversation before retrying.',details:{}}}})};
           const result={status:response.status,contentType:response.headers.get('content-type')??'application/json',response:text};
           await receipt('complete',{...descriptor,...result});

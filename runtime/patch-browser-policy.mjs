@@ -4,8 +4,9 @@ import { browserPolicySource } from './browser-policy.mjs';
 
 const POLICY_SOURCE = browserPolicySource();
 const EXPECTED = Object.freeze({
-  gateway: '91abae7edfaa2bf3154680829e77b1f341aa01ba9094795aa70b96ff3e15f52b',
-  connection: '0ebcca7583e082716f79b0b55bc1749d48269cc8db2989b043b321b57abd3684',
+  gateway: '9040b94bf15da33ff8a0756e7cd408b269c149657d5ca3a1b1692892a22bf1b0',
+  connection: 'b7d24b75a0d619b230d98fe27d5d01a2a7bfb6f58578ac184dded8dcc3afaf79',
+  authentication: '0944cd24dc6dc3d0b20ef2ca840a788de498eede4aa49154adc3dda9a02d9a6a',
 });
 
 /** @param {string} source */
@@ -32,13 +33,13 @@ const PATCH_FINGERPRINTS = Object.freeze({
   ]),
   connection: Object.freeze([
     'this.browserPeer.__dshOfficeBrowser = true',
-    'peer.__dshOfficeBrowser = true',
     'await __dshOfficeBrowserFetchAllowed(request)',
     'await __dshOfficeBrowserDrainDeniedRequest(request)',
   ]),
+  authentication: Object.freeze(['peer.__dshOfficeBrowser = true']),
 });
 
-/** @param {string} source @param {'gateway' | 'connection'} kind @param {string} label */
+/** @param {string} source @param {'gateway' | 'connection' | 'authentication'} kind @param {string} label */
 function acceptMatchingPatch(source, kind, label) {
   const marker = source.match(ANY_MARKER)?.[0];
   if (marker === undefined) return false;
@@ -56,7 +57,7 @@ function acceptMatchingPatch(source, kind, label) {
 }
 
 /** Refresh only the reviewed policy prelude in an already fingerprinted patch.
- * @param {string} source @param {'gateway' | 'connection'} kind @param {string} label
+ * @param {string} source @param {'gateway' | 'connection' | 'authentication'} kind @param {string} label
  */
 function refreshInstalledPolicy(source, kind, label) {
   const marker = source.match(ANY_MARKER)?.[0];
@@ -97,7 +98,7 @@ export function patchGatewaySource(source) {
   const refreshed = refreshInstalledPolicy(source, 'gateway', 'dsh-api-gateway');
   if (refreshed !== undefined) return refreshed;
   if (digest(source) !== EXPECTED.gateway) {
-    throw new Error('dsh-api-gateway changed from pinned 0.2.2-rc.5; review the browser product policy before building.');
+    throw new Error('dsh-api-gateway changed from pinned 0.2.3-alpha.3; review the browser product policy before building.');
   }
   let next = replaceOnce(source, 'import WebSocket, { WebSocketServer } from "ws";\n',
     `import WebSocket, { WebSocketServer } from "ws";\n${MARKER}\n${POLICY_SOURCE}\n`, 'api-gateway policy prelude');
@@ -123,47 +124,67 @@ export function patchConnectionSource(source) {
   const refreshed = refreshInstalledPolicy(source, 'connection', 'dsh-client-connection');
   if (refreshed !== undefined) return refreshed;
   if (digest(source) !== EXPECTED.connection) {
-    throw new Error('dsh-client-connection changed from pinned 0.2.2-rc.5; review the browser product policy before building.');
+    throw new Error('dsh-client-connection changed from pinned 0.2.3-alpha.3; review the browser product policy before building.');
   }
   let next = replaceOnce(source, 'import { createScope } from "@deepseek-ai/dsh-scope";\n',
     `import { createScope } from "@deepseek-ai/dsh-scope";\n${MARKER}\n${POLICY_SOURCE}\n`, 'client-connection policy prelude');
   next = replaceOnce(next, '\t\tthis.browserPeer = new Peer(ctx, { principal: { kind: "owner" } });\n',
     '\t\tthis.browserPeer = new Peer(ctx, { principal: { kind: "owner" } });\n\t\tthis.browserPeer.__dshOfficeBrowser = true;\n', 'client-connection browser peer');
-  next = replaceOnce(next, '\t\tconst peer = new Peer(this.owner, {\n\t\t\tprincipal: { kind: "owner" },\n\t\t\tinteractions\n\t\t});\n',
-    '\t\tconst peer = new Peer(this.owner, {\n\t\t\tprincipal: { kind: "owner" },\n\t\t\tinteractions\n\t\t});\n\t\tpeer.__dshOfficeBrowser = true;\n', 'client-connection published peer');
   next = replaceOnce(next, '\t\t\tfetch: (request, peer) => {\n', '\t\t\tfetch: async (request, peer) => {\n', 'client-connection fetch async');
   next = replaceOnce(next, '\t\t\t\tif (route?.methods.has(request.method) === true) {\n\t\t\t\t\tif (peer.principal.kind !== "owner") return Promise.resolve(new Response("forbidden", { status: 403 }));\n\t\t\t\t\treturn route.fetch(request);\n',
     '\t\t\t\tif (route?.methods.has(request.method) === true) {\n\t\t\t\t\tif (peer.principal.kind !== "owner") return new Response("forbidden", { status: 403 });\n\t\t\t\t\tif (__dshOfficeBrowserPeer(peer) && !await __dshOfficeBrowserFetchAllowed(request)) {\n\t\t\t\t\t\tawait __dshOfficeBrowserDrainDeniedRequest(request);\n\t\t\t\t\t\treturn Response.json({ ok: false, error: { code: "product-policy", message: "This operation is not available in DSH Office." } }, { status: 403 });\n\t\t\t\t\t}\n\t\t\t\t\treturn route.fetch(request);\n', 'client-connection exact fetch policy');
   return next;
 }
 
-/** @param {{ gatewayPath?: URL, connectionPath?: URL }} [options] */
+/** Mark only the cookie-authenticated Web peer. API credentials and other
+ * in-process peers retain their independently reviewed capabilities.
+ * @param {string} source
+ */
+export function patchAuthenticationSource(source) {
+  const refreshed = refreshInstalledPolicy(source, 'authentication', 'dsh-host-authentication-token');
+  if (refreshed !== undefined) return refreshed;
+  if (digest(source) !== EXPECTED.authentication) {
+    throw new Error('dsh-host-authentication-token changed from pinned 0.2.3-alpha.3; review the browser product policy before building.');
+  }
+  let next = replaceOnce(source, 'import { Context } from "@deepseek-ai/cordis";\n',
+    `import { Context } from "@deepseek-ai/cordis";\n${MARKER}\n${POLICY_SOURCE}\n`, 'authentication-token policy prelude');
+  next = replaceOnce(next, '\tconst peer = ctx.connection.createPeer({ principal: { kind: "owner" } });\n',
+    '\tconst peer = ctx.connection.createPeer({ principal: { kind: "owner" } });\n\tpeer.__dshOfficeBrowser = true;\n', 'authentication-token browser peer');
+  return next;
+}
+
+/** @param {{ gatewayPath?: URL, connectionPath?: URL, authenticationPath?: URL }} [options] */
 export async function patchBrowserPolicy({
   gatewayPath = new URL(import.meta.resolve('@deepseek-ai/dsh-api-gateway')),
   connectionPath = new URL(import.meta.resolve('@deepseek-ai/dsh-client-connection')),
+  authenticationPath = new URL(import.meta.resolve('@deepseek-ai/dsh-host-authentication-token')),
 } = {}) {
-  const [gateway, connection] = await Promise.all([
-    readFile(gatewayPath, 'utf8'), readFile(connectionPath, 'utf8'),
+  const [gateway, connection, authentication] = await Promise.all([
+    readFile(gatewayPath, 'utf8'), readFile(connectionPath, 'utf8'), readFile(authenticationPath, 'utf8'),
   ]);
   const nextGateway = patchGatewaySource(gateway);
   const nextConnection = patchConnectionSource(connection);
+  const nextAuthentication = patchAuthenticationSource(authentication);
   await Promise.all([
     nextGateway === gateway ? undefined : writeFile(gatewayPath, nextGateway),
     nextConnection === connection ? undefined : writeFile(connectionPath, nextConnection),
+    nextAuthentication === authentication ? undefined : writeFile(authenticationPath, nextAuthentication),
   ]);
 }
 
-/** @param {{ gatewayPath?: URL, connectionPath?: URL }} [options] */
+/** @param {{ gatewayPath?: URL, connectionPath?: URL, authenticationPath?: URL }} [options] */
 export async function assertBrowserPolicyUnpatched({
   gatewayPath = new URL(import.meta.resolve('@deepseek-ai/dsh-api-gateway')),
   connectionPath = new URL(import.meta.resolve('@deepseek-ai/dsh-client-connection')),
+  authenticationPath = new URL(import.meta.resolve('@deepseek-ai/dsh-host-authentication-token')),
 } = {}) {
-  const [gateway, connection] = await Promise.all([
-    readFile(gatewayPath, 'utf8'), readFile(connectionPath, 'utf8'),
+  const [gateway, connection, authentication] = await Promise.all([
+    readFile(gatewayPath, 'utf8'), readFile(connectionPath, 'utf8'), readFile(authenticationPath, 'utf8'),
   ]);
   const patched = [
     gateway.match(ANY_MARKER)?.[0] === undefined ? undefined : 'dsh-api-gateway',
     connection.match(ANY_MARKER)?.[0] === undefined ? undefined : 'dsh-client-connection',
+    authentication.match(ANY_MARKER)?.[0] === undefined ? undefined : 'dsh-host-authentication-token',
   ].filter(Boolean);
   if (patched.length !== 0) {
     throw new Error(`Browser product policy proof patch remains installed in ${patched.join(', ')} while DSH_ENABLE_BROWSER_PRODUCT_POLICY is disabled. Restore the pinned packages before building.`);

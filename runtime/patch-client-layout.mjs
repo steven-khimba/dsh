@@ -45,9 +45,12 @@ export async function patchClientLayout(path = new URL(import.meta.resolve('@dee
   const centerAfter = 'className: AppFrame_module_css_default.centerCol,\n\t\t\t\t"data-center-col": true,\n\t\t\t\tinert: props.inert ? "" : void 0,';
   const compactCenterBefore = 'className:AppFrame_module_css_default.centerCol,inert:props.inert?``:void 0,';
   const compactCenterAfter = 'className:AppFrame_module_css_default.centerCol,"data-center-col":true,inert:props.inert?``:void 0,';
+  const alphaCenterBefore = 'className:AppFrame_module_css_default.centerCol,...inertProps(props.inert),';
+  const alphaCenterAfter = 'className:AppFrame_module_css_default.centerCol,"data-center-col":true,...inertProps(props.inert),';
   if (bundle.includes(centerBefore)) bundle = bundle.replace(centerBefore, centerAfter);
   else if (bundle.includes(compactCenterBefore)) bundle = bundle.replace(compactCenterBefore, compactCenterAfter);
-  else if (!bundle.includes(centerAfter) && !bundle.includes(compactCenterAfter)) {
+  else if (bundle.includes(alphaCenterBefore)) bundle = bundle.replace(alphaCenterBefore, alphaCenterAfter);
+  else if (!bundle.includes(centerAfter) && !bundle.includes(compactCenterAfter) && !bundle.includes(alphaCenterAfter)) {
     throw new Error('Harness client layout changed. Review the property work split-view hook.');
   }
 

@@ -621,9 +621,9 @@ const handleFixtureRequest = async (req, res) => {
         } else if (lastToolResultText.includes('VALUATION_BUILD_COMPLETE')) {
           toolUseResponse(res, 'skill', { name: 'office' });
         } else if (messages.includes('VALUATION_BUILD_COMPLETE')) {
-          if (!body?.tools?.some(tool => tool.name === 'office_render')) throw new Error('Loading Office did not expose the renderer.');
+          if (!body?.tools?.some(tool => tool.name === 'document_render')) throw new Error('Loading Office did not expose the renderer.');
           if (lastToolResultText.includes('"is_error":true')) throw new Error(`Valuation render failed: ${lastToolResultText.slice(0, 600)}`);
-          toolUseResponse(res, 'office_render', { input: 'valuation-qualification.docx', dpi: 96 });
+          toolUseResponse(res, 'document_render', { input: 'valuation-qualification.docx', dpi: 96 });
         } else if (lastToolResultText.includes('Synthetic nearby sales address') && lastToolResultText.includes('completed')) {
           const command = process.env.OFFICE_SMOKE_VALUATION_COMMAND;
           if (!command) throw new Error('Valuation workflow fixture command is unavailable.');

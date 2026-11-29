@@ -5,7 +5,7 @@ it('sends deferred office tools as ordinary functions to Sol without removing th
   const env = { MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', DEEPSEEK_API_KEY: '',
     OPENROUTER_API_KEY: 'test', OPENROUTER_MODEL: 'openai/gpt-6.2-sol', OPENROUTER_REASONING_EFFORT: 'medium' } as const;
   const input_schema = { type: 'object', properties: { filename: { type: 'string' } }, required: ['filename'] };
-  const names = ['office_convert', 'office_render'];
+  const names = ['document_convert', 'document_render'];
   const tools = names.map(name => ({ name, input_schema, description: 'Process the document.', defer_loading: true }));
   const body = modelRequestBody({
     model: 'deepseek-flash', max_tokens: 8192, stream: true, tools,

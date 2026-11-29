@@ -199,7 +199,7 @@ async function qualifyHostedSkill(python, report) {
     });
     const calls = restoredHistory.filter(event => event.type === 'tool/call').map(event => event.data?.name);
     const researchTools = ['estate_valuation_comparables_start', 'estate_valuation_comparables_collect'];
-    assert.deepEqual(calls, [researchTools[0], 'write', researchTools[1], 'bash', 'skill', 'office_render', 'present']);
+    assert.deepEqual(calls, [researchTools[0], 'write', researchTools[1], 'bash', 'skill', 'document_render', 'present']);
     const renderResult = restoredHistory.find(event => event.type === 'tool/result'
       && event.data?.message?.content?.some(block => block.type === 'text' && /^Rendered \d+ images? of /u.test(block.text ?? '')));
     const renderBlocks = renderResult?.data?.message?.content ?? [];
