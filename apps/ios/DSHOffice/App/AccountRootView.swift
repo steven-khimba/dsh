@@ -1,10 +1,16 @@
 import SwiftUI
 
 struct AccountRootView: View {
+  enum ValuationActivityReconciliation: Equatable {
+    case preserve
+    case keep(ValuationActivityAttributes.Scope?)
+  }
+
   private struct ValuationActivityContext: Equatable {
     let phase: AppPhase
     let scope: WorkspaceScope?
     let isForeground: Bool
+    let isSwitchingOrganisation: Bool
   }
 
   @Environment(\.scenePhase) private var scenePhase
@@ -49,19 +55,36 @@ struct AccountRootView: View {
   }
 
   private var valuationActivityContext: ValuationActivityContext {
-    .init(phase: model.phase, scope: model.workspaceScope, isForeground: scenePhase == .active)
+    .init(
+      phase: model.phase, scope: model.workspaceScope, isForeground: scenePhase == .active,
+      isSwitchingOrganisation: model.isSwitchingOrganisation
+    )
   }
 
   private func updateValuationActivities() async {
-    switch model.phase {
-    case .ready:
-      let activities = model.featureModels?.valuationActivities
-      await ValuationLiveActivities.reconcile(keeping: activities?.scope)
-      if !Task.isCancelled, scenePhase == .active { activities?.restore() }
-    case .signedOut, .selectingOrganisation:
-      await ValuationLiveActivities.reconcile(keeping: nil)
-    case .launching, .unavailable:
-      break
+    let activities = model.featureModels?.valuationActivities
+    switch Self.valuationActivityReconciliation(
+      phase: model.phase, scope: activities?.scope,
+      explicitOrganisationSwitch: model.isSwitchingOrganisation
+    ) {
+    case .preserve:
+      return
+    case let .keep(scope):
+      await ValuationLiveActivities.reconcile(keeping: scope)
+      if scope != nil, !Task.isCancelled, scenePhase == .active { activities?.restore() }
+    }
+  }
+
+  nonisolated static func valuationActivityReconciliation(
+    phase: AppPhase, scope: ValuationActivityAttributes.Scope?,
+    explicitOrganisationSwitch: Bool = false
+  ) -> ValuationActivityReconciliation {
+    switch phase {
+    case .ready: .keep(scope)
+    case .signedOut, .selectingOrganisation, .unavailable: .keep(nil)
+    case .launching:
+      // Preserve activities during cold launch so the restored account can reclaim them.
+      explicitOrganisationSwitch ? .keep(nil) : .preserve
     }
   }
 

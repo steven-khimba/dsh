@@ -187,6 +187,13 @@ Published report review and issue require the exact CRM case and version revisio
 Formal signed reports and history use CRM authorisation on each read. Drafting
 launches in the requesting user's private workspace. The optional enquiry prefill
 uses an opaque, short-lived handoff and requires an explicit save to share fields.
+Prospect and valuation-case creates write a user-, organisation- and
+operation-scoped recovery receipt to tab session storage before transport. The
+adapter stores only an opaque request digest, CRM idempotency key and timestamps;
+it never stores the form payload. Exact remount retries reuse the saved key, while
+changed, expired or invalid evidence blocks until the user checks CRM and
+explicitly clears the receipt. Updates and signed-report submissions retain their
+existing recovery contracts.
 
 Independent screen data must settle independently. Inbox startup does not await
 Drafts, Settings connections do not await workspace or team responses, and closed

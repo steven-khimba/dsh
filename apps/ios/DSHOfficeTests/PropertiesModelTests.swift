@@ -458,4 +458,34 @@ final class PropertiesModelTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-Office-Workspace"), "workspace-one")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access-token")
     }
+
+    func testRoomPlanUploadRejectsInvalidPrivateFileIdentity() async throws {
+        let bytes = Data("usdz evidence".utf8)
+        let digest = ProtectedDocumentStore.digest(bytes)
+        let filename = "RoomPlan-11111111-1111-4111-8111-111111111111.usdz"
+        let invalidIdentities: [(id: String, version: Int)] = [
+            ("not-a-file-id", 7),
+            ("22222222-2222-4222-8222-222222222222", 0),
+        ]
+        for identity in invalidIdentities {
+            let response = try JSONSerialization.data(withJSONObject: ["file": [
+                "id": identity.id, "filename": filename,
+                "contentType": "model/vnd.usdz+zip", "bytes": bytes.count, "digest": digest,
+                "kind": "source", "version": identity.version, "createdAt": 1_800_000,
+            ]])
+            let transport = RoomPlanUploadTransport(responseData: response)
+            let origin = try XCTUnwrap(URL(string: "https://reagent.example.com"))
+            let repository = LivePropertyRepository(
+                api: APIClient(baseURL: origin, transport: transport),
+                tokens: PropertyTestTokens(), organisationId: "org-one", workspaceId: "workspace-one",
+                baseURL: origin, uploadTransport: transport
+            )
+
+            await XCTAssertThrowsErrorAsync {
+                _ = try await repository.uploadRoomPlanEvidence(bytes, filename: filename, digest: digest)
+            } verify: { error in
+                XCTAssertEqual(error as? APIClientError, .invalidResponseBody)
+            }
+        }
+    }
 }

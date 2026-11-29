@@ -45,7 +45,11 @@ export const estateJsonMaximumBytes = 1024 * 1024;
 export const thumbnailMaxBytes = 512 * 1024;
 export const thumbnailSources = "asset.kind='photo' AND asset.content_type IN ('image/jpeg','image/png') AND asset.bytes BETWEEN 1 AND ?";
 export const thumbnailCacheName = 'estate-photo-thumbnails-v1';
-export const thumbnailHeaders = { 'content-type': 'image/webp', 'cache-control': 'private, max-age=604800', 'vary': 'Cookie' };
+// The named edge cache is content-addressed and is consulted only after current
+// organisation authority is checked. Do not also retain private thumbnails in
+// the browser: the browser session cookie survives an organisation switch, so
+// it cannot be a safe cache partition for mutable account authority.
+export const thumbnailHeaders = { 'content-type': 'image/webp', 'cache-control': 'private, no-store' };
 export interface BrandVersionRow { id:string; organisation_id:string; version:number; revision:number; status:string; source_asset_ids:string; human_specification:string|null; specification_json:string|null; observations_json:string; conflicts_json:string; missing_assets_json:string; created_at:number; activated_at:number|null; analysis_job_id:string|null }
 export interface CampaignRow { id:string; organisation_id:string; property_id:string; brand_version_id:string; version:number; revision:number; property_revision:number; status:string; content_json:string; issues_json:string; photo_order_json:string; crops_json:string; asset_ids:string; created_at:number; updated_at:number; approved_by:string|null; approved_at:number|null }
 export interface CampaignJoinedRow extends CampaignRow { current_property_revision:number; current_property_status:string; brand_status:string; facts_status:string }

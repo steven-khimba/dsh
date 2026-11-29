@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { isDirectExecution } from './guard-filesystem.mjs';
+import { fixtureEnvironment } from './fixture-environment.mjs';
 
 const require = createRequire(import.meta.url);
 const EXPORT_ORIGIN = 'https://workspace-export.invalid';
@@ -270,7 +271,7 @@ export async function exportWorkspaceShell({ root = resolve('.') } = {}) {
       cwd: root,
       detached: true,
       env: {
-        ...process.env,
+        ...fixtureEnvironment(),
         DSH_HOME: home,
         OFFICE_WORKSPACE_ROOT: workspace,
         OFFICE_GATEWAY: `http://127.0.0.1:${gatewayPort}`,

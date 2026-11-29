@@ -12,7 +12,7 @@ import { PageHeader } from "../../shared/PageHeader.js";
 import { PartySearchPicker } from "./DealActions.js";
 import { errorMessage, formText, Status } from "./internal.js";
 import { humanise, propertyHash } from "./model.js";
-import { RegisterLink, RegisterPropertyPicker, StaffPicker, submitRegisterFilters, useRegisterMutation, useRegisterResource } from "./register-controls.js";
+import { RegisterCreateRecoveryNotice, RegisterLink, RegisterPropertyPicker, StaffPicker, submitRegisterFilters, useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 export interface RegisterProps {
   readonly operation: PropertyRegisterClient;
@@ -102,7 +102,9 @@ export function ValuationForm({ props, record, seed, onDone }: {
   readonly seed?: ValuationSeed;
   readonly onDone: (id: string) => void;
 }) {
-  const mutation = useRegisterMutation(props.operation);
+  const mutation = useRegisterMutation(props.operation, record ? undefined : {
+    userId: props.userId, organisationId: props.organisationId, operation: "valuation.case.create",
+  });
   const data = record?.data ?? {};
   const rawSubject = data["suppliedSubject"];
   const subject = rawSubject ? registerObject(rawSubject) : {};
@@ -159,6 +161,7 @@ export function ValuationForm({ props, record, seed, onDone }: {
       </>}
     </fieldset>
     {mutation.failure ? <Status message={mutation.failure} error /> : null}
+    <RegisterCreateRecoveryNotice pending={mutation.recoveryPending} busy={mutation.busy} discard={mutation.discardRecovery} />
     <button type="submit" disabled={mutation.busy}>{mutation.busy ? "Saving…" : record ? "Save case details" : "Create valuation case"}</button>
   </form>;
 }

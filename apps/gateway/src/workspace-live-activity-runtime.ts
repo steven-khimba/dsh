@@ -2,11 +2,11 @@ import { readVoiceValuationJob } from './live-voice-valuation-job.js';
 import { nativeError } from './native-errors.js';
 import { nativeWorkspaceAccessActive } from './native-prompt.js';
 import {
-  applePushConfiguration, maximumValuationLiveActivities, maximumValuationLiveActivityCancellations,
+  applePushConfiguration, endAppleLiveActivity, maximumValuationLiveActivities, maximumValuationLiveActivityCancellations,
   readValuationLiveActivityCancellations, readValuationLiveActivityRegistrations,
   sendAppleLiveActivity, valuationLiveActivityCancellationLifetime, valuationLiveActivityCancellationStorageKey,
   valuationLiveActivityLifetime, valuationLiveActivityRefreshInterval, valuationLiveActivityState,
-  valuationLiveActivityStorageKey, type NativeValuationLiveActivityCancellation,
+  valuationLiveActivityStorageKey, type ApplePushConfiguration, type NativeValuationLiveActivityCancellation,
   type NativeValuationLiveActivityInput, type NativeValuationLiveActivityRegistration,
 } from './native-valuation-live-activity.js';
 import type { WorkspaceRecord } from './types.js';
@@ -44,12 +44,8 @@ export abstract class WorkspaceLiveActivityRuntime extends WorkspaceVoiceRuntime
   private async removeRevokedSessionLiveActivities(sessionHash: string): Promise<void> {
     const workspace = await this.record().catch(() => null);
     if (!workspace || await nativeWorkspaceAccessActive(this.env, workspace, sessionHash)) return;
-    await this.ctx.storage.transaction(async tx => {
-      const registrations = readValuationLiveActivityRegistrations(await tx.get(valuationLiveActivityStorageKey));
-      const retainedRegistrations = registrations.filter(item => item.sessionHash !== sessionHash);
-      if (retainedRegistrations.length) await tx.put(valuationLiveActivityStorageKey, retainedRegistrations);
-      else await tx.delete(valuationLiveActivityStorageKey);
-    });
+    const retired = await this.detachLiveActivities(item => item.sessionHash === sessionHash);
+    await this.endDetachedLiveActivities(retired);
   }
 
   async registerNativeValuationLiveActivity(
@@ -211,6 +207,7 @@ export abstract class WorkspaceLiveActivityRuntime extends WorkspaceVoiceRuntime
     const current = readValuationLiveActivityRegistrations(
       await this.ctx.storage.get(valuationLiveActivityStorageKey),
     );
+    if (this.deleting || this.deletionCleanup) return undefined;
     return current.find(item => this.sameLiveActivity(item, expected));
   }
 
@@ -240,10 +237,42 @@ export abstract class WorkspaceLiveActivityRuntime extends WorkspaceVoiceRuntime
 
   protected async clearNativeValuationLiveActivities(): Promise<void> {
     this.deleteSchedules('maintainValuationLiveActivities');
-    await Promise.all([
-      this.ctx.storage.delete(valuationLiveActivityStorageKey),
+    const [retired] = await Promise.all([
+      this.detachLiveActivities(() => true),
       this.ctx.storage.delete(valuationLiveActivityCancellationStorageKey),
     ]);
+    await this.endDetachedLiveActivities(retired);
+  }
+
+  private async detachLiveActivities(
+    matches: (item: NativeValuationLiveActivityRegistration) => boolean,
+  ): Promise<NativeValuationLiveActivityRegistration[]> {
+    return this.ctx.storage.transaction(async tx => {
+      const registrations = readValuationLiveActivityRegistrations(await tx.get(valuationLiveActivityStorageKey));
+      const retired: NativeValuationLiveActivityRegistration[] = [];
+      const retained = registrations.filter(item => {
+        if (!matches(item)) return true;
+        retired.push(item);
+        return false;
+      });
+      if (!retained.length) await tx.delete(valuationLiveActivityStorageKey);
+      else if (retired.length) await tx.put(valuationLiveActivityStorageKey, retained);
+      return retired;
+    });
+  }
+
+  private async endDetachedLiveActivities(
+    retired: NativeValuationLiveActivityRegistration[],
+    config: ApplePushConfiguration | null = applePushConfiguration(this.env),
+  ): Promise<void> {
+    if (!config || !retired.length) return;
+    // Once detached, tokens cannot resume updates or survive a failed terminal push.
+    const timestamp = Date.now();
+    const results = await Promise.allSettled(retired.filter(item => item.expiresAt > timestamp)
+      .map(item => endAppleLiveActivity(config, item, timestamp)));
+    if (results.some(result => result.status === 'rejected' || !result.value.delivered && !result.value.discardToken)) {
+      console.warn(JSON.stringify({ event: 'valuation_live_activity_retirement_delivery_failed' }));
+    }
   }
 
   private async pruneValuationLiveActivityCancellations(timestamp: number): Promise<number | undefined> {
@@ -290,6 +319,7 @@ export abstract class WorkspaceLiveActivityRuntime extends WorkspaceVoiceRuntime
 
   private async runValuationLiveActivityMaintenance(): Promise<void> {
     this.deleteSchedules('maintainValuationLiveActivities');
+    if (this.deleting || this.deletionCleanup) return;
     const timestamp = Date.now();
     const nextCancellationExpiry = await this.pruneValuationLiveActivityCancellations(timestamp);
     const config = applePushConfiguration(this.env);
@@ -315,10 +345,7 @@ export abstract class WorkspaceLiveActivityRuntime extends WorkspaceVoiceRuntime
     try { workspace = await this.record(); }
     catch (error) {
       if (error instanceof WorkspaceUnavailableError || error instanceof WorkspaceAccessRevokedError) {
-        await Promise.all([
-          this.ctx.storage.delete(valuationLiveActivityStorageKey),
-          this.ctx.storage.delete(valuationLiveActivityCancellationStorageKey),
-        ]);
+        await this.clearNativeValuationLiveActivities();
       } else {
         await this.ensureValuationLiveActivityMaintenance(60);
       }
@@ -333,7 +360,8 @@ export abstract class WorkspaceLiveActivityRuntime extends WorkspaceVoiceRuntime
       try { accessActive = await nativeWorkspaceAccessActive(this.env, workspace, registration.sessionHash); }
       catch { continue; }
       if (!accessActive) {
-        await this.mutateCurrentLiveActivity(registration);
+        const retired = await this.detachLiveActivities(item => this.sameLiveActivity(item, registration));
+        await this.endDetachedLiveActivities(retired, config);
         continue;
       }
       if (registration.nextAttemptAt !== undefined && registration.nextAttemptAt > timestamp) continue;

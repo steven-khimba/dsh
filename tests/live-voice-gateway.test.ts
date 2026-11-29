@@ -990,11 +990,11 @@ describe('live voice connection races', () => {
   it('logs timing metadata without request, response or item content', () => {
     const secret = 'private valuation for 14 Example Road';
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    const turn = activeTurn({ items: [secret], request: secret, response: secret });
+    const turn = activeTurn({ items: [secret], request: secret, response: secret, acceptedAt: 100, responseStartedAt: 150, propertyConfirmed: true });
     const { connection } = baseConnection({ activeTurn: turn, send: vi.fn() });
     connection.settleTurn(turn, 'completed');
     expect(info).toHaveBeenCalledOnce();
     expect(JSON.stringify(info.mock.calls)).not.toContain(secret);
-    expect(info.mock.calls[0]?.[0]).toBe('live_voice_turn_timing');
+    expect(info.mock.calls[0]).toEqual(['live_voice_turn_timing', expect.objectContaining({ propertyConfirmed: true, responseRequestMs: 50, responseAcknowledgementMs: null })]);
   });
 });

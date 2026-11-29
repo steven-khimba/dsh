@@ -37,6 +37,10 @@ export function logLiveVoiceTurn(turn: ActiveTurn, outcome: TurnOutcome, callId:
     speechEndToCommitMs: turn.speechEndedAt === undefined ? null : Math.max(0, turn.acceptedAt - turn.speechEndedAt),
     speechEndToUsefulAudioMs: turn.speechEndedAt === undefined || usefulAudioAt === undefined
       ? null : Math.max(0, usefulAudioAt - turn.speechEndedAt),
+    propertyConfirmed: turn.propertyConfirmed ?? false,
+    responseRequestMs: turn.responseStartedAt === undefined ? null : turn.responseStartedAt - turn.acceptedAt,
+    responseAcknowledgementMs: turn.responseStartedAt === undefined || turn.responseAcknowledgedAt === undefined
+      ? null : turn.responseAcknowledgedAt - turn.responseStartedAt,
     firstAudioMs: turn.firstAudioAt === undefined ? null : turn.firstAudioAt - turn.startedAt,
     workspaceMs: turn.toolRoute === 'workspace' ? toolMs : null,
     historyMs: turn.toolRoute === 'history' ? toolMs : null,

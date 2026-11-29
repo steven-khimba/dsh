@@ -48,6 +48,16 @@ session:
       commits each utterance. Legacy clients send commit and interrupt
       themselves.
 
+      When ready includes microphoneStatus set to true, send
+      {"type":"microphone_status","muted":true} on mute and the same command
+      with muted set to false on unmute. The gateway updates the provider's
+      call context without requesting a new reply. It serialises updates and
+      keeps only the latest transition while one is pending. A rejected update
+      is logged but does not end the call or retry automatically. The iPhone
+      remains responsible for enforcing mute locally and sending synthetic
+      silence while muted. Clients must not send this command unless ready
+      advertises microphoneStatus.
+
       During Eircode intake, the gateway uses temporary speech-to-text to
       reconcile characters from the same committed audio item. The gateway
       waits for relevant speech before interrupting an in-progress reply.

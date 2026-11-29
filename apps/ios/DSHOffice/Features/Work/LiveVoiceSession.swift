@@ -491,7 +491,7 @@ private extension LiveVoiceSession {
             case .offered:
                 break
             case .capturing:
-                enqueue(.data(pcm), id: id)
+                if !isMicrophoneMuted { enqueue(.data(pcm), id: id) }
                 return
             }
         }

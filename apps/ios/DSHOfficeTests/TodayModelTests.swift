@@ -69,6 +69,28 @@ private actor TodayStub: TodayServing {
 }
 
 final class TodayModelTests: XCTestCase {
+    func testValuationActivitiesConvergeOnTerminalAccountFailureWithoutBreakingColdLaunchRestore() {
+        let scope = ValuationActivityAttributes.Scope(
+            userID: "user", organisationID: "agency", workspaceID: String(repeating: "a", count: 32)
+        )
+
+        XCTAssertEqual(
+            AccountRootView.valuationActivityReconciliation(phase: .launching, scope: nil), .preserve
+        )
+        XCTAssertEqual(
+            AccountRootView.valuationActivityReconciliation(
+                phase: .launching, scope: nil, explicitOrganisationSwitch: true
+            ),
+            .keep(nil)
+        )
+        XCTAssertEqual(
+            AccountRootView.valuationActivityReconciliation(phase: .ready, scope: scope), .keep(scope)
+        )
+        XCTAssertEqual(
+            AccountRootView.valuationActivityReconciliation(phase: .unavailable, scope: nil), .keep(nil)
+        )
+    }
+
     func testDraftSummariesUseHonestTitlesAndOnlyVerifiedWebRoutes() {
         let schedule = TodayDraftSummary(
             id: "schedule:one", kind: "schedule", resourceId: "one", updatedAt: 1_700_000_000

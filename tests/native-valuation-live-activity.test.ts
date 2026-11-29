@@ -231,16 +231,23 @@ describe('native valuation Live Activity APNs projection', () => {
     expect(await workspace.listSchedules('maintainValuationLiveActivities')).toHaveLength(1);
   });
 
-  it('removes registrations and their maintenance wake during workspace deletion', async () => {
-    const { workspace, row, values } = await createWorkspaceFixture();
+  it('erases registrations during workspace deletion even when the silent end is rejected', async () => {
+    const { workspace, row, values, sessionHash } = await configuredValuationWorkspace();
     const timestamp = Date.now();
     values.set('native-valuation-live-activities:v1', [{
       activityId: '11111111-1111-4111-8111-111111111111',
       conversationId: 'valuation-deleted',
       pushToken: 'cafe',
-      sessionHash: 'a'.repeat(43),
+      sessionHash,
       registeredAt: timestamp,
       expiresAt: timestamp + 60_000,
+    }, {
+      activityId: '33333333-3333-4333-8333-333333333333',
+      conversationId: 'valuation-expired',
+      pushToken: 'beef',
+      sessionHash,
+      registeredAt: timestamp - 60_000,
+      expiresAt: timestamp - 1,
     }]);
     values.set(valuationLiveActivityCancellationStorageKey, [{
       activityId: '22222222-2222-4222-8222-222222222222',
@@ -248,12 +255,21 @@ describe('native valuation Live Activity APNs projection', () => {
       sessionHash: 'b'.repeat(43),
       expiresAt: timestamp + 60_000,
     }]);
+    let erasedAtDispatch = false;
+    const push = vi.fn(async () => {
+      erasedAtDispatch = !values.has('native-valuation-live-activities:v1')
+        && !values.has(valuationLiveActivityCancellationStorageKey);
+      return new Response(null, { status: 503 });
+    });
+    vi.stubGlobal('fetch', push);
     await workspace.schedule(1, 'maintainValuationLiveActivities');
     expect(await workspace.listSchedules('maintainValuationLiveActivities')).toHaveLength(1);
     await workspace.deleteWorkspace(row.id);
     expect(values.has('native-valuation-live-activities:v1')).toBe(false);
     expect(values.has(valuationLiveActivityCancellationStorageKey)).toBe(false);
     expect(await workspace.listSchedules('maintainValuationLiveActivities')).toHaveLength(0);
+    expect(push).toHaveBeenCalledOnce();
+    expect(erasedAtDispatch).toBe(true);
   });
 
   it('prunes expired explicit-stop receipts', async () => {
@@ -360,7 +376,7 @@ describe('native valuation Live Activity APNs projection', () => {
       .toMatchObject({ lastState: 'working' });
   });
 
-  it('removes a revoked session registration without sending to APNs', async () => {
+  it('ends a revoked session activity without sending job status or an alert', async () => {
     const { workspace, values, db, sessionHash } = await configuredValuationWorkspace();
     const timestamp = Date.now();
     values.set('native-valuation-live-activities:v1', [{
@@ -378,10 +394,15 @@ describe('native valuation Live Activity APNs projection', () => {
       expiresAt: timestamp + 60_000,
     }]);
     db.raw.prepare('DELETE FROM sessions WHERE token_hash=?').run(sessionHash);
-    const push = vi.fn(async () => new Response(null, { status: 200 }));
+    const push = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 200 }));
     vi.stubGlobal('fetch', push);
     await workspace.maintainValuationLiveActivities();
-    expect(push).not.toHaveBeenCalled();
+    expect(push).toHaveBeenCalledOnce();
+    const payload = JSON.parse(String(push.mock.calls[0]?.[1]?.body));
+    expect(payload).toEqual({ aps: {
+      timestamp: expect.any(Number), event: 'end', 'content-state': { status: 'failed' },
+      'dismissal-date': payload.aps.timestamp - 1,
+    } });
     expect(values.has('native-valuation-live-activities:v1')).toBe(false);
     expect(values.has(valuationLiveActivityCancellationStorageKey)).toBe(true);
     expect(await workspace.listSchedules('maintainValuationLiveActivities')).toHaveLength(1);
@@ -404,9 +425,12 @@ describe('native valuation Live Activity APNs projection', () => {
     (workspace as unknown as { ctx: { waitUntil(task: Promise<unknown>): void } }).ctx.waitUntil = task => {
       background.push(task);
     };
+    const push = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', push);
     workspace.revokeNativeLiveVoice(sessionHash);
     await Promise.all(background);
     expect(values.has('native-valuation-live-activities:v1')).toBe(true);
+    expect(push).not.toHaveBeenCalled();
 
     background = [];
     db.raw.prepare('DELETE FROM sessions WHERE token_hash=?').run(sessionHash);
@@ -414,6 +438,9 @@ describe('native valuation Live Activity APNs projection', () => {
     await Promise.all(background);
     expect(values.has('native-valuation-live-activities:v1')).toBe(false);
     expect(values.has(valuationLiveActivityCancellationStorageKey)).toBe(true);
+    expect(push).toHaveBeenCalledOnce();
+    await workspace.maintainValuationLiveActivities();
+    expect(push).toHaveBeenCalledOnce();
   });
 
   it('re-arms maintenance after a callback scheduling fault', async () => {

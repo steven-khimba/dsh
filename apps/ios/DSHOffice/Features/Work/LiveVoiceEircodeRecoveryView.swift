@@ -19,8 +19,12 @@ struct LiveVoiceEircodeRecoveryView: View {
                 Text("Let’s get the Eircode clearly")
                     .font(.title2.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
-                Text("Hold while you spell it, or type it below. Speech-to-text follows your call privacy setting.")
+                Text("Hold while you spell it, or enter all seven characters below. "
+                     + "Speech-to-text follows your call privacy setting.")
                     .foregroundStyle(OfficeTheme.secondaryText)
+                if let message = session.eircodeRecovery?.message {
+                    Text(message).foregroundStyle(OfficeTheme.secondaryText)
+                }
                 captureControls
                 typedEntry
                 Button("Continue speaking") {
@@ -28,7 +32,7 @@ struct LiveVoiceEircodeRecoveryView: View {
                     session.declineEircodeRecovery()
                 }
                 .frame(maxWidth: .infinity)
-                .disabled(session.eircodeRecovery?.state == .declining)
+                .disabled(!canDeclineRecovery)
                 .accessibilityIdentifier("work.liveVoice.eircode.decline")
             }
             .padding(20)
@@ -44,7 +48,9 @@ struct LiveVoiceEircodeRecoveryView: View {
 
     @ViewBuilder private var captureControls: some View {
         if session.eircodeRecovery?.state == .declining {
-            ProgressView("Returning to hands-free voice…")
+            if session.eircodeRecovery?.message == nil {
+                ProgressView("Returning to hands-free voice…")
+            }
         } else if session.eircodeRecovery?.state == .unavailable {
             Text("Focused capture is unavailable. Type the Eircode or continue speaking.")
                 .font(.subheadline)
@@ -75,8 +81,7 @@ struct LiveVoiceEircodeRecoveryView: View {
             Button("Use typed Eircode") { submit() }
                 .frame(maxWidth: .infinity)
                 .buttonStyle(VoiceCallButtonStyle(fill: OfficeTheme.actionFill, ink: .white))
-                .disabled(eircode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || !canSubmitTypedEircode)
+                .disabled(LiveVoiceSession.submittableEircode(eircode) == nil || !canSubmitTypedEircode)
                 .accessibilityIdentifier("work.liveVoice.eircode.submit")
         }
     }
@@ -84,6 +89,11 @@ struct LiveVoiceEircodeRecoveryView: View {
     private var canSubmitTypedEircode: Bool {
         guard let state = session.eircodeRecovery?.state else { return false }
         return state == .offered || state == .unavailable
+    }
+
+    private var canDeclineRecovery: Bool {
+        guard let recovery = session.eircodeRecovery, !recovery.offerClosed else { return false }
+        return recovery.state == .offered || recovery.state == .unavailable
     }
 
     private func submit() {

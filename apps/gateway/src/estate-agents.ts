@@ -164,7 +164,8 @@ estateAgents.get('/properties', async c => {
   const coverByProperty=new Map<string,string>();for(const cover of covers.results)if(!coverByProperty.has(cover.property_id))coverByProperty.set(cover.property_id,cover.id);
   return c.json({ properties: filtered.map(property => {
     const cover=coverByProperty.get(property.id);
-    return {...propertyView(property),workflow:estateWorkflow(workflows.get(property.id)!),...(cover?{coverPhotoUrl:`/api/estate-agents/properties/${property.id}/assets/${cover}/thumbnail`}:{})};
+    // Use a fresh browser cache key for thumbnails previously served with a week-long lifetime.
+    return {...propertyView(property),workflow:estateWorkflow(workflows.get(property.id)!),...(cover?{coverPhotoUrl:`/api/estate-agents/properties/${property.id}/assets/${cover}/thumbnail?v=2`}:{})};
   }), next: after??null });
 });
 estateAgents.post('/properties',async c=>{

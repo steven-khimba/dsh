@@ -86,8 +86,14 @@ actor DocumentDownloadClient {
     return try decoder.decode(DocumentPreviewManifest.self, from: data)
   }
 
-  func previewPage(path: String) async throws -> Data {
-    guard path.hasPrefix("/api/mobile/v1/files/previews/"), !path.contains("?"), !path.contains("#")
+  func previewPage(path: String, previewID: String, page: Int) async throws -> Data {
+    let segments = path.split(separator: "/", omittingEmptySubsequences: true)
+    guard segments.count == 8,
+      segments[0] == "api", segments[1] == "mobile", segments[2] == "v1",
+      segments[3] == "files", segments[4] == "previews",
+      segments[5].removingPercentEncoding == previewID,
+      segments[6] == "pages", Int(segments[7]) == page, page > 0,
+      !path.contains("?"), !path.contains("#")
     else {
       throw DocumentConsumerError.unsafeURL
     }

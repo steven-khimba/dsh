@@ -78,6 +78,12 @@ use the existing message and result projection. The lookup adds no persistent
 cross-chat index, excludes in-progress transcripts and shares no raw audio or
 internal tool data. Follow-up reads are fenced to the current call and workspace.
 
+The private workspace also owns the bounded transcript recovery journal. Its
+entries contain a transcript conversation ID, a due time and a retry state in
+the existing Durable Object storage. Recovery removes entries when the capture
+has ended and archive work is scheduled, when the conversation is unavailable,
+or when the workspace is deleted.
+
 The transcript conversation is visible in the user's normal private history and
 can be read or deleted there. Conversation deletion removes its local events and
 trace archive; workspace deletion removes all of them. Where `TRACE_ARCHIVE` is
@@ -181,6 +187,19 @@ valuer, reviewer or agency owner/administrator. Private chat drafts and working
 files stay with the originating workspace. Private workspace key-value storage
 holds the case-to-session reference and short-lived prospect handoff; CRM
 rechecks case access before either flow retrieves shared facts.
+
+New prospect and valuation-case forms keep one tab-scoped recovery receipt before
+dispatching a CRM create. The browser receipt is coordination state, not a copy
+of the prospect, valuation or property: it contains only the user, organisation
+and operation scope, the CRM idempotency key, a SHA-256 digest of the canonical
+request and recovery timestamps. Raw contact details, addresses, Eircodes and
+form values are not written to browser storage. The receipt lives in
+`sessionStorage` until CRM returns a confirmed response, the user explicitly
+confirms that they checked CRM and clears it, or the browser session ends. Its
+automatic retry window is 30 days; an older, corrupt or clock-inconsistent
+receipt fails closed for review instead of issuing a new create. CRM remains the
+authoritative record and idempotency owner. This introduces no database table or
+editable master.
 
 The Property Services Regulatory Authority publishes the Residential Property
 Price Register. DSH holds a shared, read-only copy of its public national

@@ -242,7 +242,8 @@ export function classifyEircodeConfirmation(text: string): 'affirmed' | 'rejecte
   const value = text.trim().toLowerCase().replaceAll('’', "'").replace(/[,!.?]+/gu, ' ').replace(/\s+/gu, ' ').trim();
   if (!value || value.split(/\s+/u).length > 12) return 'unknown';
   if (/\b(?:no|nope|incorrect|wrong|different|isn'?t|is not|not right|not correct|don'?t)\b/u.test(value)) return 'rejected';
-  return /^(?:(?:yes|yeah|yep)(?: |$))?(?:correct|exactly|right|that(?:'s| is) (?:right|it|correct|the right (?:property|address))|it is|the right property)?$/u.test(value)
+  const confirmation = value.replace(/^that(?:'s| is) (?=(?:yes|yeah|yep) )/u, '').replace(/ (?:yes|yeah|yep)$/u, '');
+  return /^(?:(?:yes|yeah|yep)(?: |$))?(?:correct|exactly|right|that(?:'s| is) (?:right|it|correct|the right (?:property|address))|it is|the right property)?$/u.test(confirmation)
     ? 'affirmed' : 'unknown';
 }
 

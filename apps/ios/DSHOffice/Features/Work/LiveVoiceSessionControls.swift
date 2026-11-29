@@ -25,6 +25,7 @@ extension LiveVoiceSession {
                 if case .data = frame { return true }
                 return false
             }
+            endFocusedCapture(cancel: true)
         }
         if supportsMicrophoneStatus, let id = attempt {
             send(LiveVoiceCommand(type: .microphoneStatus, muted: muted), id: id)

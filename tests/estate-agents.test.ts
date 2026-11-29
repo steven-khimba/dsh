@@ -263,7 +263,7 @@ describe('estate agency workspace',()=>{
     const response=await app.fetch(accountRequest('/api/estate-agents/properties'),env);
     expect(response.status).toBe(200);
     expect((await response.json() as any).properties).toEqual([
-      expect.objectContaining({id:'p1',coverPhotoUrl:'/api/estate-agents/properties/p1/assets/cover/thumbnail'}),
+      expect.objectContaining({id:'p1',coverPhotoUrl:'/api/estate-agents/properties/p1/assets/cover/thumbnail?v=2'}),
     ]);
   });
 
@@ -285,7 +285,8 @@ describe('estate agency workspace',()=>{
     const match = vi.fn(async (key: Request) => entries.get(key.url)?.clone());
     const put = vi.fn(async (key: Request, response: Response) => { entries.set(key.url, response); });
     vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue({ match, put }) });
-    const path = '/api/estate-agents/properties/p1/assets/a1/thumbnail';
+    const legacyPath = '/api/estate-agents/properties/p1/assets/a1/thumbnail';
+    const path = `${legacyPath}?v=2`;
 
     expect((await app.fetch(accountRequest(path, 'GET', undefined, 'bob'), env)).status).toBe(404);
     expect((await app.fetch(accountRequest(path.replace('/p1/', '/wrong/')), env)).status).toBe(404);
@@ -294,22 +295,23 @@ describe('estate agency workspace',()=>{
     const response = await app.fetch(accountRequest(path), env);
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('image/webp');
-    expect(response.headers.get('cache-control')).toBe('private, max-age=604800');
-    expect(response.headers.get('vary')).toContain('Cookie');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('vary')).toBeNull();
     expect(await response.text()).toBe('small WebP');
     expect(get).toHaveBeenCalledWith('original-key');
     expect(input).toHaveBeenCalledWith(source);
     expect(transform).toHaveBeenCalledWith({ width: 768, height: 768, fit: 'scale-down' });
     expect(output).toHaveBeenCalledWith({ format: 'image/webp', quality: 75, anim: false });
 
-    const cached = await app.fetch(accountRequest(path), env);
-    expect(cached.headers.get('cache-control')).toBe('private, max-age=604800');
+    const cached = await app.fetch(accountRequest(legacyPath), env);
+    expect(cached.headers.get('cache-control')).toBe('no-store');
     expect(put.mock.calls[0]![1].headers.get('cache-control')).toBe('max-age=604800');
     expect(await cached.text()).toBe('small WebP');
     expect(get).toHaveBeenCalledTimes(1);
     expect(input).toHaveBeenCalledTimes(1);
     expect(put).toHaveBeenCalledTimes(1);
     expect((await app.fetch(accountRequest(path, 'GET', undefined, 'bob'), env)).status).toBe(404);
+    expect((await app.fetch(accountRequest(legacyPath, 'GET', undefined, 'bob'), env)).status).toBe(404);
     expect(match).toHaveBeenCalledTimes(2);
     db.raw.prepare("UPDATE estate_assets SET delete_requested_at=? WHERE id='a1'").run(ts);
     expect((await app.fetch(accountRequest(path), env)).status).toBe(404);

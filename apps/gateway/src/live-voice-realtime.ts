@@ -149,6 +149,22 @@ If the caller says they did not hear a greeting or asks why you did not greet th
 Only call hang_up when the caller explicitly asks to end this call or gives a clear standalone goodbye. Say a short goodbye immediately before calling hang_up, then do not continue or ask a follow-up question. Do not treat incidental uses of words such as stop, done, or goodbye as a request to end the call.`;
 }
 
+const microphoneContext = {
+  false: '\nCurrent call state: the caller’s microphone is on. Treat this only as call state. Do not announce it or start a reply because of it.',
+  true: '\nCurrent call state: the caller’s microphone is muted. They can still hear you. Finish any reply already requested. Treat this only as call state. Do not announce it or start a reply because of it.',
+} as const;
+
+export function microphoneStatusUpdate(muted: boolean, valuationJobs: boolean, chatHistory: boolean) {
+  return {
+    type: 'session.update',
+    event_id: `microphone_status_${crypto.randomUUID()}`,
+    session: {
+      type: 'realtime',
+      instructions: instructions(valuationJobs, chatHistory) + microphoneContext[muted ? 'true' : 'false'],
+    },
+  };
+}
+
 const handsFreeTurnDetection = { type: 'semantic_vad', eagerness: 'medium', create_response: false, interrupt_response: false } as const;
 
 export function updateTurnDetection(eventId: string, handsFree: boolean) {
@@ -219,7 +235,7 @@ export type RealtimeVoiceOutput =
   | { kind: 'tool'; itemId: string; callId: string; name: string; arguments: string };
 
 export type RealtimeVoiceEvent =
-  | { type: 'ready'; handsFree?: boolean }
+  | { type: 'ready'; handsFree?: boolean; microphoneMuted?: boolean }
   | { type: 'cleared' }
   | { type: 'committed'; itemId: string }
   | { type: 'speechStarted'; itemId: string }
@@ -289,12 +305,21 @@ export function parseRealtimeVoiceEvent(data: unknown): RealtimeVoiceEvent | und
   const value = parsedObject(data);
   if (!value) return undefined;
   if (value.type === 'session.updated') {
-    const detection = record(record(record(value.session)?.audio)?.input)?.turn_detection;
+    const session = record(value.session);
+    const detection = record(record(session?.audio)?.input)?.turn_detection;
     const reported = record(detection);
-    if (detection === null) return { type: 'ready', handsFree: false };
+    const reportedInstructions = session?.instructions;
+    const microphoneMuted = typeof reportedInstructions === 'string'
+      ? reportedInstructions.endsWith(microphoneContext.true) ? true
+        : reportedInstructions.endsWith(microphoneContext.false) ? false : undefined
+      : undefined;
+    const microphoneState = microphoneMuted === undefined ? {} : { microphoneMuted };
+    if (detection === null) return { type: 'ready', handsFree: false, ...microphoneState };
     if (reported?.type === 'semantic_vad' && reported.eagerness === 'medium'
-      && reported.create_response === false && reported.interrupt_response === false) return { type: 'ready', handsFree: true };
-    return { type: 'ready' };
+      && reported.create_response === false && reported.interrupt_response === false) {
+      return { type: 'ready', handsFree: true, ...microphoneState };
+    }
+    return { type: 'ready', ...microphoneState };
   }
   if (value.type === 'input_audio_buffer.cleared') return { type: 'cleared' };
   const inputAudioEvent = value.type === 'input_audio_buffer.speech_started' ? 'speechStarted'

@@ -11,28 +11,39 @@ import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import type { LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
 import {
   createWorkspaceLiveVoiceTranscript, LIVE_VOICE_TRANSCRIPT_ABANDONED_MS,
-  recoverAbandonedLiveVoiceTranscripts, recoverLiveVoiceTranscript,
+  legacyLiveVoiceTranscriptRecoveries, recoverLiveVoiceTranscript,
 } from './live-voice-transcript-store.js';
 import { workspaceProgress } from './live-voice-workspace-updates.js';
 import { submitVoiceValuationAnswer } from './live-voice-valuation-answer.js';
-import { launchVoiceValuation, readVoiceValuationJob, valuationIntakeCore, voiceValuationIntake, type VoiceValuationAnswer, type VoiceValuationJob } from './live-voice-valuation-job.js';
+import { launchVoiceValuation, readVoiceValuationJob, UnconfirmedVoiceValuationLaunch, valuationIntakeCore, voiceValuationIntake, type VoiceValuationAnswer, type VoiceValuationIntake, type VoiceValuationJob } from './live-voice-valuation-job.js';
 import { readVoiceChatHistory, type VoiceChatHistoryRequest } from './live-voice-chat-history.js';
 import {
   liveVoiceExpectedReleaseHeader, liveVoiceOwnerAccepts, liveVoiceReleaseHeaders, liveVoiceReleaseId,
   liveVoiceRetryAfterSeconds, logLiveVoiceReleaseMismatch,
 } from './live-voice-admission.js';
 
-interface VoiceValuationLaunch { core: string; launch: Promise<VoiceValuationJob>; conversationId?: string; }
+interface VoiceValuationLaunch {
+  core: string;
+  intake: VoiceValuationIntake;
+  launch: Promise<VoiceValuationJob>;
+  conversationId?: string;
+  unconfirmed?: true;
+}
 
 const transcriptRecoveryIntent = z.strictObject({
   sessionId: z.string().regex(/^voice-transcript-[0-9a-f-]{36}$/u),
   notBefore: z.number().int().nonnegative(),
   urgency: z.enum(['abandoned', 'failed']),
 });
-const transcriptRecoveryIntents = z.array(transcriptRecoveryIntent).max(8);
+// Keep the primary page readable by the preceding release, whose parser accepts
+// at most eight rows. Overflow survives a rollback and is merged on re-upgrade.
+const transcriptRecoveryPrimary = z.array(transcriptRecoveryIntent).max(8);
+const transcriptRecoveryIntents = z.array(transcriptRecoveryIntent).max(1_024);
+const transcriptRecoveryOverflow = transcriptRecoveryIntents;
 type TranscriptRecoveryIntent = z.infer<typeof transcriptRecoveryIntent>;
 const transcriptRecoveryCallback = 'recoverLiveVoiceTranscripts';
 const transcriptRecoveryRetrySeconds = 60;
+const transcriptRecoveryBatchSize = 8;
 
 export interface LiveVoiceLease {
   sourceSessionId?: string;
@@ -58,12 +69,14 @@ type LiveVoiceAuthority = { kind: 'browser'; sessionHash: string; workspaceGrant
 
 export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
   protected static readonly liveVoiceTranscriptRecoveryKey = 'liveVoiceTranscriptRecovery';
+  private static readonly liveVoiceTranscriptRecoveryOverflowKey = 'liveVoiceTranscriptRecoveryOverflowV1';
   private liveVoice?: LiveVoiceConnection;
   private liveVoiceNativeSession?: { hash: string; revoked: boolean };
   private liveVoiceNegotiating = false;
   private browserRevocation = 0;
   private readonly liveVoiceTranscripts = new Set<LiveVoiceTranscriptSink>();
   private liveVoiceTranscriptRecoveryQueue: Promise<void> = Promise.resolve();
+  private liveVoiceTranscriptCompatibilityBootstrapped = false;
   protected readonly liveVoiceRuns = new Map<string, LiveVoiceLease>();
 
   protected get hasLiveVoiceActivity(): boolean {
@@ -83,6 +96,7 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     const available = () => !this.stopping && !this.deleting && !this.maintenanceOperations;
     return createWorkspaceLiveVoiceTranscript({ store: this.store, available, admit: async () => { await this.record(); },
       prepareArchive: async sessionId => { await this.prepareTrace(sessionId); await this.scheduleTraceDrain(); },
+      scheduleArchive: async () => { await this.scheduleTraceDrain(); },
       armRecovery: (sessionId, urgency) => this.armLiveVoiceTranscriptRecovery(sessionId, urgency),
       disarmRecovery: sessionId => this.disarmLiveVoiceTranscriptRecovery(sessionId),
     });
@@ -94,11 +108,50 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     return result;
   }
 
-  private readLiveVoiceTranscriptRecoveryIntents(value: unknown): TranscriptRecoveryIntent[] {
-    const parsed = transcriptRecoveryIntents.safeParse(value);
-    if (parsed.success) return parsed.data;
-    if (value !== undefined) console.warn('live_voice_transcript_status', { status: 'recovery_intent_invalid' });
-    return [];
+  private readLiveVoiceTranscriptRecoveryIntents(primary: unknown, overflow?: unknown): TranscriptRecoveryIntent[] {
+    // Accept the short-lived unpaged shape during forward migration, then write
+    // it back as an old-readable primary page plus overflow.
+    const first = transcriptRecoveryIntents.safeParse(primary);
+    const rest = transcriptRecoveryOverflow.safeParse(overflow);
+    if (!first.success && primary !== undefined) console.warn('live_voice_transcript_status', { status: 'recovery_intent_invalid' });
+    if (!rest.success && overflow !== undefined) console.warn('live_voice_transcript_status', { status: 'recovery_overflow_invalid' });
+    const bySession = new Map<string, TranscriptRecoveryIntent>();
+    for (const intent of [...(first.success ? first.data : []), ...(rest.success ? rest.data : [])]) {
+      const existing = bySession.get(intent.sessionId);
+      if (!existing) bySession.set(intent.sessionId, intent);
+      else bySession.set(intent.sessionId, {
+        sessionId: intent.sessionId,
+        urgency: existing.urgency === 'failed' || intent.urgency === 'failed' ? 'failed' : 'abandoned',
+        notBefore: Math.min(existing.notBefore, intent.notBefore),
+      });
+    }
+    return [...bySession.values()].sort((left, right) => left.notBefore - right.notBefore
+      || left.sessionId.localeCompare(right.sessionId));
+  }
+
+  private async storedLiveVoiceTranscriptRecoveryIntents(): Promise<TranscriptRecoveryIntent[]> {
+    const [primary, overflow] = await Promise.all([
+      this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
+      this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryOverflowKey),
+    ]);
+    return this.readLiveVoiceTranscriptRecoveryIntents(primary, overflow);
+  }
+
+  private async persistLiveVoiceTranscriptRecoveryIntents(intents: readonly TranscriptRecoveryIntent[]): Promise<void> {
+    const parsed = transcriptRecoveryIntents.parse(intents);
+    const primary = transcriptRecoveryPrimary.parse(parsed.slice(0, 8));
+    await this.ctx.storage.transaction(async tx => {
+      if (parsed.length) {
+        // The new journal is authoritative. The old release ignores it and sees
+        // its compatible eight-row projection. Commit both views atomically so
+        // promotion from the journal cannot be lost between page writes.
+        await tx.put(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryOverflowKey, parsed);
+        await tx.put(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey, primary);
+      } else {
+        await tx.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey);
+        await tx.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryOverflowKey);
+      }
+    });
   }
 
   private async ensureLiveVoiceTranscriptRecoverySchedule(intents: readonly TranscriptRecoveryIntent[]): Promise<void> {
@@ -132,9 +185,7 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
   private armLiveVoiceTranscriptRecovery(sessionId: string, urgency: 'abandoned' | 'failed'): Promise<void> {
     return this.serialiseLiveVoiceTranscriptRecovery(async () => {
       if (this.deleting || this.deletionCleanup) return;
-      const current = this.readLiveVoiceTranscriptRecoveryIntents(
-        await this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
-      );
+      const current = await this.storedLiveVoiceTranscriptRecoveryIntents();
       const notBefore = Date.now() + (urgency === 'failed'
         ? transcriptRecoveryRetrySeconds * 1_000 : LIVE_VOICE_TRANSCRIPT_ABANDONED_MS);
       const existing = current.find(intent => intent.sessionId === sessionId);
@@ -143,21 +194,21 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
           ? { sessionId, urgency: urgency === 'failed' ? 'failed' as const : intent.urgency, notBefore: Math.min(intent.notBefore, notBefore) }
           : intent)
         : [...current, transcriptRecoveryIntent.parse({ sessionId, urgency, notBefore })];
-      const bounded = next.sort((left, right) => left.notBefore - right.notBefore).slice(0, 8);
-      await this.ctx.storage.put(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey, bounded);
-      await this.maintainLiveVoiceTranscriptRecoverySchedule(bounded);
+      // Reject a new capture if its recovery owner cannot be represented; never
+      // silently evict another capture's durable intent.
+      const persisted = transcriptRecoveryIntents.parse(next.sort((left, right) => left.notBefore - right.notBefore
+        || left.sessionId.localeCompare(right.sessionId)));
+      await this.persistLiveVoiceTranscriptRecoveryIntents(persisted);
+      await this.maintainLiveVoiceTranscriptRecoverySchedule(persisted);
     });
   }
 
   private disarmLiveVoiceTranscriptRecovery(sessionId: string): Promise<void> {
     return this.serialiseLiveVoiceTranscriptRecovery(async () => {
-      const current = this.readLiveVoiceTranscriptRecoveryIntents(
-        await this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
-      );
+      const current = await this.storedLiveVoiceTranscriptRecoveryIntents();
       const next = current.filter(intent => intent.sessionId !== sessionId);
       if (next.length === current.length) return;
-      if (next.length) await this.ctx.storage.put(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey, next);
-      else await this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey);
+      await this.persistLiveVoiceTranscriptRecoveryIntents(next);
       await this.maintainLiveVoiceTranscriptRecoverySchedule(next);
     });
   }
@@ -166,58 +217,98 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
   async recoverLiveVoiceTranscripts(): Promise<void> {
     return this.serialiseLiveVoiceTranscriptRecovery(async () => {
       this.deleteSchedules(transcriptRecoveryCallback);
-      const [deleted, deletionPending, stored] = await Promise.all([
+      const [deleted, deletionPending, primary, overflow] = await Promise.all([
         this.ctx.storage.get('deleted'), this.ctx.storage.get('deletionPending'),
         this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
+        this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryOverflowKey),
       ]);
       if (deleted || deletionPending || this.deleting || this.deletionCleanup) {
-        await this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey);
+        await Promise.all([
+          this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
+          this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryOverflowKey),
+        ]);
         return;
       }
       const now = Date.now();
       const remaining: TranscriptRecoveryIntent[] = [];
-      let recovered = false;
-      for (const intent of this.readLiveVoiceTranscriptRecoveryIntents(stored)) {
+      let attempted = 0;
+      for (const intent of this.readLiveVoiceTranscriptRecoveryIntents(primary, overflow)) {
         if (intent.notBefore > now) { remaining.push(intent); continue; }
         if ([...this.liveVoiceTranscripts].some(sink => sink.sessionId === intent.sessionId)) {
           remaining.push({ ...intent, notBefore: now + transcriptRecoveryRetrySeconds * 1_000 });
           continue;
         }
+        if (attempted >= transcriptRecoveryBatchSize) { remaining.push(intent); continue; }
+        attempted += 1;
+        const session = this.store.session(intent.sessionId);
+        if (!session) continue;
+        if (session.eventCount === 0) {
+          try { await this.prepareTrace(intent.sessionId); }
+          catch {
+            remaining.push({ ...intent, urgency: 'failed', notBefore: now + transcriptRecoveryRetrySeconds * 1_000 });
+            continue;
+          }
+        }
         const outcome = recoverLiveVoiceTranscript(this.store, intent.sessionId, { now, minimumAgeMs: 0 });
-        if (outcome === 'recovered') recovered = true;
+        if (outcome === 'recovered' || outcome === 'terminal') {
+          try { await this.scheduleTraceDrain(); }
+          catch {
+            remaining.push({ ...intent, urgency: 'failed', notBefore: now + transcriptRecoveryRetrySeconds * 1_000 });
+          }
+          continue;
+        }
         if (outcome === 'failed' || outcome === 'too_young') {
           remaining.push({ ...intent, notBefore: now + transcriptRecoveryRetrySeconds * 1_000 });
         }
       }
-      if (remaining.length) await this.ctx.storage.put(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey, remaining);
-      else await this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey);
+      await this.persistLiveVoiceTranscriptRecoveryIntents(remaining);
       await this.maintainLiveVoiceTranscriptRecoverySchedule(remaining);
-      if (recovered) await this.scheduleTraceDrain();
     });
   }
 
   protected clearLiveVoiceTranscriptRecovery(): Promise<void> {
     return this.serialiseLiveVoiceTranscriptRecovery(async () => {
       this.deleteSchedules(transcriptRecoveryCallback);
-      await this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey);
+      await Promise.all([
+        this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
+        this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryOverflowKey),
+      ]);
+    });
+  }
+
+  private bootstrapLegacyLiveVoiceTranscriptRecovery(): Promise<void> {
+    return this.serialiseLiveVoiceTranscriptRecovery(async () => {
+      let intents = await this.storedLiveVoiceTranscriptRecoveryIntents();
+      if (!this.liveVoiceTranscriptCompatibilityBootstrapped) {
+        const bySession = new Map(intents.map(intent => [intent.sessionId, intent]));
+        for (const legacy of legacyLiveVoiceTranscriptRecoveries(this.store)) {
+          const existing = bySession.get(legacy.sessionId);
+          if (!existing) {
+            bySession.set(legacy.sessionId, { ...legacy, urgency: 'abandoned' });
+          } else if (legacy.notBefore < existing.notBefore) {
+            bySession.set(legacy.sessionId, { ...existing, notBefore: legacy.notBefore });
+          }
+        }
+        intents = transcriptRecoveryIntents.parse([...bySession.values()].sort((left, right) => left.notBefore - right.notBefore
+          || left.sessionId.localeCompare(right.sessionId)));
+        await this.persistLiveVoiceTranscriptRecoveryIntents(intents);
+        // Code replacement creates a fresh object instance. Scanning once per
+        // instance recovers captures begun during rollback without returning a
+        // full session scan to the per-request initialisation hot path.
+        this.liveVoiceTranscriptCompatibilityBootstrapped = true;
+      }
+      await this.maintainLiveVoiceTranscriptRecoverySchedule(intents);
     });
   }
 
   override async initialise(id: string): Promise<void> {
     await super.initialise(id);
-    if (recoverAbandonedLiveVoiceTranscripts(this.store) > 0) await this.scheduleTraceDrain();
-    const intents = this.readLiveVoiceTranscriptRecoveryIntents(
-      await this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
-    );
-    await this.serialiseLiveVoiceTranscriptRecovery(() => this.maintainLiveVoiceTranscriptRecoverySchedule(intents));
+    await this.bootstrapLegacyLiveVoiceTranscriptRecovery();
   }
 
   override async alarm(alarmProps?: Parameters<WorkspaceRuntime['alarm']>[0]): Promise<void> {
     await super.alarm(alarmProps);
-    const intents = this.readLiveVoiceTranscriptRecoveryIntents(
-      await this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceTranscriptRecoveryKey),
-    );
-    if (intents.length) await this.serialiseLiveVoiceTranscriptRecovery(() => this.maintainLiveVoiceTranscriptRecoverySchedule(intents));
+    await this.bootstrapLegacyLiveVoiceTranscriptRecovery();
   }
 
   override async revokeBrowserSessions(includeNativeVoice = false): Promise<void> {
@@ -403,16 +494,17 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     // Repeated confirmation with the same intake observes the same saved job.
     const key = JSON.stringify(intake);
     const existing = jobs.get(key);
-    if (existing) {
+    if (existing && !existing.unconfirmed) {
       const job = await existing.launch;
       await this.assertLiveVoiceLease(voiceId, lease);
       return this.readReadyVoiceValuation(job.conversationId, voiceId, lease);
     }
     const core = valuationIntakeCore(intake);
-    const related = [...jobs.values()].findLast(job => job.core === core);
+    const related = existing ? undefined : [...jobs.values()].findLast(job => job.core === core);
     if (related) {
       const previous = await related.launch.catch(() => undefined);
       await this.assertLiveVoiceLease(voiceId, lease);
+      if (related.unconfirmed) return this.startVoiceValuation(voiceId, related.intake, authority);
       if (previous) {
         const state = await this.readReadyVoiceValuation(previous.conversationId, voiceId, lease);
         if (state.status === 'queued' || state.status === 'running' || state.status === 'needs_input') return state;
@@ -432,9 +524,12 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
       forwardCreate: request => this.proxyWithAuthority(request, createAuthority),
       forwardPrompt: request => this.proxyWithAuthority(request, promptAuthority),
     }, voiceId, intake);
-    const entry: VoiceValuationLaunch = { core, launch };
+    const entry: VoiceValuationLaunch = { core, intake, launch };
     jobs.set(key, entry);
-    this.ctx.waitUntil(launch.then(job => { entry.conversationId = job.conversationId; }, () => { jobs.delete(key); }));
+    this.ctx.waitUntil(launch.then(job => { entry.conversationId = job.conversationId; }, (error: unknown) => {
+      if (error instanceof UnconfirmedVoiceValuationLaunch) entry.unconfirmed = true;
+      else jobs.delete(key);
+    }));
     return launch;
   }
 

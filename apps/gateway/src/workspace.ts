@@ -576,9 +576,9 @@ export class Workspace extends WorkspacePropertyRuntime {
     // The intent is persisted only after stopWorkspace has completed its save
     // barrier and cleared the runtime epoch.
     this.deleteSchedules('wakeScheduledTask');
-    this.deleteSchedules('drainTraceArchive');
     this.deleteSchedules('maintainTodoReceipts');
     await Promise.all([this.clearLiveVoiceTranscriptRecovery(), this.clearNativeValuationLiveActivities()]);
+    this.deleteSchedules('drainTraceArchive'); await this.ctx.storage.delete('trace:v1:retry-delay');
     await this.ctx.storage.delete(Workspace.todoMaintenanceKey);
     const owner = await this.env.DB.prepare('SELECT organisation_id FROM workspaces WHERE id=?').bind(workspaceId).first<{ organisation_id: string }>();
     if (!owner) throw new Error('Workspace deletion owner is unavailable');

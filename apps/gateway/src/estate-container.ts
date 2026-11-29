@@ -182,7 +182,7 @@ export class EstateContainer extends Container<Env> {
       if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
       const quotaAvailable = await consumeModelRequest(this.env, job.organisation_id);
       if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
-      if (!quotaAvailable) return new Response('Daily model limit reached', { status: 429 });
+      if (!quotaAvailable) return Response.json({ error: 'Your agency has reached its daily model request limit. Retry after midnight UTC.' }, { status: 422 });
       const maxTokens = input.maxTokens ?? 16384;
       let endpoint: string; let body: unknown; let headers: Record<string, string>;
       if (input.kind === 'vision') {

@@ -21,6 +21,7 @@ const finishSchema = z.strictObject({
 interface LiveVoiceTranscriptStoreOwner {
   start(sessionId: string, events: readonly unknown[]): Promise<void>;
   append(sessionId: string, events: readonly unknown[]): Promise<void>;
+  scheduleArchive?(sessionId: string): Promise<void>;
   armRecovery?(sessionId: string, urgency: 'abandoned' | 'failed'): Promise<void>;
   disarmRecovery?(sessionId: string): Promise<void>;
 }
@@ -30,12 +31,12 @@ interface WorkspaceTranscriptOwner {
   available(): boolean;
   admit(): Promise<void>;
   prepareArchive(sessionId: string): Promise<void>;
+  scheduleArchive(sessionId: string): Promise<void>;
   armRecovery(sessionId: string, urgency: 'abandoned' | 'failed'): Promise<void>;
   disarmRecovery(sessionId: string): Promise<void>;
 }
 
 const RECOVERY_EVENT_LIMIT = 1_024;
-const RECOVERY_SESSION_LIMIT = 8;
 // A transcript younger than the ten-minute call plus two-minute drain window
 // can still belong to a connection whose cleanup is completing during redial.
 export const LIVE_VOICE_TRANSCRIPT_ABANDONED_MS = 13 * 60 * 1_000;
@@ -75,13 +76,13 @@ export function recoverLiveVoiceTranscript(
   sessionId: string,
   { now = Date.now(), minimumAgeMs = LIVE_VOICE_TRANSCRIPT_ABANDONED_MS } = {},
 ): LiveVoiceTranscriptRecovery {
-  const session = store.listSessions().find(candidate => candidate.header.id === sessionId);
+  const session = store.sessionSummary(sessionId);
   if (!session) return 'absent';
   if (session.header.voiceTranscript !== true
     || typeof session.header.createdAt !== 'number' || !Number.isFinite(session.header.createdAt)
-    || session.eventCount < 2 || session.eventCount > RECOVERY_EVENT_LIMIT) return 'invalid';
+    || session.eventCount > RECOVERY_EVENT_LIMIT) return 'invalid';
   if (now - session.header.createdAt < minimumAgeMs) return 'too_young';
-  const events = store.readEvents(session.header.id, 0, session.eventCount);
+  const events = session.eventCount ? store.readEvents(session.header.id, 0, session.eventCount) : [];
   let capturing = false;
   let terminal = false;
   const entries = new Map<string, LiveVoiceTranscriptEntry>();
@@ -100,11 +101,20 @@ export function recoverLiveVoiceTranscript(
     const entry = parsed.data;
     entries.set(`${entry.speaker}:${entry.itemId}:${entry.part}`, entry);
   }
-  if (!capturing) return 'invalid';
   if (terminal) return 'terminal';
+  // The session row is committed before trace preparation. If preparation was
+  // interrupted, restore the canonical opening events before terminalising it.
+  // WorkspaceStore.append makes this exact prefix safe to retry after a lost
+  // response. A non-empty log without its capturing marker is not ours to mend.
+  const partialStart = session.eventCount === 0;
+  if (!capturing && !partialStart) return 'invalid';
   const ordered = [...entries.values()].sort((left, right) => left.turn - right.turn || left.order - right.order
     || left.speaker.localeCompare(right.speaker) || left.part - right.part || left.itemId.localeCompare(right.itemId));
-  const appended = ordered.map((entry, offset) => transcriptMessage(entry, session.eventCount + offset, now));
+  const appended: Record<string, unknown>[] = partialStart ? [
+    { seq: 0, time: now, type: 'session/title', data: { title: 'Live voice call (transcription in progress)' } },
+    { seq: 1, time: now, type: 'plugin:reagent.voice/transcript-status', ignorable: true, data: { status: 'capturing' } },
+  ] : [];
+  appended.push(...ordered.map((entry, offset) => transcriptMessage(entry, session.eventCount + appended.length + offset, now)));
   appended.push(
     { seq: session.eventCount + appended.length, time: now, type: 'session/title', data: { title: 'Live voice call (incomplete transcript)' } },
     { seq: session.eventCount + appended.length + 1, time: now, type: 'plugin:reagent.voice/transcript-status', ignorable: true,
@@ -121,18 +131,19 @@ export function recoverLiveVoiceTranscript(
   }
 }
 
-/** Compatibility sweep for captures created before durable recovery intents. */
-export function recoverAbandonedLiveVoiceTranscripts(store: WorkspaceStore, timestamp = () => Date.now()): number {
-  const now = timestamp();
-  const candidates = store.listSessions().filter(session => session.header.voiceTranscript === true
-    && session.title === 'Live voice call (transcription in progress)'
+export type LegacyLiveVoiceTranscriptRecovery = { sessionId: string; notBefore: number };
+
+/** One-time compatibility discovery for captures created before durable intents. */
+export function legacyLiveVoiceTranscriptRecoveries(store: WorkspaceStore): LegacyLiveVoiceTranscriptRecovery[] {
+  return store.listSessions().filter(session => session.header.voiceTranscript === true
+    && (session.eventCount === 0 || session.title === 'Live voice call (transcription in progress)')
     && typeof session.header.createdAt === 'number' && Number.isFinite(session.header.createdAt)
-    && now - session.header.createdAt >= LIVE_VOICE_TRANSCRIPT_ABANDONED_MS
-    && session.eventCount >= 2 && session.eventCount <= RECOVERY_EVENT_LIMIT)
-    .sort((left, right) => Number(left.header.createdAt) - Number(right.header.createdAt))
-    .slice(0, RECOVERY_SESSION_LIMIT);
-  return candidates.reduce((count, session) => count
-    + Number(recoverLiveVoiceTranscript(store, session.header.id, { now }) === 'recovered'), 0);
+    && session.eventCount <= RECOVERY_EVENT_LIMIT)
+    .map(session => ({
+      sessionId: session.header.id,
+      notBefore: Number(session.header.createdAt) + LIVE_VOICE_TRANSCRIPT_ABANDONED_MS,
+    }))
+    .sort((left, right) => left.notBefore - right.notBefore || left.sessionId.localeCompare(right.sessionId));
 }
 
 /** Bind transcript persistence to the existing private workspace owner. */
@@ -158,6 +169,7 @@ export function createWorkspaceLiveVoiceTranscript(owner: WorkspaceTranscriptOwn
       if (!owner.available()) throw new Error('Workspace is unavailable');
       owner.store.append(sessionId, [...events]);
     },
+    scheduleArchive: sessionId => owner.scheduleArchive(sessionId),
     armRecovery: (sessionId, urgency) => owner.armRecovery(sessionId, urgency),
     disarmRecovery: sessionId => owner.disarmRecovery(sessionId),
   });
@@ -194,6 +206,7 @@ export class DurableLiveVoiceTranscript implements LiveVoiceTranscriptSink {
       this.nextSeq += 1;
       this.keys.add(key);
       this.entries.set(key, entry);
+      await this.scheduleArchiveRecovery();
     });
   }
 
@@ -213,8 +226,10 @@ export class DurableLiveVoiceTranscript implements LiveVoiceTranscriptSink {
       );
       await this.owner.append(this.sessionId, events);
       this.nextSeq += events.length;
-      try { await this.owner.disarmRecovery?.(this.sessionId); }
-      catch { console.warn('live_voice_transcript_status', { status: 'recovery_disarm_failed' }); }
+      if (await this.scheduleArchiveRecovery()) {
+        try { await this.owner.disarmRecovery?.(this.sessionId); }
+        catch { console.warn('live_voice_transcript_status', { status: 'recovery_disarm_failed' }); }
+      }
     });
     this.finishing = attempt;
     void attempt.catch(() => {
@@ -232,6 +247,18 @@ export class DurableLiveVoiceTranscript implements LiveVoiceTranscriptSink {
     return result;
   }
 
+  private async scheduleArchiveRecovery(): Promise<boolean> {
+    try {
+      await this.owner.scheduleArchive?.(this.sessionId);
+      return true;
+    } catch {
+      console.warn('live_voice_transcript_status', { status: 'archive_schedule_failed' });
+      try { await this.owner.armRecovery?.(this.sessionId, 'failed'); }
+      catch { console.warn('live_voice_transcript_status', { status: 'recovery_schedule_failed' }); }
+      return false;
+    }
+  }
+
   private async ensureStarted(): Promise<void> {
     if (this.started) return;
     const time = this.timestamp();
@@ -239,11 +266,20 @@ export class DurableLiveVoiceTranscript implements LiveVoiceTranscriptSink {
       { seq: 0, time, type: 'session/title', data: { title: 'Live voice call (transcription in progress)' } },
       { seq: 1, time, type: 'plugin:reagent.voice/transcript-status', ignorable: true, data: { status: 'capturing' } },
     ];
-    await this.owner.start(this.sessionId, events);
+    // Persist the recovery owner before exposing any session state. A process
+    // loss after the session/events commit then still has an independent wake.
+    await this.owner.armRecovery?.(this.sessionId, 'abandoned');
+    try {
+      await this.owner.start(this.sessionId, events);
+    } catch (error) {
+      // A row may already exist if trace preparation failed. Retry that partial
+      // start promptly rather than waiting for the normal abandonment window.
+      try { await this.owner.armRecovery?.(this.sessionId, 'failed'); }
+      catch { console.warn('live_voice_transcript_status', { status: 'recovery_schedule_failed' }); }
+      throw error;
+    }
     this.nextSeq = events.length;
     this.started = true;
-    try { await this.owner.armRecovery?.(this.sessionId, 'abandoned'); }
-    catch { console.warn('live_voice_transcript_status', { status: 'recovery_schedule_failed' }); }
   }
 
 }

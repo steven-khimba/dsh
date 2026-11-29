@@ -131,22 +131,37 @@ function requestUuid(digest: string): string {
   return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-5${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
 }
 
+export class UnconfirmedVoiceValuationLaunch extends Error {}
+
+async function confirmValuationLaunchStep(send: () => Promise<Response>, message: string): Promise<Response> {
+  // Both native commands are replayable with the exact original request ID.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await send().catch(() => undefined);
+    if (response && response.status < 500) return response;
+    await response?.body?.cancel();
+  }
+  throw new UnconfirmedVoiceValuationLaunch(message);
+}
+
 /** Use ordinary native conversation and prompt receipts, independent of the voice runtime's cancellation. */
 export async function launchVoiceValuation(owner: VoiceValuationOwner, voiceId: string, intake: VoiceValuationIntake): Promise<VoiceValuationJob> {
   const text = valuationPrompt(intake);
   const digest = await sha256Hex(new TextEncoder().encode(JSON.stringify([owner.workspaceId, voiceId, intake])));
   const requestId = requestUuid(digest);
-  const created = await createThroughRuntime(owner.owner, { requestId, expectedWorkspaceId: owner.workspaceId },
+  const created = await confirmValuationLaunchStep(() => createThroughRuntime(owner.owner, {
+    requestId, expectedWorkspaceId: owner.workspaceId,
+  },
     id => owner.store.sessionWasDeleted(id), owner.authorised, owner.forwardCreate,
-    id => owner.store.session(id)?.eventCount, () => owner.store.sessionCapacityReached());
+    id => owner.store.session(id)?.eventCount, () => owner.store.sessionCapacityReached()),
+  'The private valuation conversation could not be confirmed');
   if (!created.ok) {
     await created.body?.cancel();
     throw new Error('The private valuation conversation could not be opened');
   }
   const receipt = z.object({ id: z.string().regex(/^ios-[A-Za-z0-9_-]{43}$/u) }).parse(await boundedJson(created, 2048));
-  const submitted = await submitThroughPromptBridge(owner.owner, {
+  const submitted = await confirmValuationLaunchStep(() => submitThroughPromptBridge(owner.owner, {
     requestId, conversationId: receipt.id, mode: 'queue', text, expectedWorkspaceId: owner.workspaceId,
-  }, owner.authorised, owner.forwardPrompt);
+  }, owner.authorised, owner.forwardPrompt), 'The valuation prompt could not be confirmed');
   if (!submitted.ok) {
     await submitted.body?.cancel();
     throw new Error('The valuation prompt could not be confirmed');

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { privateWorkspace } from './db.js';
 import { handleNativeDocumentPreviewRequest } from './document-previews.js';
 import { nativeError } from './native-errors.js';
-import { nativeWorkspaceAccessActive } from './native-prompt.js';
+import { nativeWorkspaceAccessActive, readNativeWorkspaceAccess } from './native-prompt.js';
 import {
   boundedBody, decodeURIComponentHeader, now, safeFilename, seal, sha256Hex, unseal,
 } from './security.js';
@@ -165,14 +165,16 @@ nativeFiles.post('/roomplan', async c => {
 nativeFiles.get('/', async c => {
   const query = listQuery.safeParse(c.req.query());
   if (!query.success) invalidFileRequest();
-  const principal = c.get('principal');
+  const principal = c.get('nativePrincipal');
+  if (!principal) return nativeError(401, 'Sign in to continue');
   const { workspace, stub } = await workspaceOwner(c.env, principal);
   const cursor = await decodeCursor(query.data.cursor, c.env, principal, workspace.id);
-  const page = ownerPage.parse(await stub.nativeFilePage(
+  const rawPage = await stub.nativeFilePage(
     cursor?.snapshotVersion,
     cursor?.beforeVersion,
     query.data.limit ?? 50,
-  ));
+  );
+  const page = ownerPage.parse(rawPage);
   if (page.items.some(item => item.bytes > maximumNativeFileBytes)) {
     throw new HTTPException(502, { message: 'The private file metadata exceeds the configured file limit.' });
   }
@@ -180,12 +182,16 @@ nativeFiles.get('/', async c => {
   if (!Number.isSafeInteger(snapshotVersion) || snapshotVersion < 0) {
     throw new HTTPException(502, { message: 'The private file revision is invalid.' });
   }
+  const nextCursor = page.nextBeforeVersion === null ? null : await encodeCursor(
+    c.env, principal, workspace.id, snapshotVersion, page.nextBeforeVersion,
+  );
+  if (!await readNativeWorkspaceAccess(c.env, workspace.id, principal.sessionHash, principal.accessHash)) {
+    return nativeError(401, 'Sign in to continue');
+  }
   return c.json({
     revision: page.revision,
     items: page.items,
-    nextCursor: page.nextBeforeVersion === null ? null : await encodeCursor(
-      c.env, principal, workspace.id, snapshotVersion, page.nextBeforeVersion,
-    ),
+    nextCursor,
   }, 200, { 'cache-control': 'private, no-store' });
 });
 
@@ -194,9 +200,15 @@ nativeFiles.get('/:fileId/content', async c => {
   const query = contentQuery.safeParse(c.req.query());
   if (!id.success || !query.success) invalidFileRequest();
   if (query.data.bytes > maximumNativeFileBytes) return nativeError(413, 'The file exceeds the native download limit');
-  const { stub } = await workspaceOwner(c.env, c.get('principal'));
+  const principal = c.get('nativePrincipal');
+  if (!principal) return nativeError(401, 'Sign in to continue');
+  const { workspace, stub } = await workspaceOwner(c.env, principal);
   const response = await stub.documentArtifact(id.data, query.data.version, query.data.digest, query.data.bytes);
   if (!response.ok) return ownerFailure(response);
+  if (!await readNativeWorkspaceAccess(c.env, workspace.id, principal.sessionHash, principal.accessHash)) {
+    await response.body?.cancel();
+    return nativeError(401, 'Sign in to continue');
+  }
   let filename: string;
   try { filename = decodeURIComponent(response.headers.get('x-office-private-file-filename') ?? ''); }
   catch { filename = ''; }
@@ -232,7 +244,7 @@ const nativePreview: Handler<AppBindings> = async c => {
   const workspace = await privateWorkspace(c.env, principal);
   const response = await handleNativeDocumentPreviewRequest(c.req.raw, c.env, principal, workspace);
   if (!response.ok) return response;
-  const active = await nativeWorkspaceAccessActive(c.env, workspace, principal.sessionHash, principal.accessHash);
+  const active = await readNativeWorkspaceAccess(c.env, workspace.id, principal.sessionHash, principal.accessHash);
   if (active) return response;
   await response.body?.cancel();
   return nativeError(401, 'Sign in to continue');
@@ -244,8 +256,13 @@ nativeFiles.all('/previews/*', nativePreview);
 nativeFiles.get('/:fileId', async c => {
   const id = fileId.safeParse(c.req.param('fileId'));
   if (!id.success || new URL(c.req.url).search) invalidFileRequest();
-  const { stub } = await workspaceOwner(c.env, c.get('principal'));
+  const principal = c.get('nativePrincipal');
+  if (!principal) return nativeError(401, 'Sign in to continue');
+  const { workspace, stub } = await workspaceOwner(c.env, principal);
   const value = await stub.nativeFileMetadata(id.data);
+  if (!await readNativeWorkspaceAccess(c.env, workspace.id, principal.sessionHash, principal.accessHash)) {
+    return nativeError(401, 'Sign in to continue');
+  }
   if (!value) return nativeError(404, 'The file is unavailable');
   const file = ownerFile.safeParse(value);
   if (!file.success || file.data.id !== id.data) return nativeError(502, 'The private file metadata is invalid');

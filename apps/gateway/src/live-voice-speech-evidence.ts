@@ -38,7 +38,12 @@ export class LiveVoiceSpeechEvidence {
     if (entry.pending) return entry.pending.promise;
     let resolve = (_text?: string) => {};
     const promise = new Promise<string | undefined>(done => { resolve = done; });
-    entry.pending = { timer: setTimeout(() => this.complete(entry), waitMs), promise, resolve };
+    const timer = setTimeout(() => {
+      if (entry.pending?.promise !== promise) return;
+      entry.pending = undefined;
+      resolve();
+    }, waitMs);
+    entry.pending = { timer, promise, resolve };
     return promise;
   }
 

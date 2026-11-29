@@ -73,4 +73,19 @@ describe('focused Eircode capture', () => {
     expect(capture.audio(4_800)).toBe(true);
     expect(commit).not.toHaveBeenCalled();
   });
+
+  it('marks a committed capture discarded when an explicit fallback wins before its acknowledgement', () => {
+    const { capture, intakeId } = captureFixture();
+    capture.begin(intakeId, true);
+    capture.cleared();
+    capture.updated(false);
+    expect(capture.audio(4_800)).toBe(true);
+    capture.end();
+
+    capture.cancel();
+
+    expect(capture.committed()).toBe(false);
+    capture.updated(true);
+    expect(capture.blocksAutomaticInput).toBe(false);
+  });
 });

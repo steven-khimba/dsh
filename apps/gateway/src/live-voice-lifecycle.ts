@@ -8,6 +8,7 @@ import { greetingResponse, REALTIME_VOICE_URL, sessionUpdate, type RealtimeVoice
 import { configureVoiceProvider, openProviderSocket, providerFailureCode, voiceStartup } from './live-voice-startup.js';
 import { LiveVoiceTranscriptCapture } from './live-voice-transcript-capture.js';
 import type { LiveVoiceWorkspaceUpdates } from './live-voice-workspace-updates.js';
+import { LiveVoiceMicrophoneStatus } from './live-voice-microphone-status.js';
 
 /** Socket admission, greeting, authority and graceful shutdown for a call. */
 export abstract class LiveVoiceConnectionLifecycle {
@@ -24,6 +25,7 @@ export abstract class LiveVoiceConnectionLifecycle {
   protected supportsAddressReview = false;
   protected supportsValuationJobs = false;
   protected supportsFocusedCapture = false;
+  protected microphoneStatus?: LiveVoiceMicrophoneStatus;
   protected bufferedAudio = false;
   protected pendingCommits: PendingCommit[] = [];
   protected commitItems = new Set<string>();
@@ -75,6 +77,15 @@ export abstract class LiveVoiceConnectionLifecycle {
     try { this.browser.send(JSON.stringify(event)); }
     catch { this.clientDisconnected('send_failed'); }
   }
+
+  protected cancelResponse(responseId?: string): string {
+    const eventId = crypto.randomUUID();
+    this.ignoredProviderErrors.add(eventId);
+    this.provider?.send(JSON.stringify({ type: 'response.cancel', event_id: eventId,
+      ...(responseId ? { response_id: responseId } : {}) }));
+    return eventId;
+  }
+
   protected logSocket(side: 'client' | 'provider' | 'gateway', event: string, code?: number, phase = this.greeting ? 'greeting' : this.state): void {
     console.info('live_voice_socket_status', {
       callId: this.voiceId, client: this.options.nativeGreeting ? 'ios' : 'web', side, event,
@@ -163,11 +174,20 @@ export abstract class LiveVoiceConnectionLifecycle {
     provider.addEventListener('close', event => this.providerSocketEnded(provider, 'close', event.code));
     provider.addEventListener('error', () => this.providerSocketEnded(provider, 'error'));
     this.state = 'active';
+    this.microphoneStatus = this.serverTurns ? new LiveVoiceMicrophoneStatus({
+      send: event => provider.send(JSON.stringify(event)),
+      failed: code => console.warn('live_voice_provider_status', {
+        phase: 'microphone_status', code: code === 'timeout' ? code : providerFailureCode(code),
+      }),
+      valuationJobs: this.supportsValuationJobs,
+      chatHistory: Boolean(this.options.runtime.chatHistory),
+    }) : undefined;
     this.activityAt = Date.now();
     if (this.maximumTimer) clearTimeout(this.maximumTimer);
     this.maximumTimer = setTimeout(() => this.finish('time_limit'), MAX_ACTIVE_MS);
     this.logSocket('provider', 'ready');
-    this.send({ type: 'ready', playbackTiming: true, ...(this.serverTurns ? { serverTurns: true } : {}),
+    this.send({ type: 'ready', playbackTiming: true,
+      ...(this.serverTurns ? { serverTurns: true, microphoneStatus: true } : {}),
       ...(this.supportsFocusedCapture ? { focusedCapture: true } : {}) });
     if (this.state === 'active' && input.greet && this.options.nativeGreeting) this.startGreeting(provider);
   }
@@ -361,6 +381,8 @@ export abstract class LiveVoiceConnectionLifecycle {
     await Promise.all([runtimeStopping, transcriptFinalising]);
     this.commitItems.clear();
     this.ignoredProviderErrors.clear();
+    this.microphoneStatus?.close();
+    this.microphoneStatus = undefined;
     this.contextTurns.length = 0;
     this.options.onClosed();
   }

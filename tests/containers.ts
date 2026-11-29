@@ -61,6 +61,7 @@ export class Container<T> {
   async listSchedules(callback: string) {
     return [...this.schedules.values()].filter(row => row.callback === callback);
   }
+  async getSchedule(taskId: string) { return this.schedules.get(taskId); }
   private validateOutboundHandlerMethodName(methodName: string) {
     const handlers = outboundHandlersRegistry.get(this.constructor.name);
     if (!handlers || !(methodName in handlers)) {

@@ -2,28 +2,35 @@ import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { app as gateway } from '../apps/gateway/src/index.js';
 import { nativeFiles } from '../apps/gateway/src/native-files.js';
-import { issueNativeSession } from '../apps/gateway/src/native-sessions.js';
+import { issueNativeSession, readNativePrincipal } from '../apps/gateway/src/native-sessions.js';
 import { sha256Hex } from '../apps/gateway/src/security.js';
-import type { AppBindings } from '../apps/gateway/src/types.js';
+import type { AppBindings, NativePrincipal } from '../apps/gateway/src/types.js';
 import { environment } from './helpers.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
-function testApp() {
+function testApp(principal: NativePrincipal) {
   const app = new Hono<AppBindings>();
   app.use('*', async (c, next) => {
-    c.set('principal', {
-      userId: 'alice', email: 'alice@example.com', name: 'Alice',
-      organisationId: 'org-a', sessionHash: 'native-session',
-    });
+    c.set('principal', principal);
+    c.set('nativePrincipal', principal);
     await next();
   });
   app.route('/api/mobile/v1/files', nativeFiles);
   return app;
 }
 
+async function nativeFileFixture() {
+  const fixture = await environment();
+  fixture.env.NATIVE_IOS_ORGANISATIONS = 'org-a';
+  const credentials = await issueNativeSession(fixture.env, 'alice');
+  const principal = await readNativePrincipal(fixture.env, credentials.accessToken);
+  if (!principal) throw new Error('Expected an active native fixture session');
+  return { ...fixture, principal, app: testApp(principal) };
+}
+
 describe('native private workspace files', () => {
   it('lists bounded current files with a principal-bound stable cursor', async () => {
-    const { env, db, stub } = await environment();
+    const { env, db, stub, app } = await nativeFileFixture();
     const firstFile = {
       id: '11111111-1111-4111-8111-111111111111', filename: 'report.pdf',
       contentType: 'application/pdf', bytes: 123, digest: 'a'.repeat(64),
@@ -38,14 +45,14 @@ describe('native private workspace files', () => {
       ? { revision: '9', items: [firstFile], nextBeforeVersion: 5 }
       : { revision: '9', items: [secondFile], nextBeforeVersion: null });
 
-    const first = await testApp().fetch(new Request('https://office.example.com/api/mobile/v1/files?limit=1'), env);
+    const first = await app.fetch(new Request('https://office.example.com/api/mobile/v1/files?limit=1'), env);
     expect(first.status).toBe(200);
     expect(first.headers.get('cache-control')).toBe('private, no-store');
     const firstBody = await first.json() as { items: unknown[]; nextCursor: string; revision: string };
     expect(firstBody).toMatchObject({ revision: '9', items: [firstFile] });
     expect(firstBody.nextCursor).toEqual(expect.any(String));
 
-    const second = await testApp().fetch(new Request(
+    const second = await app.fetch(new Request(
       `https://office.example.com/api/mobile/v1/files?limit=1&cursor=${encodeURIComponent(firstBody.nextCursor)}`,
     ), env);
     const secondBody = await second.json();
@@ -63,14 +70,14 @@ describe('native private workspace files', () => {
     const tokenParts = firstBody.nextCursor.split('.');
     tokenParts[2] = `${tokenParts[2]!.startsWith('a') ? 'b' : 'a'}${tokenParts[2]!.slice(1)}`;
     const tampered = tokenParts.join('.');
-    const rejected = await testApp().fetch(new Request(
+    const rejected = await app.fetch(new Request(
       `https://office.example.com/api/mobile/v1/files?cursor=${encodeURIComponent(tampered)}`,
     ), env);
     expect(rejected.status).toBe(400);
   });
 
   it('streams one exact owner revision without forwarding private owner metadata', async () => {
-    const { env, stub } = await environment();
+    const { env, stub, app } = await nativeFileFixture();
     const bytes = new TextEncoder().encode('private content');
     const exactDigest = await sha256Hex(bytes);
     const id = '11111111-1111-4111-8111-111111111111';
@@ -82,7 +89,7 @@ describe('native private workspace files', () => {
       'x-office-private-file-version': '7',
       'x-internal-storage-key': 'must-not-leak',
     } }));
-    const response = await testApp().fetch(new Request(
+    const response = await app.fetch(new Request(
       `https://office.example.com/api/mobile/v1/files/${id}/content?version=7&digest=${exactDigest}&bytes=${bytes.length}`,
     ), env);
     expect(response.status).toBe(200);
@@ -95,15 +102,89 @@ describe('native private workspace files', () => {
     expect((stub as any).documentArtifact).toHaveBeenCalledExactlyOnceWith(id, 7, exactDigest, bytes.length);
   });
 
+  it.each(['session revoked', 'workspace deleted'] as const)('cancels a private file body when the %s during the read', async reason => {
+    const { env, db, stub, app, principal } = await nativeFileFixture();
+    const bytes = new TextEncoder().encode('private content');
+    const exactDigest = await sha256Hex(bytes);
+    const id = '11111111-1111-4111-8111-111111111111';
+    const cancelled = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(bytes); },
+      cancel: cancelled,
+    });
+    (stub as any).documentArtifact = vi.fn(async () => {
+      if (reason === 'session revoked') {
+        db.raw.prepare("DELETE FROM sessions WHERE token_kind='ios' AND token_hash=?").run(principal.sessionHash);
+      } else {
+        db.raw.prepare("UPDATE workspaces SET deleted_at=1 WHERE user_id='alice' AND organisation_id='org-a'").run();
+      }
+      return new Response(body, { headers: {
+        'content-type': 'text/plain', 'content-length': String(bytes.length),
+        'x-office-private-file-id': id,
+        'x-office-private-file-filename': encodeURIComponent('notes.txt'),
+        'x-office-private-file-digest': exactDigest,
+        'x-office-private-file-version': '7',
+      } });
+    });
+
+    const response = await app.fetch(new Request(
+      `https://office.example.com/api/mobile/v1/files/${id}/content?version=7&digest=${exactDigest}&bytes=${bytes.length}`,
+    ), env);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('x-office-file-digest')).toBeNull();
+    expect(cancelled).toHaveBeenCalledOnce();
+    if (reason === 'workspace deleted') {
+      expect(db.raw.prepare('SELECT 1 FROM sessions WHERE token_hash=?').get(principal.sessionHash)).toBeDefined();
+    }
+  });
+
+  it.each([
+    ['list', 'session revoked'], ['metadata', 'session revoked'],
+    ['list', 'workspace deleted'], ['metadata', 'workspace deleted'],
+  ] as const)(
+    'rechecks native authority after the owner returns private file %s with the %s',
+    async (surface, reason) => {
+      const { env, db, stub, app, principal } = await nativeFileFixture();
+      const id = '11111111-1111-4111-8111-111111111111';
+      const file = {
+        id, filename: 'report.pdf', contentType: 'application/pdf', bytes: 123,
+        digest: 'a'.repeat(64), kind: 'generated', version: 9, createdAt: 1800,
+      } as const;
+      const revoke = () => {
+        if (reason === 'session revoked') {
+          db.raw.prepare("DELETE FROM sessions WHERE token_kind='ios' AND token_hash=?").run(principal.sessionHash);
+        } else {
+          db.raw.prepare("UPDATE workspaces SET deleted_at=1 WHERE user_id='alice' AND organisation_id='org-a'").run();
+        }
+      };
+      (stub as any).nativeFilePage = vi.fn(async () => {
+        revoke();
+        return { revision: '9', items: [file], nextBeforeVersion: null };
+      });
+      (stub as any).nativeFileMetadata = vi.fn(async () => {
+        revoke();
+        return file;
+      });
+
+      const path = surface === 'list' ? '/api/mobile/v1/files' : `/api/mobile/v1/files/${id}`;
+      const response = await app.fetch(new Request(`https://office.example.com${path}`), env);
+      expect(response.status).toBe(401);
+      expect(await response.json()).not.toHaveProperty('file');
+      expect(surface === 'list'
+        ? (stub as any).nativeFilePage.mock.calls.length
+        : (stub as any).nativeFileMetadata.mock.calls.length).toBe(1);
+    },
+  );
+
   it('rejects invalid or oversized exact file requests before owner content access', async () => {
-    const { env, stub } = await environment();
+    const { env, stub, app } = await nativeFileFixture();
     (stub as any).documentArtifact = vi.fn();
     const id = '11111111-1111-4111-8111-111111111111';
-    const malformed = await testApp().fetch(new Request(
+    const malformed = await app.fetch(new Request(
       `https://office.example.com/api/mobile/v1/files/${id}/content?version=1&digest=bad&bytes=1`,
     ), env);
     expect(malformed.status).toBe(400);
-    const oversized = await testApp().fetch(new Request(
+    const oversized = await app.fetch(new Request(
       `https://office.example.com/api/mobile/v1/files/${id}/content?version=1&digest=${'a'.repeat(64)}&bytes=52428801`,
     ), env);
     expect(oversized.status).toBe(413);
@@ -112,6 +193,11 @@ describe('native private workspace files', () => {
 
   it('resolves linked file metadata by exact identity and omits internal artifacts', async () => {
     const { env, workspace, row } = await createWorkspaceFixture();
+    env.NATIVE_IOS_ORGANISATIONS = 'org-a';
+    const credentials = await issueNativeSession(env, 'alice');
+    const principal = await readNativePrincipal(env, credentials.accessToken);
+    if (!principal) throw new Error('Expected an active native fixture session');
+    const app = testApp(principal);
     env.WORKSPACES.getByName = id => {
       if (id !== row.id) throw new Error('Unexpected workspace');
       return workspace as unknown as ReturnType<typeof env.WORKSPACES.getByName>;
@@ -122,7 +208,7 @@ describe('native private workspace files', () => {
     const hidden = await workspace.putArtifact(
       '__attachments__/hidden.txt', new TextEncoder().encode('hidden'), 'text/plain', 'attachment',
     );
-    const get = (id: string, query = '') => testApp().fetch(
+    const get = (id: string, query = '') => app.fetch(
       new Request(`https://office.example.com/api/mobile/v1/files/${id}${query}`), env,
     );
 
@@ -170,7 +256,7 @@ describe('native private workspace files', () => {
   });
 
   it('reuses exact source authorisation for native preview status, pages and original bytes', async () => {
-    const { env, stub } = await environment();
+    const { env, db, stub } = await environment();
     env.NATIVE_IOS_ORGANISATIONS = 'org-a';
     const pair = await issueNativeSession(env, 'alice');
     const headers = {
@@ -222,5 +308,16 @@ describe('native private workspace files', () => {
     expect(original.status).toBe(200);
     expect(new Uint8Array(await original.arrayBuffer())).toEqual(bytes);
     expect((stub as any).documentArtifact).toHaveBeenCalledTimes(4);
+
+    const cancel = vi.fn();
+    (stub as any).documentPreviewRequest.mockImplementationOnce(async () => {
+      db.raw.prepare("UPDATE workspaces SET deleted_at=1 WHERE user_id='alice' AND organisation_id='org-a'").run();
+      return new Response(new ReadableStream<Uint8Array>({ cancel }), { headers: { 'content-type': 'image/png' } });
+    });
+    const deleted = await gateway.fetch(new Request(`https://office.example.com${ready.pages[0]!.url}`, { headers }), env);
+    expect(deleted.status).toBe(401);
+    expect(deleted.headers.get('content-type')).not.toContain('image/png');
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(await readNativePrincipal(env, pair.accessToken)).toMatchObject({ userId: 'alice' });
   });
 });

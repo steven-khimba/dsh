@@ -233,7 +233,8 @@ extension LivePropertyRepository: RoomPlanEvidenceUploading {
         }
         let file = try JSONDecoder().decode(RoomPlanEvidenceEnvelope.self, from: responseData).file
         guard file.filename == filename, file.contentType == "model/vnd.usdz+zip",
-              file.bytes == data.count, file.digest == digest, file.kind == "source" else {
+              file.bytes == data.count, file.digest == digest, file.kind == "source",
+              UUID(uuidString: file.id) != nil, file.version > 0 else {
             throw APIClientError.invalidResponseBody
         }
         return file

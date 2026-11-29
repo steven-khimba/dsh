@@ -10,6 +10,7 @@ import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import { nativePromptNamespace, nativeWorkspaceAccessActive, nativeWorkspaceAuthorised } from './native-prompt.js';
 import { readNativeFileMetadata, readNativeFilePage, readPresentedFileLinks } from './workspace-native-files.js';
 import { attachmentDigestsInEvent } from './workspace-attachments.js';
+import { fenceWorkspaceTraceDrain, runWorkspaceTraceDrain, scheduleWorkspaceTraceDrain, scheduleWorkspaceTraceRetry, type WorkspaceTraceScheduleOwner } from './workspace-trace-schedule.js';
 import { hasTodoReceipts, pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptState, TODO_PROMPT_GRANT_RETENTION } from './todo-receipts.js';
 import {
   type Artifact, type ArtifactHead, type SavedArtifact,
@@ -117,14 +118,13 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     await archive.prepare(id, start, session.header);
     return archive;
   }
-  protected async scheduleTraceDrain() {
-    if (!this.env.TRACE_ARCHIVE) return;
-    if ((await this.listSchedules('drainTraceArchive')).length) return;
-    await this.schedule(30, 'drainTraceArchive');
-  }
+  protected scheduleTraceDrain() { return scheduleWorkspaceTraceDrain(this as unknown as WorkspaceTraceScheduleOwner); }
   async drainTraceArchive(): Promise<Set<string>> {
+    return runWorkspaceTraceDrain(this as unknown as WorkspaceTraceScheduleOwner, () => this.drainTraceArchiveOnce());
+  }
+  private async drainTraceArchiveOnce(): Promise<Set<string>> {
     const failedSessions = new Set<string>();
-    if (!this.env.TRACE_ARCHIVE || this.deleting || this.deletionCleanup) return failedSessions;
+    if (await fenceWorkspaceTraceDrain(this as unknown as WorkspaceTraceScheduleOwner)) return failedSessions;
     const sessions = this.store.listSessions();
     let retryNeeded = false;
     let archive: TraceArchive | undefined;
@@ -225,11 +225,9 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       await this.ctx.storage.delete('trace:v1:retry-delay');
       return failedSessions;
     }
+    if (await fenceWorkspaceTraceDrain(this as unknown as WorkspaceTraceScheduleOwner)) return failedSessions;
     console.warn(JSON.stringify({ event: 'trace_archive_retry_pending', failedSessions: failedSessions.size }));
-    const delay = Math.min(300, (await this.ctx.storage.get<number>('trace:v1:retry-delay') ?? 15) * 2);
-    await this.ctx.storage.put('trace:v1:retry-delay', delay);
-    this.deleteSchedules('drainTraceArchive');
-    await this.schedule(delay, 'drainTraceArchive');
+    await scheduleWorkspaceTraceRetry(this as unknown as WorkspaceTraceScheduleOwner);
     return failedSessions;
   }
   async traceStatus(id: string) {

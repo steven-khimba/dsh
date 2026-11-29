@@ -14,6 +14,7 @@ final class AppModel {
   private(set) var pendingInvitation: String?
   private(set) var navigationRequest: AppNavigationRequest?
   private(set) var isSavingAppearance = false
+  private(set) var isSwitchingOrganisation = false
   var selectedDestination: PrimaryDestination
 
   @ObservationIgnored private let configuration: AppConfiguration?
@@ -163,8 +164,10 @@ final class AppModel {
   func selectOrganisation(_ organisationId: String) async {
     guard let account,
           profile?.organisations.contains(where: { $0.id == organisationId }) == true else { return }
+    let explicitlyChangingOrganisation = workspaceScope.map { $0.organisationId != organisationId } ?? false
     guard let generation = await beginWorkspaceOperation(
-      launchRouteRetention: .selectingOrganisation(organisationId)
+      launchRouteRetention: .selectingOrganisation(organisationId),
+      explicitOrganisationSwitch: explicitlyChangingOrganisation
     ) else { return }
     do {
       let selected = try await account.selectOrganisation(organisationId)
@@ -180,6 +183,7 @@ final class AppModel {
       } catch {
         guard operationGeneration == generation else { return }
         phase = .unavailable
+        isSwitchingOrganisation = false
         errorMessage = message(for: error)
       }
     }
@@ -344,12 +348,16 @@ private extension AppModel {
     case discard, awaitingAuthentication, selectingOrganisation(String)
   }
 
-  private func beginWorkspaceOperation(launchRouteRetention: LaunchRouteRetention = .discard) async -> Int? {
+  private func beginWorkspaceOperation(
+    launchRouteRetention: LaunchRouteRetention = .discard,
+    explicitOrganisationSwitch: Bool = false
+  ) async -> Int? {
     operationGeneration += 1
     appearanceGeneration += 1
     let generation = operationGeneration
     isSavingAppearance = false
     errorMessage = nil
+    isSwitchingOrganisation = explicitOrganisationSwitch
     phase = .launching
     let previousFeatures = featureModels
     await previousFeatures?.files?.leaveScope()
@@ -376,6 +384,7 @@ private extension AppModel {
       featureModels = nil
       workspaceScope = nil
       phase = .selectingOrganisation
+      isSwitchingOrganisation = false
       return
     }
     guard let workspaceId = profile.workspaceId,
@@ -386,6 +395,7 @@ private extension AppModel {
           let draftStore,
           let configuration else {
       phase = .unavailable
+      isSwitchingOrganisation = false
       errorMessage = "The private workspace could not be resolved."
       return
     }
@@ -408,6 +418,7 @@ private extension AppModel {
       draftStore: draftStore
     )
     phase = .ready
+    isSwitchingOrganisation = false
     if let pendingLaunchRoute {
       self.pendingLaunchRoute = nil
       publishNavigationRequest(pendingLaunchRoute)
@@ -427,6 +438,7 @@ private extension AppModel {
     navigationRequest = nil
     if !keepingLaunchRoute { pendingLaunchRoute = nil }
     capabilities = .generalWorkspace
+    isSwitchingOrganisation = false
     selectedDestination = .work
     phase = .signedOut
     errorMessage = message

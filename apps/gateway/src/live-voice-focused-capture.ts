@@ -65,6 +65,7 @@ export class LiveVoiceFocusedCapture {
   cancel(): void {
     if (this.state === 'capturing') this.clear('clearing_to_restore');
     else if (this.state === 'clearing_to_capture' || this.state === 'disabling_vad') this.cancelled = true;
+    else if (this.state === 'committing') this.cancelled = true;
   }
 
   resumeHandsFree(): void {
@@ -88,8 +89,11 @@ export class LiveVoiceFocusedCapture {
     } else if (this.state === 'restoring_vad' && handsFree === true) this.idle();
   }
 
-  committed(): void {
-    if (this.state === 'committing') this.update(true);
+  committed(): boolean | undefined {
+    if (this.state !== 'committing') return;
+    const accepted = !this.cancelled;
+    this.update(true);
+    return accepted;
   }
 
   rejected(eventId: string | undefined): boolean {

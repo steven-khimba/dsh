@@ -77,6 +77,8 @@ final class LiveVoiceEircodeRecoveryTests: XCTestCase {
         try await until("capture acknowledged") { session.eircodeRecovery?.state == .capturing }
         audio.capture(pcm)
         try await until("focused audio") { await socket.sentAudio == [pcm, pcm] }
+        let finalFrame = voicePCM(milliseconds: 100, amplitude: 3_000)
+        audio.capture(finalFrame)
         session.endFocusedCapture()
         session.endFocusedCapture()
         audio.capture(pcm)
@@ -84,12 +86,37 @@ final class LiveVoiceEircodeRecoveryTests: XCTestCase {
         let end = await socket.commands.last
         let afterEnd = await socket.sentAudio
         XCTAssertEqual(end?.action, "end")
-        XCTAssertEqual(afterEnd, [pcm, pcm])
+        XCTAssertEqual(afterEnd, [pcm, pcm, finalFrame])
 
         await socket.deliver(.string(
             #"{"type":"focus_capture","intakeId":"8ea7650a-afc6-400d-aba5-87734dd16896","state":"idle"}"#
         ))
         try await until("focused capture reset") { session.eircodeRecovery?.state == .offered }
+    }
+
+    func testMutingDuringFocusedCaptureDiscardsQueuedAndSubsequentMicrophoneAudio() async throws {
+        let (session, socket, audio) = try await activeVoice(supportsMicrophoneStatus: true)
+        defer { session.suspend() }
+        await socket.deliver(.string(
+            #"{"type":"eircode_recovery","intakeId":"8ea7650a-afc6-400d-aba5-87734dd16896","available":true}"#
+        ))
+        try await until("focused capture offered") { session.canBeginFocusedCapture }
+        session.beginFocusedCapture()
+        await socket.deliver(.string(
+            #"{"type":"focus_capture","intakeId":"8ea7650a-afc6-400d-aba5-87734dd16896","state":"capturing"}"#
+        ))
+        try await until("focused capture active") { session.eircodeRecovery?.state == .capturing }
+        let pcm = voicePCM(milliseconds: 100, amplitude: 2_000)
+        audio.capture(pcm)
+        session.setMicrophoneMuted(true)
+        audio.capture(pcm)
+        try await until("focus cancelled and mute reported") { await socket.commands.count == 4 }
+        let commands = await socket.commands
+        let audioAfterMute = await socket.sentAudio
+        XCTAssertEqual(commands.map(\.action), [nil, "begin", "cancel", nil])
+        XCTAssertEqual(commands.last?.muted, true)
+        XCTAssertEqual(session.eircodeRecovery?.state, .ending)
+        XCTAssertTrue(audioAfterMute.isEmpty)
     }
 
     func testReleasingBeforeAcknowledgementCancelsWithoutAudio() async throws {
@@ -114,6 +141,15 @@ final class LiveVoiceEircodeRecoveryTests: XCTestCase {
         try await until("stale event read") { await socket.isAwaitingFrame }
         XCTAssertEqual(session.eircodeRecovery?.state, .ending)
         await socket.deliver(.string(
+            #"{"type":"focus_capture","intakeId":"8ea7650a-afc6-400d-aba5-87734dd16896","state":"capturing"}"#
+        ))
+        try await until("late capture acknowledgement read") { await socket.isAwaitingFrame }
+        audio.capture(voicePCM(milliseconds: 100, amplitude: 3_000))
+        try await Task.sleep(for: .milliseconds(50))
+        let audioAfterLateAcknowledgement = await socket.sentAudio
+        XCTAssertEqual(session.eircodeRecovery?.state, .ending)
+        XCTAssertTrue(audioAfterLateAcknowledgement.isEmpty)
+        await socket.deliver(.string(
             #"{"type":"focus_capture","intakeId":"8ea7650a-afc6-400d-aba5-87734dd16896","state":"idle"}"#
         ))
         try await until("capture cancellation acknowledged") { session.eircodeRecovery?.state == .offered }
@@ -126,6 +162,8 @@ final class LiveVoiceEircodeRecoveryTests: XCTestCase {
             #"{"type":"eircode_recovery","intakeId":"8ea7650a-afc6-400d-aba5-87734dd16896","available":true}"#
         ))
         try await until("typed recovery offer") { session.eircodeRecovery != nil }
+        session.submitEircode("W91 Y04")
+        XCTAssertEqual(session.eircodeRecovery?.state, .offered)
         session.submitEircode("  w91 y04d  ")
         session.submitEircode("D02 X285")
         try await until("typed Eircode command") { await socket.commands.count == 2 }
@@ -133,11 +171,25 @@ final class LiveVoiceEircodeRecoveryTests: XCTestCase {
         XCTAssertEqual(submit?.type, "eircode_submit")
         XCTAssertEqual(submit?.intakeId, "8ea7650a-afc6-400d-aba5-87734dd16896")
         XCTAssertEqual(submit?.eircode, "W91 Y04D")
+        session.declineEircodeRecovery()
+        try await Task.sleep(for: .milliseconds(50))
+        let commandCountAfterSubmittedDecline = await socket.commands.count
+        XCTAssertEqual(commandCountAfterSubmittedDecline, 2)
+        XCTAssertEqual(session.eircodeRecovery?.state, .submitted)
 
         await socket.deliver(.string(
             #"{"type":"focus_capture","intakeId":"8ea7650a-afc6-400d-aba5-87734dd16896","state":"idle"}"#
         ))
+        try await until("focus idle event delivered") { await socket.isAwaitingFrame }
+        XCTAssertEqual(session.eircodeRecovery?.state, .submitted)
+        await socket.deliver(.string(
+            #"""
+            {"type":"eircode_recovery","intakeId":"8ea7650a-afc6-400d-aba5-87734dd16896",
+             "available":true,"message":"Reagent is still working. Wait a moment, then try again."}
+            """#
+        ))
         try await until("recovery restored") { session.eircodeRecovery?.state == .offered }
+        XCTAssertNotNil(session.eircodeRecovery?.message)
         session.declineEircodeRecovery()
         try await until("decline command") { await socket.commands.count == 3 }
         let decline = await socket.commands.last
@@ -162,6 +214,16 @@ final class LiveVoiceEircodeRecoveryTests: XCTestCase {
         let beforeHandsFree = await socket.sentAudio
         XCTAssertEqual(session.eircodeRecovery?.state, .declining)
         XCTAssertTrue(beforeHandsFree.isEmpty)
+
+        await socket.deliver(.string(
+            #"{"type":"eircode_recovery","intakeId":"8ea7650a-afc6-400d-aba5-87734dd16896","available":false}"#
+        ))
+        try await until("recovery offer closed") { session.eircodeRecovery?.offerClosed == true }
+        audio.capture(voicePCM(milliseconds: 100, amplitude: 3_000))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(session.eircodeRecovery?.state, .declining)
+        let audioWhileRestoringHandsFree = await socket.sentAudio
+        XCTAssertTrue(audioWhileRestoringHandsFree.isEmpty)
 
         await socket.deliver(.string(
             #"{"type":"focus_capture","intakeId":"8ea7650a-afc6-400d-aba5-87734dd16896","state":"idle"}"#

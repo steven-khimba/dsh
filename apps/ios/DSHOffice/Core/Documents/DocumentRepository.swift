@@ -23,6 +23,9 @@ protocol ConversationResultServing: Sendable {
 }
 
 actor LiveDocumentRepository: WorkspaceFileServing, CRMDocumentPreviewServing, ConversationResultServing {
+  private static let previewTimeout: Duration = .seconds(180)
+  private static let previewPollInterval: Duration = .milliseconds(500)
+
   private static let officeTypes: Set<String> = [
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -35,6 +38,8 @@ actor LiveDocumentRepository: WorkspaceFileServing, CRMDocumentPreviewServing, C
   private let scope: DocumentStorageScope
   private let downloads: DocumentDownloadClient
   private let store: ProtectedDocumentStore
+  private let previewNow: @Sendable () -> ContinuousClock.Instant
+  private let previewSleep: @Sendable (Duration) async throws -> Void
   private var scopeRetired = false
 
   init(
@@ -45,7 +50,9 @@ actor LiveDocumentRepository: WorkspaceFileServing, CRMDocumentPreviewServing, C
     organisationID: String,
     workspaceID: String,
     store: ProtectedDocumentStore,
-    downloadTransport: any HTTPTransport = URLSessionHTTPTransport()
+    downloadTransport: any HTTPTransport = URLSessionHTTPTransport(),
+    previewNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock().now },
+    previewSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   ) {
     self.api = api
     self.tokens = tokens
@@ -57,6 +64,8 @@ actor LiveDocumentRepository: WorkspaceFileServing, CRMDocumentPreviewServing, C
       baseURL: baseURL, tokens: tokens, organisationID: organisationID, transport: downloadTransport
     )
     self.store = store
+    self.previewNow = previewNow
+    self.previewSleep = previewSleep
   }
 
   func files(cursor: String?) async throws -> WorkspaceFilePage {
@@ -190,21 +199,26 @@ actor LiveDocumentRepository: WorkspaceFileServing, CRMDocumentPreviewServing, C
     source: PreviewRequest.Source, displayFilename: String? = nil
   ) async throws -> DocumentPresentation {
     try checkScope()
+    let deadline = previewNow().advanced(by: Self.previewTimeout)
     let token = try await tokens.validAccessToken()
     var manifest: DocumentPreviewManifest = try await api.post(
       path: "/api/mobile/v1/files/previews", body: PreviewRequest(source: source),
       authentication: .bearer(token), organisationId: organisationID
     )
     try Self.validateManifest(manifest, source: source)
-    for _ in 0..<60 where manifest.status == .preparing {
-      try await Task.sleep(for: .milliseconds(500))
+    let previewID = manifest.previewId
+    while manifest.status == .preparing {
+      guard previewNow() < deadline else { throw DocumentConsumerError.previewTimedOut }
+      try await previewSleep(Self.previewPollInterval)
       try checkScope()
-      manifest = try await downloads.previewStatus(id: manifest.previewId)
+      guard previewNow() < deadline else { throw DocumentConsumerError.previewTimedOut }
+      manifest = try await downloads.previewStatus(id: previewID)
+      guard manifest.previewId == previewID else { throw DocumentConsumerError.contentChanged }
       try Self.validateManifest(manifest, source: source)
     }
-    guard manifest.status != .preparing else { throw DocumentConsumerError.previewTimedOut }
     guard manifest.status == .ready, let pages = manifest.pages,
-      manifest.pageCount == pages.count, !pages.isEmpty
+      manifest.pageCount == pages.count, !pages.isEmpty,
+      pages.enumerated().allSatisfy({ $0.element.page == $0.offset + 1 })
     else {
       throw DocumentConsumerError.previewFailed(
         manifest.error ?? "Document preview is unavailable.")
@@ -218,7 +232,9 @@ actor LiveDocumentRepository: WorkspaceFileServing, CRMDocumentPreviewServing, C
         else {
           throw DocumentConsumerError.responseTooLarge
         }
-        let data = try await downloads.previewPage(path: page.url)
+        let data = try await downloads.previewPage(
+          path: page.url, previewID: manifest.previewId, page: page.page
+        )
         try Self.validateImage(data)
         let url = try await protect(
           data, filename: "page-\(page.page).png", bytes: data.count, digest: nil
@@ -235,10 +251,19 @@ actor LiveDocumentRepository: WorkspaceFileServing, CRMDocumentPreviewServing, C
   }
 
   private static func validateManifest(_ manifest: DocumentPreviewManifest, source: PreviewRequest.Source) throws {
-    guard case let .result(result) = source else { return }
-    guard manifest.filename.utf8.elementsEqual(result.filename.utf8),
-      mimeType(manifest.contentType) == mimeType(result.contentType) else {
-      throw DocumentConsumerError.contentChanged
+    switch source {
+    case let .workspace(file):
+      guard manifest.filename.utf8.elementsEqual(file.filename.utf8),
+        mimeType(manifest.contentType) == mimeType(file.contentType) else {
+        throw DocumentConsumerError.contentChanged
+      }
+    case let .result(result):
+      guard manifest.filename.utf8.elementsEqual(result.filename.utf8),
+        mimeType(manifest.contentType) == mimeType(result.contentType) else {
+        throw DocumentConsumerError.contentChanged
+      }
+    case .crm:
+      break
     }
   }
 

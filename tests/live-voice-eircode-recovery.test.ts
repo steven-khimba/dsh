@@ -120,17 +120,21 @@ describe('live voice Eircode evidence', () => {
 });
 
 describe('live voice Eircode scope classifiers', () => {
-  it.each(['yes', "that's right", 'exactly', 'the right property'])('accepts exact confirmation %s', text => {
-    expect(classifyEircodeConfirmation(text)).toBe('affirmed');
-  });
+  it.each(['yes', "that's right", 'exactly', 'the right property', 'That’s, yeah, that’s it.', 'That’s it, yeah.'])(
+    'accepts confirmation %s', text => {
+      expect(classifyEircodeConfirmation(text)).toBe('affirmed');
+    },
+  );
 
   it.each(['no', "yes, but that isn't right", 'that is the wrong property'])('gives rejection precedence for %s', text => {
     expect(classifyEircodeConfirmation(text)).toBe('rejected');
   });
 
-  it.each(['I think it might be', 'right beside the school'])('does not infer confirmation from %s', text => {
-    expect(classifyEircodeConfirmation(text)).toBe('unknown');
-  });
+  it.each(['I think it might be', 'right beside the school', 'Tak, słucham.', 'Yeah, hold on', 'That’s a good area, yeah'])(
+    'does not infer confirmation from %s', text => {
+      expect(classifyEircodeConfirmation(text)).toBe('unknown');
+    },
+  );
 
   it('separates a property reset from an address fallback', () => {
     expect(classifyPropertyCorrection('No, that is the wrong property')).toBe('different_property');

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type SubmitEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type SubmitEvent, type ReactNode } from "react";
 import type { StaffMember } from "../../adapters/people-client.js";
 import type { CatalogueProperty, JsonRecord, PropertyClient } from "../../adapters/property-client.js";
+import { createPropertyRegisterCreateRecovery, type PropertyRegisterCreateIdentity } from "../../adapters/property-register-create-recovery.js";
 import { errorMessage, Status } from "./internal.js";
 import { preparePendingCreate, type PendingCreate } from "./pending-create.js";
 import type { PropertyRegisterClient } from "../../adapters/property-register-client.js";
@@ -46,6 +47,18 @@ export function StaffPicker({ label, name, staff, value = "", required = false }
     {selected && !staff.some((member) => member.id === selected) ? <option value={selected}>Previously assigned staff member</option> : null}
     {staff.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}
   </select></label>;
+}
+
+export function RegisterCreateRecoveryNotice({ pending, busy, discard }: {
+  readonly pending: boolean;
+  readonly busy: boolean;
+  readonly discard: () => void;
+}) {
+  if (!pending) return null;
+  return <div className="property-register-recovery">
+    <Status message="An earlier create request may already have succeeded. Re-enter the exact same details to retry it, or check the CRM register before starting another request." />
+    <button type="button" className="secondary" disabled={busy} onClick={discard}>I checked CRM — clear saved retry</button>
+  </div>;
 }
 
 export function RegisterPropertyPicker({ client, name = "propertyId", initial }: {
@@ -109,11 +122,32 @@ export function RegisterPropertyPicker({ client, name = "propertyId", initial }:
 }
 
 /** Retain the exact mutation identity while the user retries the same submission. */
-export function useRegisterMutation(operation: PropertyRegisterClient) {
+export function useRegisterMutation(operation: PropertyRegisterClient, createRecovery?: PropertyRegisterCreateIdentity) {
   const [state, setState] = useState<{ readonly busy: boolean; readonly failure?: string }>({ busy: false });
+  const [recoveryPending, setRecoveryPending] = useState(false);
   const receipt = useRef<PendingCreate | undefined>(undefined);
   const active = useRef<AbortController | undefined>(undefined);
+  const recoveryOperation = createRecovery?.operation;
+  const recoveryOrganisationId = createRecovery?.organisationId;
+  const recoveryUserId = createRecovery?.userId;
+  const recovery = useMemo(() => recoveryOperation && recoveryOrganisationId && recoveryUserId
+    ? createPropertyRegisterCreateRecovery({ operation: recoveryOperation, organisationId: recoveryOrganisationId, userId: recoveryUserId })
+    : undefined, [recoveryOperation, recoveryOrganisationId, recoveryUserId]);
   useEffect(() => () => { active.current?.abort(); active.current = undefined; }, []);
+  useEffect(() => {
+    let current = true;
+    receipt.current = undefined;
+    queueMicrotask(() => {
+      if (!current) return;
+      if (!recovery) { setRecoveryPending(false); return; }
+      try { setRecoveryPending(recovery.inspect().state !== "none"); }
+      catch (error) {
+        setRecoveryPending(true);
+        setState({ busy: false, failure: errorMessage(error) });
+      }
+    });
+    return () => { current = false; };
+  }, [recovery]);
   const run = async (name: string, submit: () => Promise<JsonRecord> | JsonRecord, onSuccess: (value: unknown) => void) => {
     if (active.current) return;
     const controller = new AbortController();
@@ -122,21 +156,43 @@ export function useRegisterMutation(operation: PropertyRegisterClient) {
     try {
       const input = await submit();
       controller.signal.throwIfAborted();
+      if (recovery && name !== recoveryOperation) throw new Error("The CRM create recovery scope does not match this operation.");
       const intent = preparePendingCreate(receipt.current, name, input, () => input);
       receipt.current = intent;
-      const result = await operation(name, intent.input, { key: intent.key, signal: controller.signal });
+      const persistent = recovery ? await recovery.reserve(intent.input) : undefined;
+      const result = await operation(name, intent.input, { key: persistent?.key ?? intent.key, signal: controller.signal });
       if (!controller.signal.aborted) {
-        receipt.current = undefined;
         onSuccess(result);
-        setState({ busy: false });
+        let clearFailure: string | undefined;
+        if (recovery && persistent) {
+          try { recovery.confirm(persistent.key); setRecoveryPending(false); }
+          catch { clearFailure = "The CRM record was saved, but this tab could not clear its retry marker. Check the register before creating another record."; }
+        }
+        receipt.current = undefined;
+        setState({ busy: false, ...(clearFailure ? { failure: clearFailure } : {}) });
       }
     } catch (error) {
-      if (!controller.signal.aborted) setState({ busy: false, failure: errorMessage(error) });
+      if (!controller.signal.aborted) {
+        if (recovery) {
+          try { setRecoveryPending(recovery.inspect().state !== "none"); }
+          catch { setRecoveryPending(true); }
+        }
+        setState({ busy: false, failure: errorMessage(error) });
+      }
     } finally {
       if (active.current === controller) active.current = undefined;
     }
   };
-  return { ...state, run };
+  const discardRecovery = () => {
+    if (!recovery || active.current) return;
+    try {
+      recovery.discard();
+      receipt.current = undefined;
+      setRecoveryPending(false);
+      setState({ busy: false });
+    } catch (error) { setState({ busy: false, failure: errorMessage(error) }); }
+  };
+  return { ...state, recoveryPending, discardRecovery, run };
 }
 
 export function submitRegisterFilters(event: SubmitEvent<HTMLFormElement>, onFilter: (input: FormData) => void) {

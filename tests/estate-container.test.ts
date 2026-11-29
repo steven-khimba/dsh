@@ -6,7 +6,7 @@ function deferred() {
   const promise=new Promise<void>(done=>{resolve=done;});
   return{promise,resolve};
 }
-function setup(options:{pauseConsumption?:boolean;pauseActiveJob?:boolean}={}) {
+function setup(options:{pauseConsumption?:boolean;pauseActiveJob?:boolean;quotaExhausted?:boolean}={}) {
   const values = new Map<string, unknown>([['jobId','job-a'],['epoch','epoch-a']]);
   let active = true;
   const consumptionStarted=deferred(),consumptionReleased=deferred(),activeJobStarted=deferred(),activeJobReleased=deferred();
@@ -14,7 +14,7 @@ function setup(options:{pauseConsumption?:boolean;pauseActiveJob?:boolean}={}) {
     if(sql.includes('estate_jobs')){if(options.pauseActiveJob){activeJobStarted.resolve();await activeJobReleased.promise;}return active ? { organisation_id: 'org-a' } : null;}
     if(sql.includes('dsh_brochure_reservations'))return null;
     if(options.pauseConsumption){consumptionStarted.resolve();await consumptionReleased.promise;}
-    return{requests:1};
+    return options.quotaExhausted ? null : {requests:1};
   }, run: async () => ({ success: true }) }) }));
   const env = { DB: { prepare }, OPENROUTER_API_KEY: 'test-secret', MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', OPENROUTER_MODEL: 'deepseek/example' } as unknown as Env;
   const ctx = { storage: { get: async (key: string) => values.get(key), put: async (key: string, value: unknown) => { values.set(key, value); }, delete: async (key:string) => values.delete(key) } } as unknown as DurableObjectState<object>;
@@ -154,6 +154,26 @@ describe('isolated estate model broker', () => {
     const { container } = setup(); vi.stubGlobal('fetch', vi.fn(async () => new Response('private provider detail', { status: 402 })));
     const response = await container.model(request({kind:'vision',system:'s',prompt:'p'}),'job-a','epoch-a');
     expect(response.status).toBe(422); expect(await response.json()).toEqual({error:'The model provider account needs credit before this job can continue'});
+  });
+  it('stops the job at the agency daily cap before sending any provider request', async () => {
+    const { container } = setup({ quotaExhausted: true });
+    const provider = vi.fn();
+    vi.stubGlobal('fetch', provider);
+
+    const response = await container.model(request({ kind: 'copy', system: 's', prompt: 'p' }), 'job-a', 'epoch-a');
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: 'Your agency has reached its daily model request limit. Retry after midnight UTC.' });
+    expect(provider).not.toHaveBeenCalled();
+  });
+  it.each([[429, 429], [504, 502]])('keeps upstream HTTP %i retryable', async (upstreamStatus, status) => {
+    const { container } = setup();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('private provider detail', { status: upstreamStatus })));
+
+    const response = await container.model(request({ kind: 'copy', system: 's', prompt: 'p' }), 'job-a', 'epoch-a');
+
+    expect(response.status).toBe(status);
+    expect(await response.text()).not.toContain('private provider detail');
   });
   it('rejects oversized model prompts permanently before charging or calling a provider', async () => {
     const { container } = setup(); const provider = vi.fn(); vi.stubGlobal('fetch', provider);

@@ -9,7 +9,7 @@ import { createWorkspaceFixture } from './workspace-fixture.js';
 const wordContentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const intake = { subject: 'W91 X0T2', purpose: 'Probate', inspectionScope: 'Desktop review', details: 'No inspection' };
 
-it('admits a saved valuation once, continues independently of voice, and only returns its completed exact Word result', async () => {
+it('recovers an unconfirmed valuation once, continues independently of voice, and returns its exact Word result', async () => {
   const { workspace, row, env, db } = await createWorkspaceFixture();
   env.NATIVE_IOS_ORGANISATIONS = 'org-a';
   const connection = workspace as any;
@@ -28,6 +28,10 @@ it('admits a saved valuation once, continues independently of voice, and only re
   const owner = (path: string, body?: unknown, extra?: HeadersInit) => workspace.runtimeRequest(new Request(
     `http://office.internal${path}`, body === undefined ? undefined : { method: 'POST', body: JSON.stringify(body), headers: extra },
   ), 'current');
+  const createdIds = new Set<string>();
+  let createAttempts = 0;
+  let promptAttempts = 0;
+  let admittedPrompts = 0;
   const bridge = vi.fn(async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === '/__bridge/native-session-create') {
@@ -35,7 +39,11 @@ it('admits a saved valuation once, continues independently of voice, and only re
       const header = { id, createdAt: 1000, cwd: '/workspace' };
       const nativeCreateAdmissionId = request.headers.get('X-Office-Conversation-Admission');
       expect((await owner('/native-rename/authority', { conversationId: id, admissionId: nativeCreateAdmissionId })).status).toBe(204);
-      expect((await owner('/sessions', { header, nativeCreateAdmissionId })).status).toBe(200);
+      if (!createdIds.has(id)) {
+        expect((await owner('/sessions', { header, nativeCreateAdmissionId })).status).toBe(200);
+        createdIds.add(id);
+      }
+      if (++createAttempts === 1) return new Response(null, { status: 504 });
       return Response.json({ id, title: 'Untitled conversation', createdAt: 1000, eventCount: 0, revision: '0' });
     }
     expect(path).toBe('/api/session/prompt');
@@ -48,10 +56,22 @@ it('admits a saved valuation once, continues independently of voice, and only re
     expect(saved.content[0].text).toMatch(/^\/property-valuation\n/u);
     expect(saved.content[0].text).toContain('property-valuation skill');
     expect(saved.content[0].text).toContain(JSON.stringify(intake));
-    expect((await owner('/prompt-receipts/claim', {
+    const receipt = {
       sessionId: saved.sessionId, requestId: saved.requestId, owner: 'valuation-runtime',
       fingerprint: await sha256Hex(new TextEncoder().encode(JSON.stringify(saved))),
-    }, { 'X-Office-Prompt-Admission': request.headers.get('X-Office-Prompt-Admission')! })).status).toBe(200);
+    };
+    const claimed = await owner('/prompt-receipts/claim', receipt, {
+      'X-Office-Prompt-Admission': request.headers.get('X-Office-Prompt-Admission')!,
+    });
+    expect(claimed.status).toBe(200);
+    if ((await claimed.json() as { state: string }).state === 'claimed') {
+      admittedPrompts += 1;
+      expect((await owner('/prompt-receipts/complete', {
+        ...receipt, status: 200, contentType: 'application/json',
+        response: JSON.stringify({ result: { ok: true, value: { accepted: true } } }),
+      })).status).toBe(200);
+    }
+    if (++promptAttempts <= 2) return new Response(null, { status: 503 });
     return Response.json({ rpcId, result: { ok: true, value: { accepted: true } } });
   });
   Object.defineProperty(workspace, 'containerFetch', { value: bridge });
@@ -60,9 +80,13 @@ it('admits a saved valuation once, continues independently of voice, and only re
   const lease = connection.liveVoiceRuns.get(voiceId);
   const launch = connection.startVoiceValuation(voiceId, intake, authority) as Promise<{ conversationId: string; status: string }>;
   const repeated = connection.startVoiceValuation(voiceId, { ...intake, details: 'No visit had taken place' }, authority);
-  const [{ conversationId }, observed] = await Promise.all([launch, repeated]);
-  expect(observed).toEqual({ conversationId, status: 'queued' });
-  expect(bridge).toHaveBeenCalledTimes(2);
+  await expect(launch).rejects.toThrow('valuation prompt could not be confirmed');
+  const { conversationId } = await repeated;
+  expect(createdIds).toEqual(new Set([conversationId]));
+  expect(createAttempts).toBe(3);
+  expect(promptAttempts).toBe(3);
+  expect(admittedPrompts).toBe(1);
+  await expect(connection.voiceValuationStatus(voiceId, conversationId)).resolves.toMatchObject({ status: 'queued' });
   await expect(connection.voiceValuationStatus(voiceId, 'unrelated')).rejects.toThrow(/did not start/u);
 
   // The normal saved workspace run has no dependency on this voice lease.

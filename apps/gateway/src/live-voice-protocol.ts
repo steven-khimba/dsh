@@ -40,6 +40,7 @@ const clientEvent = z.discriminatedUnion('type', [
     focusedCapture: z.literal(true).optional(),
   }).strict(),
   z.object({ type: z.literal('commit') }).strict(),
+  z.strictObject({ type: z.literal('microphone_status'), muted: z.boolean() }),
   z.object({
     type: z.literal('interrupt'), playedMs: z.number().int().min(0).max(120_000).optional(),
     beforePlayback: z.literal(true).optional(), playbackSegment: z.uuid().optional(),
@@ -70,6 +71,7 @@ export type LiveVoiceEvent = {
   text?: string;
   playbackTiming?: true;
   serverTurns?: true;
+  microphoneStatus?: true;
   focusedCapture?: true;
   playbackSegment?: string;
   handoffs?: RuntimeReply['handoffs'];
@@ -77,7 +79,7 @@ export type LiveVoiceEvent = {
   activitySound?: boolean;
 } | { type: 'address_review'; addressReview: AddressReview }
   | { type: 'property_intake'; active: boolean }
-  | { type: 'eircode_recovery'; intakeId: string; available: boolean }
+  | { type: 'eircode_recovery'; intakeId: string; available: boolean; message?: string }
   | { type: 'focus_capture'; intakeId: string; state: 'capturing' | 'idle' | 'unavailable' }
   | { type: 'valuation_job'; valuationJob: VoiceValuationJob }
   | { type: 'valuation_answer_result'; conversationId: string; batchId: string; accepted: boolean; message?: string };
@@ -160,6 +162,7 @@ export type PendingCommit = {
   speechEndedAt?: number;
   typedEircode?: string;
   eircodeIntakeId?: string;
+  eircodeGeneration?: number;
   eircodeReply?: string;
   addressFallback?: true;
   acknowledged: Promise<void>; acknowledge(): void;
@@ -181,6 +184,9 @@ export type ActiveTurn = AcceptedTurn & {
   responseId?: string;
   responseTimer?: ReturnType<typeof setTimeout>;
   responseStartedAt?: number;
+  responseAcknowledgedAt?: number;
+  responseCancelRequested?: true | string; // True for a scoped cancel, otherwise the speculative command ID.
+  propertyConfirmed?: true;
   watchdogRefreshedAt?: number;
   toolPending?: boolean;
   workspaceWait?: LiveVoiceToolWait;

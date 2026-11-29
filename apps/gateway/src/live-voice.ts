@@ -12,6 +12,7 @@ import { confirmVoiceEircodeAddress, prepareVoiceWorkspaceRequest, voiceWorkspac
 import { ASK_PROPERTY_IDENTIFIER, LiveVoicePropertyIntake, type PropertyDecision } from './live-voice-property-intake.js';
 import { LiveVoiceSpeechEvidence } from './live-voice-speech-evidence.js';
 import { LiveVoiceFocusedCapture } from './live-voice-focused-capture.js';
+import { LiveVoiceFocusedCommitScope } from './live-voice-focused-commit-scope.js';
 import { classifyPropertyCorrection } from './live-voice-eircode.js';
 import { normaliseEircodeInput } from './eircode-format.js';
 
@@ -23,6 +24,8 @@ export { parseLiveVoiceClientEvent, validLiveVoiceAudioFrame, type LiveVoiceConn
 
 const navigationToolInput = z.object({ workflow: z.enum(liveVoiceWorkflows) }).strict();
 const addressKey = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s,.]+/gu, ' ').trim();
+const SCOPED_TRANSCRIPT_WAIT_MS = 900;
+const SCOPED_PLAYBACK_DRAIN_WAIT_MS = 1_500;
 
 /** One private client connection and one persistent, audio-only provider session. */
 export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
@@ -36,12 +39,18 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
   private providerSpeech?: { itemId: string; startedAt: number; endedAt?: number; overlapsReply?: boolean };
   private playbackReportTimer?: ReturnType<typeof setTimeout>;
   private providerCommitTimer?: ReturnType<typeof setTimeout>;
+  private focusedCommitScope?: LiveVoiceFocusedCommitScope;
   private committedAudioBytes = 0;
   private committedTurns = 0;
   private commitAttempts = 0;
   private lastCheckedProperty?: VoicePropertyLookup;
   valuationActivity(conversationId: string): void {
     this.workspaceUpdates?.valuationActivity(conversationId);
+  }
+
+  private get focusedCommits(): LiveVoiceFocusedCommitScope {
+    this.focusedCommitScope ??= new LiveVoiceFocusedCommitScope();
+    return this.focusedCommitScope;
   }
 
   private get updates(): LiveVoiceWorkspaceUpdates {
@@ -95,6 +104,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
       return;
     }
     if (input.type === 'start') return this.start(input);
+    if (input.type === 'microphone_status') return this.microphoneStatus?.request(input.muted);
     if (input.type === 'address_choice') return this.chooseAddress(input);
     if (input.type === 'focus_capture') return this.captureEircode(input);
     if (input.type === 'eircode_submit' || input.type === 'eircode_recovery_decline') return this.submitEircode(input);
@@ -152,7 +162,12 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     if (!this.canRunTurn() || !this.provider) return;
     const event = parseRealtimeVoiceEvent(data);
     if (!event) return;
-    if (event.type === 'ready') return this.focusedCapture?.updated(event.handsFree);
+    if (event.type === 'error' && this.microphoneStatus?.rejected(event)) return;
+    if (event.type === 'ready') {
+      this.microphoneStatus?.updated(event.microphoneMuted);
+      this.focusedCapture?.updated(event.handsFree);
+      return;
+    }
     if (event.type === 'cleared') return this.focusedCapture?.cleared();
     if (event.type === 'inputTranscript' || event.type === 'outputTranscript') {
       const assistant = event.type === 'outputTranscript';
@@ -177,13 +192,19 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     }
     if (event.type === 'committed') {
       if (this.commitItems.has(event.itemId)) return;
-      const manual = !this.serverTurns || this.focusedCapture?.awaitsCommit || this.pendingCommits[0]?.eircodeIntakeId;
+      const focusedCommit = this.focusedCapture?.awaitsCommit === true;
+      const automaticCommit = this.serverTurns && !focusedCommit && this.providerSpeech?.itemId === event.itemId;
+      const superseded = automaticCommit ? undefined : this.focusedCommits.takeRetired();
+      const manual = superseded !== undefined || !this.serverTurns || focusedCommit
+        || (!automaticCommit && this.pendingCommits[0]?.eircodeIntakeId !== undefined);
       const overlapsReply = manual ? !this.serverTurns && (!!this.activeTurn || Date.now() < this.playbackUntil)
         : this.providerSpeech?.overlapsReply;
-      const commit = manual ? this.pendingCommits.shift() : this.acceptProviderCommit(event.itemId);
+      const commit = superseded ?? (manual ? this.pendingCommits.shift() : this.acceptProviderCommit(event.itemId));
       if (!commit) return;
-      commit.acknowledge();
-      if (manual) this.focusedCapture?.committed();
+      if (!superseded) commit.acknowledge();
+      if (superseded) { this.focusedCapture?.committed(); this.commitItems.add(event.itemId); this.evidence.drop(event.itemId); return; }
+      const acceptFocusedCommit = focusedCommit ? this.focusedCapture?.committed() !== false : true;
+      if (!acceptFocusedCommit) { this.committedTurns -= 1; this.commitItems.add(event.itemId); this.evidence.drop(event.itemId); return; }
       if (this.propertyIntake && this.state === 'active') return this.queueScopedCommit(commit, event.itemId, !!overlapsReply);
       return this.acceptTurn(commit, event.itemId);
     }
@@ -193,9 +214,10 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
       if (!turn.responseId && turn.responseCommandId
         && (event.turnKey === undefined || event.turnKey === turn.responseCommandId)) {
         turn.responseId = event.responseId;
+        turn.responseAcknowledgedAt = Date.now();
         this.transcript?.response(event.responseId, turn.index);
         this.armResponseWatchdog(turn);
-        if (turn.interrupted) this.cancelResponse(turn.responseId);
+        if (turn.interrupted && !turn.responseCancelRequested) this.cancelInterruptedResponse(turn);
       }
       return;
     }
@@ -213,6 +235,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     this.propertyIntake?.closeOffer();
     this.lastCheckedProperty = undefined;
     this.confirmedProperty = undefined;
+    this.focusedCommits.advance();
     this.clearAddressReview();
     const intake = new LiveVoicePropertyIntake(this.supportsFocusedCapture, available => {
       if (!available) this.focusedCapture?.cancel();
@@ -234,7 +257,9 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
       publish: event => this.send(event),
       commit: () => this.commit(true),
     });
-    if (input.action === 'begin') capture.begin(intake.id, !this.providerSpeech && !this.pendingCommits.length
+    if (input.action === 'begin' && this.focusedCommits.hasRetired)
+      this.send({ type: 'focus_capture', intakeId: intake.id, state: 'unavailable' });
+    else if (input.action === 'begin') capture.begin(intake.id, !this.providerSpeech && !this.pendingCommits.length
       && !this.scopedCommitItems?.size && !this.bufferedAudio && !this.greeting);
     else if (input.action === 'end') capture.end();
     else capture.cancel();
@@ -243,24 +268,43 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
   private submitEircode(input: Extract<ClientEvent, { type: 'eircode_submit' | 'eircode_recovery_decline' }>): void {
     const intake = this.propertyIntake;
     if (this.state !== 'active' || !intake?.offered || intake.id !== input.intakeId) return;
+    const typedEircode = input.type === 'eircode_submit' ? normaliseEircodeInput(input.eircode) : undefined;
+    if (input.type === 'eircode_submit' && !typedEircode) {
+      this.send({ type: 'eircode_recovery', intakeId: intake.id, available: true,
+        message: 'Enter all seven Eircode characters, or give the street address.' });
+      return;
+    }
     this.focusedCapture?.cancel();
     this.focusedCapture?.resumeHandsFree();
-    if (input.type === 'eircode_submit') this.queueIntakeInput(intake.id, { typedEircode: input.eircode });
-    else this.queueIntakeInput(intake.id, { addressFallback: true });
+    const queued = this.queueIntakeInput(intake.id, typedEircode === undefined ? { addressFallback: true } : { typedEircode });
+    if (!queued) {
+      const exhausted = this.committedTurns >= MAX_TURNS || this.commitAttempts >= MAX_COMMIT_ATTEMPTS;
+      this.send({ type: 'eircode_recovery', intakeId: intake.id, available: true,
+        message: exhausted ? 'This call has reached its turn limit. End it to start a new call.'
+          : 'Reagent is still working. Wait a moment, then try again.' });
+    }
   }
 
-  private queueIntakeInput(intakeId: string, input: Pick<PendingCommit, 'typedEircode' | 'addressFallback' | 'eircodeReply'>): void {
+  private queueIntakeInput(intakeId: string, input: Pick<PendingCommit, 'typedEircode' | 'addressFallback' | 'eircodeReply'>): boolean {
+    const explicitDecision = input.typedEircode !== undefined || input.addressFallback === true;
+    const alreadyDecided = (turn: PendingCommit | undefined) => turn?.eircodeIntakeId === intakeId
+      && (turn.typedEircode !== undefined || turn.addressFallback === true);
+    if (explicitDecision && (alreadyDecided(this.activeTurn) || this.queuedTurns.some(alreadyDecided))) return true;
     if (!this.provider || this.pendingCommits.length + this.queuedTurns.length >= MAX_PENDING_COMMITS
-      || this.committedTurns >= MAX_TURNS || this.commitAttempts >= MAX_COMMIT_ATTEMPTS) return;
-    if (this.activeTurn?.eircodeIntakeId === intakeId && this.activeTurn.typedEircode !== undefined
-      || this.queuedTurns.some(turn => turn.eircodeIntakeId === intakeId && turn.typedEircode !== undefined)) return;
+      || this.committedTurns >= MAX_TURNS || this.commitAttempts >= MAX_COMMIT_ATTEMPTS) return false;
+    const generation = explicitDecision ? this.focusedCommits.advance() : this.focusedCommits.current;
+    if (explicitDecision) this.committedTurns -= this.focusedCommits.retire(this.pendingCommits, intakeId);
+    const activeLookup = explicitDecision && this.activeTurn?.eircodeIntakeId === intakeId ? this.activeTurn : undefined;
+    if (activeLookup?.addressLookup && !activeLookup.responseCommandId && !activeLookup.responseId) this.supersedePropertyTurn(activeLookup);
     this.committedTurns += 1;
     const id = 'item_' + crypto.randomUUID().replaceAll('-', '').slice(0, 20);
     const text = input.typedEircode === undefined ? '[Selected address recovery]' : '[Entered Eircode on screen]';
     this.provider.send(JSON.stringify({ type: 'conversation.item.create', event_id: crypto.randomUUID(),
       item: { id, type: 'message', role: 'user', content: [{ type: 'input_text', text }] } }));
     this.acceptTurn({ id, startedAt: Date.now(), index: ++this.commitAttempts,
-      acknowledged: Promise.resolve(), acknowledge() {}, eircodeIntakeId: intakeId, ...input }, id, text);
+      acknowledged: Promise.resolve(), acknowledge() {}, eircodeIntakeId: intakeId,
+      eircodeGeneration: generation, ...input }, id, text);
+    return true;
   }
 
   private receiveProviderSpeech(phase: 'speechStarted' | 'speechStopped', itemId: string): void {
@@ -316,16 +360,34 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
 
   private queueScopedCommit(commit: PendingCommit, itemId: string, overlapsReply: boolean): void {
     const intake = this.propertyIntake!;
+    const generation = this.focusedCommits.current;
     const pending = this.scopedCommitItems ??= new Set();
     this.evidence.track(itemId);
     pending.add(itemId);
     this.commitItems.add(itemId);
     this.transcript?.expect('user', itemId, 0, commit.index);
-    const evidence = this.evidence.wait(itemId, 900);
+    const evidence = this.evidence.wait(itemId, SCOPED_TRANSCRIPT_WAIT_MS);
     const ordered = (this.scopedCommits ?? Promise.resolve()).then(async () => {
-      const text = await evidence;
+      let text = await evidence;
+      if (!this.focusedCommits.isCurrent(generation)) {
+        this.committedTurns = Math.max(0, this.committedTurns - 1);
+        return;
+      }
       if (this.propertyIntake !== intake || this.state !== 'active') return;
-      if (text ? !intake.isRelevant(text) : overlapsReply) {
+      if (!text && overlapsReply && !this.activeTurn && this.playbackUntil > Date.now()) {
+        const playbackDrainWait = Math.max(0,
+          Math.min(SCOPED_PLAYBACK_DRAIN_WAIT_MS, this.playbackUntil - Date.now()));
+        text = await this.evidence.wait(itemId, playbackDrainWait);
+        if (!this.focusedCommits.isCurrent(generation)) {
+          this.committedTurns = Math.max(0, this.committedTurns - 1);
+          return;
+        }
+        if (this.propertyIntake !== intake || this.state !== 'active') return;
+      }
+      const replyActive = this.activeTurn !== undefined;
+      const playbackActive = this.playbackUntil > Date.now();
+      const unconfirmedOverlap = !text && overlapsReply && (replyActive || playbackActive);
+      if (text ? !intake.isRelevant(text) : unconfirmedOverlap) {
         const offer = overlapsReply ? intake.interruption(Date.now()) : undefined;
         if (offer?.kind === 'speak') this.queueIntakeInput(intake.id, { eircodeReply: offer.text });
         return;
@@ -339,7 +401,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
         }
         this.interrupt(0, true, undefined, Boolean(this.playbackReportTimer));
       }
-      this.acceptTurn({ ...commit, eircodeIntakeId: intake.id }, itemId, undefined, true);
+      this.acceptTurn({ ...commit, eircodeIntakeId: intake.id, eircodeGeneration: generation }, itemId, undefined, true);
     }).finally(() => {
       pending.delete(itemId);
       if (this.activeTurn?.itemId !== itemId && !this.queuedTurns.some(turn => turn.itemId === itemId)) this.evidence.drop(itemId);
@@ -378,7 +440,9 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     this.workspaceUpdates?.pauseAnnouncement();
     this.provider.send(JSON.stringify(message));
     this.committedTurns += 1;
-    this.acceptTurn({ ...commit, ...(this.propertyIntake ? { eircodeIntakeId: this.propertyIntake.id } : {}) }, commit.id, transcriptText);
+    this.acceptTurn({ ...commit, ...(this.propertyIntake ? {
+      eircodeIntakeId: this.propertyIntake.id, eircodeGeneration: this.focusedCommits.current,
+    } : {}) }, commit.id, transcriptText);
   }
 
   private clearAddressReview(): void {
@@ -406,14 +470,20 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
   private async resumeIntake(turn: ActiveTurn): Promise<void> {
     let intake = this.propertyIntake;
     if (!intake || turn.eircodeIntakeId !== intake.id || this.state !== 'active') return this.settleTurn(turn, 'closed');
+    if (turn.eircodeGeneration !== undefined && !this.focusedCommits.isCurrent(turn.eircodeGeneration)) return this.supersedePropertyTurn(turn);
     if (turn.eircodeReply || turn.addressCorrection) return this.createResponse(turn);
     const text = turn.addressConfirmed || turn.typedEircode || turn.addressFallback ? undefined : await this.evidence.wait(turn.itemId);
     if (this.activeTurn !== turn || this.propertyIntake !== intake || turn.interrupted || this.state !== 'active') return;
-    if (text && classifyPropertyCorrection(text) === 'different_property') intake = this.startPropertyIntake();
+    if (turn.eircodeGeneration !== undefined && !this.focusedCommits.isCurrent(turn.eircodeGeneration)) return this.supersedePropertyTurn(turn);
+    if (text && classifyPropertyCorrection(text) === 'different_property') {
+      intake = this.startPropertyIntake();
+      turn.eircodeGeneration = this.focusedCommits.current;
+    }
     const decision = turn.addressFallback ? intake.fallback()
       : turn.typedEircode !== undefined ? intake.typed(turn.typedEircode)
       : turn.addressConfirmed || text ? intake.spoken(turn.itemId, text ?? '', turn.addressConfirmed) : { kind: 'continue' } as const;
     if (intake.confirmed) {
+      turn.propertyConfirmed = true;
       this.confirmedProperty = this.lastCheckedProperty;
       this.clearAddressReview();
       this.propertyIntake = undefined;
@@ -436,6 +506,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
   private async speakPropertyDecision(turn: ActiveTurn, intake: LiveVoicePropertyIntake, decision: PropertyDecision): Promise<void> {
     const result = await this.propertyResult(turn, intake, decision);
     if (this.activeTurn !== turn || this.propertyIntake !== intake || turn.interrupted) return;
+    if (turn.eircodeGeneration !== undefined && !this.focusedCommits.isCurrent(turn.eircodeGeneration)) return this.supersedePropertyTurn(turn);
     this.publishPropertyResult(turn, result);
     if (result.eircodeCorrection) turn.eircodeReply = result.eircodeCorrection;
     if (turn.eircodeReply) this.createResponse(turn);
@@ -448,6 +519,8 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     turn.responseCommandId = commandId;
     turn.responseId = undefined;
     turn.responseStartedAt = Date.now();
+    turn.responseAcknowledgedAt = undefined;
+    turn.responseCancelRequested = undefined;
     this.armResponseWatchdog(turn);
     this.provider.send(JSON.stringify({
       type: 'response.create', event_id: commandId,
@@ -485,6 +558,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     turn.audioBytes += event.bytes.byteLength;
     if (turn.audioBytes > MAX_SPEECH_BYTES) {
       turn.interrupted = true;
+      turn.responseCancelRequested = true;
       this.cancelResponse(event.responseId);
       this.fail('The spoken reply reached its time limit.');
       return;
@@ -521,6 +595,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     turn.responseTimer = undefined;
     turn.responseCommandId = undefined;
     turn.responseId = undefined;
+    if (turn.eircodeGeneration !== undefined && !this.focusedCommits.isCurrent(turn.eircodeGeneration)) { turn.items.length = 0; return this.settleTurn(turn, 'interrupted'); }
     for (const item of event.items) if (item.kind === 'audio') turn.items.push(item.itemId);
     if (turn.interrupted || event.status === 'cancelled') return this.settleTurn(turn, 'interrupted');
     if (event.status !== 'completed' || event.invalidOutput) return this.failTurn(turn);
@@ -701,6 +776,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     }
     const result = await confirmVoiceEircodeAddress(this.options.env, decision.eircode, lookup);
     if (this.activeTurn !== turn || this.propertyIntake !== intake || turn.interrupted) return {};
+    if (turn.eircodeGeneration !== undefined && !this.focusedCommits.isCurrent(turn.eircodeGeneration)) { this.supersedePropertyTurn(turn); return {}; }
     if (result.verifiedAddress) {
       intake.address();
       result.eircodeCorrection = `The address I found is ${result.verifiedAddress}. Is that the correct property?`;
@@ -743,19 +819,32 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
   private providerError(event: Extract<RealtimeVoiceEvent, { type: 'error' }>): void {
     const commandId = event.requestEventId;
     if (this.focusedCapture?.rejected(commandId)) return;
+    const turn = this.activeTurn;
+    if (turn && commandId && commandId === turn.responseCancelRequested) {
+      turn.responseCancelRequested = undefined;
+      if (turn.responseId) this.cancelInterruptedResponse(turn);
+      return;
+    }
     if (commandId && this.ignoredProviderErrors.has(commandId)) return;
+    const superseded = this.focusedCommits.reject(commandId);
+    if (superseded) {
+      this.focusedCapture?.committed(); this.ignoredProviderErrors.add(superseded.id);
+      return;
+    }
     const rejected = this.pendingCommits.findIndex(commit => commit.id === commandId);
     if (rejected >= 0) {
+      const focusedCommit = this.focusedCapture?.awaitsCommit === true;
       const commit = this.pendingCommits.splice(rejected, 1)[0]!;
       commit.acknowledge();
       this.committedTurns -= 1;
-      this.transcript?.markIncomplete();
       this.ignoredProviderErrors.add(commit.id);
+      if (focusedCommit && this.focusedCapture?.committed() === false) return;
+      this.transcript?.markIncomplete();
       this.fail('I could not process that audio. Please try again.');
       return;
     }
-    if (this.activeTurn && commandId === this.activeTurn.responseCommandId && commandId) {
-      this.failTurn(this.activeTurn);
+    if (turn && commandId && commandId === turn.responseCommandId) {
+      this.failTurn(turn);
       return;
     }
     if (this.provider) {
@@ -787,6 +876,10 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     if (this.state === 'active') this.send({ type: 'idle' });
     this.startNextTurn();
   }
+  private supersedePropertyTurn(turn: ActiveTurn): void {
+    turn.addressLookup?.abort(); turn.items.length = 0;
+    this.settleTurn(turn, 'interrupted');
+  }
 
   protected override providerSocketEnded(provider: WebSocket, event: 'close' | 'error', code?: number): void {
     if (this.provider !== provider) return;
@@ -799,7 +892,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     this.provider = undefined;
     try { provider.close(1000, 'Voice ended'); } catch { /* The provider may already be closed. */ }
     const turn = this.activeTurn;
-    this.discardPendingCommits();
+    if (this.focusedCommits.discard(this.pendingCommits, this.ignoredProviderErrors)) this.transcript?.markIncomplete();
     this.queuedTurns.length = 0;
     if (turn && !turn.toolPending) this.settleTurn(turn, outcome);
     if (this.state === 'active') {
@@ -808,10 +901,9 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     }
   }
 
-  private cancelResponse(responseId: string): void {
-    const eventId = crypto.randomUUID();
-    this.ignoredProviderErrors.add(eventId);
-    this.provider?.send(JSON.stringify({ type: 'response.cancel', response_id: responseId, event_id: eventId }));
+  private cancelInterruptedResponse(turn: ActiveTurn): void {
+    const eventId = this.cancelResponse(turn.responseId);
+    turn.responseCancelRequested = turn.responseId ? true : eventId;
   }
 
   private takePlayback(segment: string | undefined, beforePlayback: boolean): Playback[] {
@@ -839,7 +931,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     const turn = this.activeTurn;
     if (turn && !turn.interrupted && (beforePlayback || affected.some(playback => turn.id === playback.turnId))) {
       turn.interrupted = true;
-      if (turn.responseId) this.cancelResponse(turn.responseId);
+      if (turn.responseId || turn.responseCommandId) this.cancelInterruptedResponse(turn);
     }
     this.truncatePlayback(affected, playedMs);
     if (turn?.interrupted && turn.addressLookup) {
@@ -898,18 +990,11 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     this.workspaceUpdates?.end();
     this.playbackSegments.length = 0;
     this.bufferedAudio = false;
-    this.discardPendingCommits();
+    if (this.focusedCommits.discard(this.pendingCommits, this.ignoredProviderErrors)) this.transcript?.markIncomplete();
     this.queuedTurns.length = 0;
     this.detachedToolWork.clear();
     if (this.activeTurn) this.settleTurn(this.activeTurn, 'closed');
     try { provider?.close(1000, reason); } catch { /* The provider may already be closed. */ }
   }
-
-  private discardPendingCommits(): void {
-    if (this.pendingCommits.length) this.transcript?.markIncomplete();
-    for (const commit of this.pendingCommits) commit.acknowledge();
-    this.pendingCommits.length = 0;
-  }
-
 
 }

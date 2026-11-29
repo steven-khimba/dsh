@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
-import { withoutDeploymentSecrets } from './config.mjs';
+import { fixtureEnvironment } from './fixture-environment.mjs';
 
 /** @typedef {{ width: number, height: number, unit: string, orientation: string, heroRatio: number, template?: string }} PrintLayout */
 /** @typedef {{ brochure: PrintLayout, windowCard: PrintLayout, socialSquare: PrintLayout, socialPortrait: PrintLayout }} PrintSet */
@@ -220,6 +220,8 @@ const handleMockRequest = async (request,response) => {
   let input; try { input = await readJson(request); } catch { input = {}; } let value;
   assert(typeof input.prompt!=='string'||input.prompt.length<300000,'Runtime sent a prompt above the broker modelInput.prompt limit');
   if (input.prompt?.includes('provider-fail')) { response.writeHead(503,{'content-type':'application/json'}); response.end(JSON.stringify({error:'provider failed'})); return; }
+  if (input.prompt?.includes('provider-throttle')) { response.writeHead(429,{'content-type':'application/json'}); response.end(JSON.stringify({error:'provider throttled'})); return; }
+  if (input.prompt?.includes('daily-model-limit')) { response.writeHead(422,{'content-type':'application/json'}); response.end(JSON.stringify({error:'Your agency has reached its daily model request limit. Retry after midnight UTC.'})); return; }
   if (input.prompt?.includes('cancel-this')) await new Promise(resolvePromise=>{setTimeout(resolvePromise,5000);});
   if (input.system?.startsWith('Inspect property photographs')) {
     visionRequests += 1;
@@ -318,7 +320,7 @@ assert(sourceBudgetFixture.disclosure.truncated===true&&sourceBudgetFixture.disc
 assert(JSON.stringify({sourceExcerpts:sourceBudgetFixture.sources,sourceTruncation:sourceBudgetFixture.disclosure}).length<300000,'Budgeted source fixture exceeded the broker input limit');
 
 const runtimePort=Number(process.env.ESTATE_TEST_PORT ?? 19473);
-const runtime=spawn(process.execPath,[resolve('runtime/entry.mjs')],{env:{...withoutDeploymentSecrets(process.env),OFFICE_RUNTIME_MODE:'estate',OFFICE_BRIDGE_PORT:String(runtimePort),ESTATE_MODEL_URL:`http://127.0.0.1:${mockPort}/model`,ESTATE_VOICE_URL:`http://127.0.0.1:${mockPort}/voice/`,ESTATE_BROKER_URL:`http://127.0.0.1:${mockPort}`,ESTATE_VIDEO_PRESET:'ultrafast'},stdio:['ignore','pipe','pipe']});
+const runtime=spawn(process.execPath,[resolve('runtime/entry.mjs')],{env:{...fixtureEnvironment(),OFFICE_RUNTIME_MODE:'estate',OFFICE_BRIDGE_PORT:String(runtimePort),ESTATE_MODEL_URL:`http://127.0.0.1:${mockPort}/model`,ESTATE_VOICE_URL:`http://127.0.0.1:${mockPort}/voice/`,ESTATE_BROKER_URL:`http://127.0.0.1:${mockPort}`,ESTATE_VIDEO_PRESET:'ultrafast'},stdio:['ignore','pipe','pipe']});
 let diagnostics=''; runtime.stdout.on('data',chunk=>{diagnostics+=chunk;}); runtime.stderr.on('data',chunk=>{diagnostics+=chunk;});
 async function waitReady(){for(let index=0;index<100;index++){try{if((await fetch(`http://127.0.0.1:${runtimePort}/health`)).ok)return;}catch(_error){/* Runtime may still be starting. */}await new Promise(resolvePromise=>{setTimeout(resolvePromise,50);});}throw new Error(`Estate runtime did not start: ${diagnostics}`);}
 /** @param {Record<string, unknown>} value @returns {Promise<JobResponse>} */
@@ -359,7 +361,7 @@ try {
   if (process.env.ESTATE_SKIP_PYTHON === '1') {
     console.log(JSON.stringify({ skipped: 'python-brochure-suite', reason: 'ESTATE_SKIP_PYTHON=1 (local environment)' }));
   } else {
-    const python=spawnSync('python3',['-m','unittest','runtime/estate/test_runtime.py','-v'],{env:{...process.env,PYTHONPATH:'runtime/estate'},encoding:'utf8'});
+    const python=spawnSync('python3',['-m','unittest','runtime/estate/test_runtime.py','-v'],{env:{...fixtureEnvironment(),PYTHONPATH:'runtime/estate'},encoding:'utf8'});
     assert(python.status===0,python.stderr||python.stdout);
     const pythonSummary = /Ran (\d+) tests? in /u.exec(python.stderr + python.stdout);
     assert(pythonSummary, 'Python qualification did not report its test count');
@@ -435,6 +437,10 @@ try {
   assert(assistantScan.status===200&&assistantScan.value.result.answer.includes('no machine-readable text'),'Assistant did not disclose unavailable scanned evidence');const scannedPrompt=assistantPrompts.at(-1);assert(scannedPrompt, 'Scanned assistant prompt was not captured');const scannedAssistantPrompt=JSON.parse(scannedPrompt.prompt);assert(scannedAssistantPrompt.sourceEvidence.affectedSources.some(item=>item.assetId==='assistant-scan'),'Assistant prompt omitted the scanned-source limitation');
   const failure=await job({jobId:'qualification-provider-01',type:'property-assistant',organisationId:'qualification',payload:{message:'provider-fail',property},assets:[]});
   assert(failure.status===503&&failure.value.retryable===true,'Provider failure was not retryable');
+  const throttled=await job({jobId:'qualification-provider-02',type:'property-assistant',organisationId:'qualification',payload:{message:'provider-throttle',property},assets:[]});
+  assert(throttled.status===429&&throttled.value.retryable===true,'Provider throttling was not retryable');
+  const capped=await job({jobId:'qualification-provider-03',type:'property-assistant',organisationId:'qualification',payload:{message:'daily-model-limit',property},assets:[]});
+  assert(capped.status===422&&capped.value.retryable===false&&capped.value.error.includes('midnight UTC'),'Agency daily limit did not retain its terminal classification and guidance');
   const malformedAssistant=await job({jobId:'qualification-assist-bad1',type:'property-assistant',organisationId:'qualification',payload:{message:'malformed-assistant-response',property},assets:[]});
   assert(malformedAssistant.status===422&&malformedAssistant.value.retryable===false&&malformedAssistant.value.error.includes('required schema'),'Malformed assistant output was not rejected permanently');
   const pending=job({jobId:'qualification-cancel-001',type:'property-assistant',organisationId:'qualification',payload:{message:'cancel-this',property},assets:[]});

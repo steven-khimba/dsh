@@ -151,6 +151,7 @@ export function appleLiveActivityPayload(
   state: ValuationLiveActivityState,
   timestamp = Date.now(),
   includeAlert = true,
+  dismissImmediately = false,
 ) {
   const seconds = Math.floor(timestamp / 1000);
   const terminal = state === 'ready' || state === 'failed';
@@ -160,7 +161,7 @@ export function appleLiveActivityPayload(
     event: terminal ? 'end' : 'update',
     'content-state': { status: state },
     ...(!terminal ? { 'stale-date': seconds + valuationLiveActivityStaleInterval / 1000 } : {}),
-    ...(terminal ? { 'dismissal-date': seconds + 4 * 60 * 60 } : {}),
+    ...(terminal ? { 'dismissal-date': dismissImmediately ? seconds - 1 : seconds + 4 * 60 * 60 } : {}),
     ...(notification && includeAlert ? { alert: notification } : {}),
   } };
 }
@@ -193,13 +194,33 @@ async function appleReason(response: Response): Promise<string | undefined> {
   } catch { return undefined; }
 }
 
-export async function sendAppleLiveActivity(
+export function sendAppleLiveActivity(
   config: ApplePushConfiguration,
   registration: Pick<NativeValuationLiveActivityRegistration, 'activityId' | 'pushToken'>,
   state: ValuationLiveActivityState,
   timestamp = Date.now(),
   includeAlert = true,
   lowPriority = false,
+): Promise<AppleLiveActivityResult> {
+  return sendAppleLiveActivityPayload(config, registration, timestamp,
+    appleLiveActivityPayload(state, timestamp, includeAlert), lowPriority || state === 'working' ? '5' : '10');
+}
+
+export function endAppleLiveActivity(
+  config: ApplePushConfiguration,
+  registration: Pick<NativeValuationLiveActivityRegistration, 'activityId' | 'pushToken'>,
+  timestamp = Date.now(),
+): Promise<AppleLiveActivityResult> {
+  return sendAppleLiveActivityPayload(config, registration, timestamp,
+    appleLiveActivityPayload('failed', timestamp, false, true), '10');
+}
+
+async function sendAppleLiveActivityPayload(
+  config: ApplePushConfiguration,
+  registration: Pick<NativeValuationLiveActivityRegistration, 'activityId' | 'pushToken'>,
+  timestamp: number,
+  payload: ReturnType<typeof appleLiveActivityPayload>,
+  priority: '5' | '10',
 ): Promise<AppleLiveActivityResult> {
   const token = await providerToken(config, Math.floor(timestamp / 1000));
   const response = await fetch(`${config.endpoint}/3/device/${registration.pushToken}`, {
@@ -208,12 +229,12 @@ export async function sendAppleLiveActivity(
       authorization: `bearer ${token}`,
       'apns-collapse-id': registration.activityId,
       'apns-id': crypto.randomUUID(),
-      'apns-priority': lowPriority || state === 'working' ? '5' : '10',
+      'apns-priority': priority,
       'apns-push-type': 'liveactivity',
       'apns-topic': config.topic,
       'content-type': 'application/json',
     },
-    body: JSON.stringify(appleLiveActivityPayload(state, timestamp, includeAlert)),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(10_000),
   });
   if (response.ok) {

@@ -109,10 +109,7 @@ app.use('*', async (c, next) => {
   const nativeBuildAsset = /^\/office-assets\/native\/[a-f0-9]{16,64}\//u.test(url.pathname)
     && [200, 304].includes(c.res.status)
     && !/^text\/html(?:;|$)/u.test(contentType);
-  const privateThumbnail = /^\/api\/estate-agents\/properties\/[^/]+\/assets\/[^/]+\/thumbnail$/u.test(url.pathname)
-    && c.res.status === 200 && contentType === 'image/webp'
-    && c.res.headers.get('cache-control') === 'private, max-age=604800';
-  c.header('Cache-Control', accountBuildAsset || nativeBuildAsset ? 'public, max-age=31536000, immutable' : publicIllustration ? 'public, max-age=86400' : privateThumbnail ? 'private, max-age=604800' : 'no-store');
+  c.header('Cache-Control', accountBuildAsset || nativeBuildAsset ? 'public, max-age=31536000, immutable' : publicIllustration ? 'public, max-age=86400' : 'no-store');
   const ancestor = c.get('officePanelAncestor') ?? "'none'";
   const frameSources = c.get('officePanelAncestor') ? "'self' blob:" : "'self'";
   const nativeDocument = url.pathname.startsWith('/api/mobile/v1/')

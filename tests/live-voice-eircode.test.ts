@@ -200,6 +200,224 @@ describe('live voice Eircode address confirmation', () => {
     await connection.close(false);
   });
 
+  it('keeps the Eircode controls usable after invalid or capacity-limited submissions', async () => {
+    const { browser, connection, provider } = baseConnection({ supportsFocusedCapture: true, serverTurns: true });
+    const intake = connection.startPropertyIntake();
+    intake.tool('one', 'W91Y04', undefined);
+    intake.tool('two', 'W91Y04', undefined);
+    const submit = (eircode: string) => connection.receive({
+      data: JSON.stringify({ type: 'eircode_submit', intakeId: intake.id, eircode }),
+    });
+    await submit('W91 Y04');
+    expect(browser.send).toHaveBeenLastCalledWith(JSON.stringify({
+      type: 'eircode_recovery', intakeId: intake.id, available: true,
+      message: 'Enter all seven Eircode characters, or give the street address.',
+    }));
+    connection.committedTurns = 64;
+    await submit('W91 Y04D');
+    expect(browser.send).toHaveBeenLastCalledWith(JSON.stringify({
+      type: 'eircode_recovery', intakeId: intake.id, available: true,
+      message: 'This call has reached its turn limit. End it to start a new call.',
+    }));
+    expect(provider.send).not.toHaveBeenCalled();
+    await connection.close(false);
+  });
+
+  it('admits only the first explicit typed-or-address recovery decision', async () => {
+    const { connection, provider } = baseConnection({ supportsFocusedCapture: true, serverTurns: true });
+    const intake = connection.startPropertyIntake();
+    intake.tool('one', 'W91Y04', undefined);
+    intake.tool('two', 'W91Y04', undefined);
+
+    await Promise.all([
+      connection.receive({ data: JSON.stringify({ type: 'eircode_submit', intakeId: intake.id, eircode: 'W91 Y04D' }) }),
+      connection.receive({ data: JSON.stringify({ type: 'eircode_recovery_decline', intakeId: intake.id }) }),
+    ]);
+
+    const decisions = [connection.activeTurn, ...connection.queuedTurns]
+      .filter(turn => turn?.eircodeIntakeId === intake.id && (turn.typedEircode !== undefined || turn.addressFallback === true));
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({ typedEircode: 'W91Y04D' });
+    expect(provider.send.mock.calls.map(([message]) => JSON.parse(message)).filter(message => message.type === 'conversation.item.create'))
+      .toHaveLength(1);
+    await connection.close(false);
+  });
+
+  it('drains but discards a focused commit acknowledged after its focus timeout and typed recovery', async () => {
+    vi.useFakeTimers();
+    const { browser, connection, provider } = baseConnection({ supportsFocusedCapture: true, serverTurns: true });
+    const intake = connection.startPropertyIntake();
+    intake.tool('one', 'W91Y04', undefined);
+    intake.tool('two', 'W91Y04', undefined);
+    connection.captureEircode({ type: 'focus_capture', intakeId: intake.id, action: 'begin' });
+    connection.focusedCapture.cleared();
+    connection.focusedCapture.updated(false);
+    connection.focusedCapture.audio(4_800);
+    connection.bufferedAudio = true;
+    connection.focusedCapture.end();
+    const focusedCommit = connection.pendingCommits[0];
+    const acknowledge = vi.spyOn(focusedCommit, 'acknowledge');
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(connection.focusedCapture.blocksAutomaticInput).toBe(true);
+
+    await connection.receive({ data: JSON.stringify({ type: 'eircode_submit', intakeId: intake.id, eircode: 'W91 Y04D' }) });
+    connection.captureEircode({ type: 'focus_capture', intakeId: intake.id, action: 'begin' });
+    expect(browser.send).toHaveBeenLastCalledWith(JSON.stringify({
+      type: 'focus_capture', intakeId: intake.id, state: 'unavailable',
+    }));
+    connection.receiveProvider(asr('late-focused-item', 'W nine one Y zero four zero'));
+    connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'late-focused-item' }));
+
+    expect(acknowledge).toHaveBeenCalledOnce();
+    expect(connection.pendingCommits).toHaveLength(0);
+    expect(connection.committedTurns).toBe(1);
+    expect(connection.commitItems.has('late-focused-item')).toBe(true);
+    expect(connection.queuedTurns.some((turn: { itemId: string }) => turn.itemId === 'late-focused-item')).toBe(false);
+    expect(connection.activeTurn).toMatchObject({ typedEircode: 'W91Y04D' });
+    expect(provider.send.mock.calls.map(([message]) => JSON.parse(message)).filter(message => message.type === 'response.create'))
+      .toHaveLength(0);
+    await connection.close(false);
+    vi.useRealTimers();
+  });
+
+  it('drains a rejected focused commit without failing after its focus timeout and typed recovery', async () => {
+    vi.useFakeTimers();
+    const { browser, connection } = baseConnection({ supportsFocusedCapture: true, serverTurns: true });
+    const intake = connection.startPropertyIntake();
+    intake.tool('one', 'W91Y04', undefined);
+    intake.tool('two', 'W91Y04', undefined);
+    connection.captureEircode({ type: 'focus_capture', intakeId: intake.id, action: 'begin' });
+    connection.focusedCapture.cleared();
+    connection.focusedCapture.updated(false);
+    connection.focusedCapture.audio(4_800);
+    connection.bufferedAudio = true;
+    connection.focusedCapture.end();
+    const focusedCommit = connection.pendingCommits[0];
+    const acknowledge = vi.spyOn(focusedCommit, 'acknowledge');
+    await vi.advanceTimersByTimeAsync(1_500);
+
+    await connection.receive({ data: JSON.stringify({ type: 'eircode_submit', intakeId: intake.id, eircode: 'W91 Y04D' }) });
+    connection.receiveProvider(JSON.stringify({
+      type: 'error', error: { event_id: focusedCommit.id, code: 'input_audio_buffer_commit_empty' },
+    }));
+
+    expect(acknowledge).toHaveBeenCalledOnce();
+    expect(connection.pendingCommits).toHaveLength(0);
+    expect(connection.committedTurns).toBe(1);
+    expect(connection.activeTurn).toMatchObject({ typedEircode: 'W91Y04D' });
+    expect(browser.send).not.toHaveBeenCalledWith(expect.stringContaining('I could not process that audio'));
+    connection.focusedCapture.cleared();
+    connection.focusedCapture.updated(true);
+    expect(connection.focusedCapture.blocksAutomaticInput).toBe(false);
+    await connection.close(false);
+    vi.useRealTimers();
+  });
+
+  it('suppresses late ASR after a focused commit was acknowledged but typed recovery won', async () => {
+    const { connection, provider } = baseConnection({ supportsFocusedCapture: true, serverTurns: true });
+    const intake = connection.startPropertyIntake();
+    intake.tool('one', 'W91Y04', undefined);
+    intake.tool('two', 'W91Y04', undefined);
+    connection.captureEircode({ type: 'focus_capture', intakeId: intake.id, action: 'begin' });
+    connection.focusedCapture.cleared();
+    connection.focusedCapture.updated(false);
+    connection.focusedCapture.audio(4_800);
+    connection.bufferedAudio = true;
+    connection.focusedCapture.end();
+
+    connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'acknowledged-focused-item' }));
+    expect(connection.scopedCommitItems.has('acknowledged-focused-item')).toBe(true);
+    await connection.receive({ data: JSON.stringify({ type: 'eircode_submit', intakeId: intake.id, eircode: 'W91 Y04D' }) });
+    connection.receiveProvider(asr('acknowledged-focused-item', 'W nine one Y zero four zero'));
+    await connection.scopedCommits;
+
+    expect(connection.committedTurns).toBe(1);
+    expect(connection.activeTurn).toMatchObject({ typedEircode: 'W91Y04D' });
+    expect(connection.queuedTurns.some((turn: { itemId: string }) => turn.itemId === 'acknowledged-focused-item')).toBe(false);
+    expect(provider.send.mock.calls.map(([message]) => JSON.parse(message)).filter(message => message.type === 'response.create'))
+      .toHaveLength(0);
+    await connection.close(false);
+  });
+
+  it('aborts a focused lookup before it can override a later typed Eircode', async () => {
+    const { connection, provider } = baseConnection({ supportsFocusedCapture: true, serverTurns: true });
+    const staleAddress = { address: '1 Stale Road, Kildare', source: 'test', details_json: '{}', verified_at: 1 };
+    const winningAddress = { ...staleAddress, address: '2 Winning Road, Kildare' };
+    let resolveStale!: (value: typeof staleAddress) => void;
+    const deferred = new Promise<typeof staleAddress>(resolve => { resolveStale = resolve; });
+    const first = vi.fn().mockImplementationOnce(() => deferred).mockResolvedValue(winningAddress);
+    connection.options.env = { FILES: { get: vi.fn(async () => null) }, DB: {
+      prepare: vi.fn(() => ({ bind: vi.fn(() => ({ first })) })),
+    } };
+    const intake = connection.startPropertyIntake();
+    intake.tool('one', 'W91Y04', undefined);
+    intake.tool('two', 'W91Y04', undefined);
+    connection.captureEircode({ type: 'focus_capture', intakeId: intake.id, action: 'begin' });
+    connection.focusedCapture.cleared();
+    connection.focusedCapture.updated(false);
+    connection.focusedCapture.audio(4_800);
+    connection.bufferedAudio = true;
+    connection.focusedCapture.end();
+    connection.receiveProvider(asr('focused-lookup', 'W nine one Y zero four D for Delta'));
+    connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'focused-lookup' }));
+    await connection.scopedCommits;
+    await vi.waitFor(() => expect(first).toHaveBeenCalledOnce());
+    const staleTurn = connection.activeTurn;
+    const staleLookup = staleTurn.addressLookup;
+
+    await connection.receive({ data: JSON.stringify({
+      type: 'eircode_submit', intakeId: intake.id, eircode: 'W91 Y04E',
+    }) });
+    await vi.waitFor(() => expect(connection.lastCheckedProperty).toEqual({
+      eircode: 'W91 Y04E', address: winningAddress.address,
+    }));
+
+    expect(staleLookup.signal.aborted).toBe(true);
+    expect(staleTurn.items).toEqual([]);
+    expect(connection.contextTurns.flat()).not.toContain('focused-lookup');
+    resolveStale(staleAddress);
+    await Promise.resolve();
+    expect(connection.lastCheckedProperty?.address).toBe(winningAddress.address);
+    const responses = provider.send.mock.calls.map(([message]) => JSON.parse(message))
+      .filter(message => message.type === 'response.create');
+    expect(responses.at(-1)?.response.input).not.toContainEqual({ type: 'item_reference', id: 'focused-lookup' });
+    await connection.close(false);
+  });
+
+  it('preserves hands-free speech while a superseded focused callback is still outstanding', async () => {
+    vi.useFakeTimers();
+    try {
+      const { connection } = baseConnection({ supportsFocusedCapture: true, serverTurns: true });
+      const intake = connection.startPropertyIntake();
+      intake.tool('one', 'W91Y04', undefined);
+      intake.tool('two', 'W91Y04', undefined);
+      connection.captureEircode({ type: 'focus_capture', intakeId: intake.id, action: 'begin' });
+      connection.focusedCapture.cleared();
+      connection.focusedCapture.updated(false);
+      connection.focusedCapture.audio(4_800);
+      connection.bufferedAudio = true;
+      connection.focusedCapture.end();
+      await vi.advanceTimersByTimeAsync(1_500);
+      await connection.receive({ data: JSON.stringify({
+        type: 'eircode_submit', intakeId: intake.id, eircode: 'W91 Y04D',
+      }) });
+      connection.focusedCapture.cleared();
+      connection.focusedCapture.updated(true);
+
+      connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.speech_started', item_id: 'hands-free-item' }));
+      connection.receiveProvider(asr('hands-free-item', 'Tell me about the viewing.'));
+      connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.speech_stopped', item_id: 'hands-free-item' }));
+      connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'hands-free-item' }));
+      expect(connection.focusedCommitScope.hasRetired).toBe(true);
+      expect(connection.commitItems.has('hands-free-item')).toBe(true);
+
+      connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: 'retired-focused-item' }));
+      expect(connection.focusedCommitScope.hasRetired).toBe(false);
+      await connection.scopedCommits;
+      await connection.close(false);
+    } finally { vi.useRealTimers(); }
+  });
+
   async function addressReviewCall() {
     const { browser, connection, provider, runtime } = baseConnection({
       activeTurn: activeTurn({ responseId: 'response-one' }),
@@ -264,6 +482,65 @@ describe('live voice Eircode address confirmation', () => {
     ]));
     expect(runtime.turn).not.toHaveBeenCalled();
     clearTimeout(connection.activeTurn?.responseTimer);
+  });
+
+  it.each(['That’s, yeah, that’s it.', 'That’s it, yeah.'])('accepts a spoken address confirmation with hesitations: %s', async text => {
+    const { connection, runtime, readMessages, clientEvents, finishPrevious } = await addressReviewCall();
+    finishPrevious();
+    const itemId = 'spoken-confirmation';
+    for (const type of ['input_audio_buffer.speech_started', 'input_audio_buffer.speech_stopped']) {
+      connection.receiveProvider(JSON.stringify({ type, item_id: itemId }));
+    }
+    connection.receiveProvider(asr(itemId, text));
+    connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: itemId }));
+    await connection.scopedCommits;
+    await connection.receive({ data: JSON.stringify({ type: 'interrupt' }) });
+    await vi.waitFor(() => expect(connection.confirmedProperty?.eircode).toBe('W91 Y04D'));
+    expect(clientEvents().filter(event => event.type === 'address_review_closed')).toHaveLength(1);
+    expect(readMessages().filter(message => message.type === 'response.create')).toHaveLength(2);
+    expect(runtime.turn).not.toHaveBeenCalled();
+    await connection.close(false);
+  });
+
+  it('recovers a confirmation transcript after the scoped admission deadline once playback has drained', async () => {
+    const { connection, runtime, readMessages, finishPrevious } = await addressReviewCall();
+    finishPrevious();
+    vi.useFakeTimers();
+    try {
+      connection.playbackUntil = Date.now() + 500;
+      const itemId = 'delayed-confirmation';
+      connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.speech_started', item_id: itemId }));
+      connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.speech_stopped', item_id: itemId }));
+      connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: itemId }));
+
+      await vi.advanceTimersByTimeAsync(900);
+      expect(connection.activeTurn?.itemId).toBe(itemId);
+      connection.receiveProvider(asr(itemId, 'Yes, that’s it.'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(connection.confirmedProperty?.eircode).toBe('W91 Y04D');
+      expect(readMessages().filter(message => message.type === 'response.create')).toHaveLength(2);
+      expect(runtime.turn).not.toHaveBeenCalled();
+      await connection.close(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not admit untranscribed overlapping audio while the address reply is still active', async () => {
+    const { connection, readMessages } = await addressReviewCall();
+    vi.useFakeTimers();
+    try {
+      const itemId = 'unconfirmed-overlap';
+      connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.speech_started', item_id: itemId }));
+      connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.speech_stopped', item_id: itemId }));
+      connection.receiveProvider(JSON.stringify({ type: 'input_audio_buffer.committed', item_id: itemId }));
+
+      await vi.advanceTimersByTimeAsync(900);
+      await connection.scopedCommits;
+      expect(connection.activeTurn?.itemId).toBe('user-one');
+      expect(connection.confirmedProperty).toBeUndefined();
+      expect(readMessages().filter(message => message.type === 'response.create')).toHaveLength(1);
+      await connection.close(false);
+    } finally { vi.useRealTimers(); }
   });
 
   it('asks for a corrected address without reusing the previous Eircode or calling a tool', async () => {
