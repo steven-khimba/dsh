@@ -467,9 +467,11 @@ export function nativeConversationSse(socket: WebSocket, options: NativeConversa
     }
     const active = state.assistant;
     const index = safeInteger(frame.index);
-    if (!active || active.attemptId !== attemptId || active.streamRevision !== streamRevision
+    // Harness advances the upstream revision on every frame, including invisible chunks.
+    if (!active || active.attemptId !== attemptId || streamRevision !== active.streamRevision + 1
       || index === undefined || index !== active.nextIndex) return false;
     if (frame.type === 'chunk') {
+      active.streamRevision = streamRevision;
       active.nextIndex += 1;
       const chunk = record(frame.chunk);
       if (chunk?.type === 'reasoning-delta') {

@@ -87,7 +87,7 @@ describe('native conversation stream', () => {
     } });
     expect(await nextFrame(reader)).toMatchObject({ type: 'assistant', phase: 'start' });
     mux(socket, { type: 'assistant-stream', frame: {
-      type: 'chunk', attemptId: 'attempt-1', revision: 1, index: 0, time: 1_000,
+      type: 'chunk', attemptId: 'attempt-1', revision: 2, index: 0, time: 1_000,
       chunk: { type: 'reasoning-delta', index: 0, text: 'private reasoning' },
     } });
     const thinking = await nextFrame(reader);
@@ -97,7 +97,7 @@ describe('native conversation stream', () => {
     });
     expect(JSON.stringify(thinking)).not.toContain('private reasoning');
     mux(socket, { type: 'assistant-stream', frame: {
-      type: 'chunk', attemptId: 'attempt-1', revision: 1, index: 1, time: 5_000,
+      type: 'chunk', attemptId: 'attempt-1', revision: 3, index: 1, time: 5_000,
       chunk: { type: 'text-delta', index: 1, text: 'Answer' },
     } });
     expect(await nextFrame(reader)).toMatchObject({
@@ -253,7 +253,7 @@ describe('native conversation stream', () => {
       ],
       hasMore: false,
       projections: { asOfSeq: 1, values: { privateProjection: 'must not leak' } },
-      assistantStream: { revision: 2, activeAttempt: {
+      assistantStream: { revision: 4, activeAttempt: {
         attemptId: 'attempt-1', startedAfterSeq: 1, turn: 2, step: 1, nextIndex: 3,
         stream: [
           { type: 'reasoning-chunks', time0: 1, index: 0, dt: [], texts: ['hidden thought'] },
@@ -276,11 +276,11 @@ describe('native conversation stream', () => {
     }
 
     mux(socket, { type: 'assistant-stream', frame: {
-      type: 'chunk', attemptId: 'attempt-1', revision: 2, index: 3, time: 102,
+      type: 'chunk', attemptId: 'attempt-1', revision: 5, index: 3, time: 102,
       chunk: { type: 'reasoning-delta', index: 0, text: 'new hidden reasoning' },
     } });
     mux(socket, { type: 'assistant-stream', frame: {
-      type: 'chunk', attemptId: 'attempt-1', revision: 2, index: 4, time: 103,
+      type: 'chunk', attemptId: 'attempt-1', revision: 6, index: 4, time: 103,
       chunk: { type: 'text-delta', index: 1, text: ' now' },
     } });
     const delta = await nextFrame(reader);
@@ -301,19 +301,52 @@ describe('native conversation stream', () => {
       items: [{ kind: 'message', sequence: 2, role: 'assistant', text: 'Updated answer', captureUnavailable: true }],
     });
     expect(JSON.stringify(durable)).not.toContain('hidden diagnostic');
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'end', attemptId: 'attempt-1', revision: 7, index: 5,
+      outcome: { kind: 'committed', eventType: 'assistant/message', seq: 2 },
+    } });
+    expect(await nextFrame(reader)).toMatchObject({
+      type: 'assistant', revision: 4, phase: 'end', attemptId: 'attempt-1',
+      outcome: 'committed', sequence: 2,
+    });
+
     mux(socket, { type: 'event', event: {
       seq: 3, time: 105, type: 'system/message',
       surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 },
       data: { content: [{ type: 'text', text: 'Hidden replacement' }] },
     } });
     expect(await nextFrame(reader)).toMatchObject({
-      type: 'durable', revision: 4, cursor: 3, operation: 'replace',
+      type: 'durable', revision: 5, cursor: 3, operation: 'replace',
       replace: { startSequence: 2, endSequence: 2 },
       items: [{ kind: 'unsupported', sequence: 3, reason: 'rich-content' }],
     });
     expect(authorised).toHaveBeenCalledOnce();
     await reader.cancel();
     expect(socket.sent.map(value => JSON.parse(value)).at(-1)).toMatchObject({ type: 'cancel', streamId: opening.streamId });
+  });
+
+  it.each([
+    { defect: 'repeated revision', revision: 1, index: 0 },
+    { defect: 'skipped revision', revision: 3, index: 0 },
+    { defect: 'skipped chunk index', revision: 2, index: 1 },
+  ])('closes on a $defect instead of reordering the assistant stream', async ({ revision, index }) => {
+    const socket = new FakeWebSocket();
+    const response = nativeConversationSse(socket as unknown as WebSocket, {
+      conversationId: 'work', authorised: async () => true, resultReferences: () => [],
+      accessExpiresAt: Math.floor(Date.now() / 1_000) + 60,
+    });
+    const reader = response.body!.getReader();
+    mux(socket, { type: 'snapshot', header: { id: 'work' }, cursor: -1, records: [], hasMore: false });
+    expect(await nextFrame(reader)).toMatchObject({ type: 'snapshot' });
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'start', attemptId: 'attempt-1', revision: 1, startedAfterSeq: -1,
+    } });
+    expect(await nextFrame(reader)).toMatchObject({ phase: 'start' });
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'chunk', attemptId: 'attempt-1', revision, index, time: 1_000,
+      chunk: { type: 'text-delta', index: 0, text: 'Unexpected chunk' },
+    } });
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
   });
 
   it.each(['device', 'workspace', 'membership'] as const)('uses one D1 read and closes after %s revocation', async (revoked) => {
