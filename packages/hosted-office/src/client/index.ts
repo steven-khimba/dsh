@@ -299,7 +299,7 @@ moduleWindow.__ModuleLoader__.load({
 
     const {
       registerOfficeHelp, OfficeMark, OfficeName, HeroBrand, Empty,
-      CalendarIcon, TodoIcon, ScheduleIcon, TodayIcon, PropertiesIcon, PeopleIcon,
+      CalendarIcon, TodoIcon, ScheduleIcon, TodayIcon, PeopleIcon, WebsiteIcon,
       AccountFooter, StarterActions, MobileShell,
     } = createOfficeComponents({
       React, contextStore, panelDestinations, mobileBack, shared,
@@ -512,10 +512,6 @@ moduleWindow.__ModuleLoader__.load({
         ));
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
           { name: 'conversation.input.dock', id: 'office-todo-prepare', order: 30 }, ConversationTodoPrepareCard(ctx),
-        ));
-        ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register(
-          { name: 'sidebar.footer.action', id: 'office-todo-add' },
-          () => h('button', { type: 'button', className: 'dsh-todo-global-trigger', onClick: () => { window.dispatchEvent(new Event('dsh-office:open-todo-capture')); } }, 'Add to-do'),
         ));
         ctx.effect(() => installNativeDraftRecovery(ctx, () => draftIdentity(officeContext), contextStore.subscribe), 'hosted-office: private drafts');
         ctx.effect(() => installNativeAppearanceBridge({
@@ -842,7 +838,7 @@ moduleWindow.__ModuleLoader__.load({
             const enabled = contextStore.getSnapshot()?.websiteEnabled === true;
             if (enabled && !removeWebsite) removeWebsite = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
               name: 'sidebar.panellist', id: 'office-website', order: -82, priority: -100, label: () => 'Website',
-            }, PropertiesIcon));
+            }, WebsiteIcon));
             else if (!enabled && removeWebsite) { removeWebsite(); removeWebsite = undefined; }
           };
           const unsubscribe = contextStore.subscribe(sync);

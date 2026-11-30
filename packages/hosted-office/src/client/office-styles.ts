@@ -5,7 +5,7 @@ export const OFFICE_CSS = `
 ${VOICE_COMPOSER_CSS}
 ${LIVE_VOICE_CSS}
 .dsh-todo-global{border:1px solid var(--dsw-alias-border-l3);border-radius:12px;padding:24px;width:min(430px,calc(100vw - 32px));box-sizing:border-box;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:14px/1.5 var(--dsh-font-family-text,system-ui)}
-.dsh-todo-global::backdrop{background:rgb(0 0 0 / .48)}.dsh-todo-global h2{margin:0 0 16px;font-size:20px}.dsh-todo-global label{display:grid;gap:6px}.dsh-todo-global input{box-sizing:border-box;width:100%;min-height:44px;padding:8px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:transparent;color:inherit;font:inherit}.dsh-todo-global__actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}.dsh-todo-global button,.dsh-todo-global-trigger{min-height:44px;padding:0 14px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-button-elevated-fill);color:inherit;font:inherit;cursor:pointer}.dsh-todo-global__actions button:first-child{border-color:transparent;background:transparent}.dsh-todo-global__actions button:last-child{border-color:transparent;background:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--accent-label,#fff);font-weight:650}.dsh-todo-global button:disabled{cursor:default;opacity:.55}
+.dsh-todo-global::backdrop{background:rgb(0 0 0 / .48)}.dsh-todo-global h2{margin:0 0 16px;font-size:20px}.dsh-todo-global label{display:grid;gap:6px}.dsh-todo-global input{box-sizing:border-box;width:100%;min-height:44px;padding:8px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:transparent;color:inherit;font:inherit}.dsh-todo-global__actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}.dsh-todo-global button{min-height:44px;padding:0 14px;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;background:var(--dsw-alias-button-elevated-fill);color:inherit;font:inherit;cursor:pointer}.dsh-todo-global__actions button:first-child{border-color:transparent;background:transparent}.dsh-todo-global__actions button:last-child{border-color:transparent;background:var(--office-accent,var(--dsw-alias-state-business-primary));color:var(--accent-label,#fff);font-weight:650}.dsh-todo-global button:disabled{cursor:default;opacity:.55}
 .dsh-todo-message-trigger{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px}.dsh-todo-message-trigger svg{display:none}
 .dsh-todo-message-picker{box-sizing:border-box;grid-template-rows:auto minmax(0,1fr) auto;max-width:calc(100vw - 32px);width:500px;max-height:min(680px,calc(100dvh - 32px));padding:0;overflow:hidden;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l3);border-radius:14px;box-shadow:0 16px 48px #0005}.dsh-todo-message-picker[open]{display:grid}.dsh-todo-message-picker::backdrop{background:rgb(0 0 0 / .48)}
 .dsh-todo-message-picker__header{padding:20px 20px 14px;border-bottom:1px solid var(--dsw-alias-border-l3)}.dsh-todo-message-picker__header h2{margin:0;font-size:18px;line-height:24px}.dsh-todo-message-picker__header p{margin:4px 0 0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:19px}
@@ -183,6 +183,18 @@ span:has(>[data-slot="conversation.hero.brand.mark"])+span{display:none!importan
   html[data-office-property-work] [data-rightbar-fullscreen] [data-center-col]{grid-area:1/2}
   html[data-office-property-work] [data-rightbar-fullscreen] [data-rightbar-col]{grid-area:1/3;border-right:0}
 }
+.dsh-office-sidebar-action{
+  box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  min-height:44px;padding:0 9px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;
+  color:var(--dsw-alias-label-secondary);font:550 13px/18px var(--dsh-font-family-text,system-ui);
+  white-space:nowrap;cursor:pointer;
+}
+.dsh-office-sidebar-action[title]{width:36px;padding:0}
+.dsh-office-sidebar-action:hover,.dsh-office-sidebar-action:active{
+  background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)
+}
+.dsh-office-sidebar-action:focus-visible{outline:2px solid var(--dsw-focus-ring-color);outline-offset:-2px}
+@media (min-width:768px) and (pointer:fine){.dsh-office-sidebar-action{min-height:34px}}
 .dsh-office-profile{
   box-sizing:border-box;display:flex;align-items:center;gap:10px;width:100%;min-width:0;min-height:44px;
   padding:6px 10px;border:0;border-radius:14px;background:transparent;color:var(--dsw-alias-label-primary);
