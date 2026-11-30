@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { buildFrontend } from '../scripts/build-frontend.mjs';
 import { describe, it, expect, vi } from 'vitest';
+import upstreamVersion from '../upstream.lock.json';
 import { app } from '../apps/gateway/src/index.js';
 import { WorkspaceSaveIncompleteError } from '../apps/gateway/src/workspace.js';
 import { environment, accountRequest } from './helpers.js';
@@ -247,7 +248,7 @@ describe('gateway authorisation', () => {
     expect((await app.fetch(new Request(`https://w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}/`),env)).status).toBe(503);
     expect(stub.fetch).not.toHaveBeenCalled(); expect(stub.launch).not.toHaveBeenCalled();
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/`),env)).status).toBe(200);
-    expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/health`),env)).json()).toMatchObject({ status:'ok',setupRequired:true });
+    expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/health`),env)).json()).toMatchObject({ status:'ok',harness:upstreamVersion.npmVersion,setupRequired:true });
   });
   it.each(['subdomain', 'shared'] as const)('keeps file mutations scoped to the signed-in private workspace in %s routing', async routing => {
     const { env, stub } = await environment(); env.WORKSPACE_ROUTING = routing;

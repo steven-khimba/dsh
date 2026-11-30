@@ -1,3 +1,4 @@
+import upstreamVersion from '../../../upstream.lock.json';
 import { drafts, purgeExpiredDrafts, workspaceDraftRequest } from './drafts.js';
 import { purgeEstateDraftMaterial } from './estate-draft-material.js';
 import { estateVoiceEnabled, purgeEstateVoiceDrafts } from './estate-voice.js';
@@ -119,7 +120,7 @@ app.use('*', async (c, next) => {
     : `default-src 'self'; script-src 'self'; style-src 'self' ${criticalAppearanceCspSource}; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src ${frameSources}; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
 });
-app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: '0.2.2-rc.5',
+app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: upstreamVersion.npmVersion,
   setupRequired: c.env.SETUP_ONLY === 'true', releaseId: c.env.RELEASE_ID ?? 'local' }));
 app.use('*', async (c, next) => {
   if (c.env.SETUP_ONLY !== 'true') return next();
