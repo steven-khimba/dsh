@@ -148,3 +148,72 @@ previewManifestResponse:
                 height: { type: integer, minimum: 1 }
                 text: { type: string }
                 url: { type: string }
+
+uploadRoomPlan:
+  post:
+    operationId: uploadNativeRoomPlanEvidence
+    description: |
+      Save a reviewed USDZ as a private workspace source artefact. Use the
+      returned file identity, version and digest to refer to these bytes in
+      the valuation draft. Repeating the same filename and bytes reuses the
+      existing ready artefact when it remains current.
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+      - name: X-Office-Workspace
+        in: header
+        required: true
+        schema: { type: string, pattern: '^[a-f0-9]{32}$' }
+      - name: X-Filename
+        in: header
+        required: true
+        schema: { type: string, description: Percent-encoded USDZ filename }
+      - name: X-File-Bytes
+        in: header
+        required: true
+        schema: { type: integer, minimum: 1, maximum: 20971520 }
+      - name: X-File-Digest
+        in: header
+        required: true
+        schema: { type: string, pattern: '^[a-f0-9]{64}$' }
+    requestBody:
+      required: true
+      content:
+        model/vnd.usdz+zip:
+          schema: { type: string, format: binary }
+    responses:
+      '200':
+        $ref: '#/fileMetadata/get/responses/200'
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+fileMetadata:
+  get:
+    operationId: getNativeFileMetadata
+    description: |
+      Look up an exact ready source or generated file in the private workspace.
+      An earlier ready version retains its own ID. Content requests must still
+      supply the file's version, digest and byte count.
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+      - { name: fileId, in: path, required: true, schema: { type: string, format: uuid } }
+    responses:
+      '200':
+        description: Metadata without storage identifiers
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: object
+                  required: [id, filename, contentType, bytes, digest, kind, version, createdAt]
+                  properties:
+                    id: { type: string, format: uuid }
+                    filename: { type: string }
+                    contentType: { type: string }
+                    bytes: { type: integer, minimum: 0, maximum: 52428800 }
+                    digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    kind: { enum: [source, generated] }
+                    version: { type: integer, minimum: 1 }
+                    createdAt: { $ref: './NATIVE-IOS-API.yaml#/components/schemas/UnixMillis' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }

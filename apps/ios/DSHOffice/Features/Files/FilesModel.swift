@@ -12,11 +12,15 @@ final class FilesModel {
     private(set) var revision: String?
     private(set) var nextCursor: String?
     private(set) var presentation: DocumentPresentation?
+    private(set) var export: DocumentExport?
     private(set) var isLoading = false
     private(set) var openingFileID: UUID?
+    private(set) var exportingFileID: UUID?
     private(set) var failure: String?
     private var openTask: Task<Void, Never>?
     private var openRequest: UUID?
+    private var exportTask: Task<Void, Never>?
+    private var exportRequest: UUID?
 
     init(repository: any WorkspaceFileServing) {
         self.repository = repository
@@ -54,6 +58,33 @@ final class FilesModel {
 
     func open(_ file: WorkspaceFile) {
         startOpening(id: file.id) { file }
+    }
+
+    @discardableResult
+    func saveCopy(_ file: WorkspaceFile) -> Task<Void, Never>? {
+        guard presentation == nil, export == nil, openingFileID == nil, exportingFileID == nil else { return nil }
+        let request = UUID()
+        exportRequest = request
+        exportingFileID = file.id
+        failure = nil
+        let task = Task { [weak self, repository] in
+            defer { self?.finishExport(request) }
+            do {
+                let value = try await repository.exportFile(file)
+                guard let self, !Task.isCancelled, exportRequest == request else {
+                    await repository.closeExport(value)
+                    return
+                }
+                export = value
+            } catch is CancellationError {
+                // Cancellation is expected when the user leaves Files.
+            } catch {
+                guard let self, exportRequest == request, !Task.isCancelled else { return }
+                failure = Self.message(error)
+            }
+        }
+        exportTask = task
+        return task
     }
 
     @discardableResult
@@ -103,10 +134,23 @@ final class FilesModel {
         openingFileID = nil
     }
 
+    private func finishExport(_ request: UUID) {
+        guard exportRequest == request else { return }
+        exportRequest = nil
+        exportTask = nil
+        exportingFileID = nil
+    }
+
     func closePresentation() async {
         guard let value = presentation else { return }
         presentation = nil
         await repository.close(value)
+    }
+
+    func closeExport() async {
+        guard let value = export else { return }
+        export = nil
+        await repository.closeExport(value)
     }
 
     func discardPreview() {
@@ -116,6 +160,19 @@ final class FilesModel {
         Task { [repository] in await repository.close(value) }
     }
 
+    func discardTransfers() {
+        cancelOpen()
+        cancelExport()
+        if let value = presentation {
+            presentation = nil
+            Task { [repository] in await repository.close(value) }
+        }
+        if let value = export {
+            export = nil
+            Task { [repository] in await repository.closeExport(value) }
+        }
+    }
+
     func cancelOpen() {
         openTask?.cancel()
         openTask = nil
@@ -123,11 +180,21 @@ final class FilesModel {
         openingFileID = nil
     }
 
+    func cancelExport() {
+        exportTask?.cancel()
+        exportTask = nil
+        exportRequest = nil
+        exportingFileID = nil
+    }
+
     /// Call for logout or an authenticated scope change.
     func leaveScope() async {
         cancelOpen()
+        cancelExport()
         if let presentation { await repository.close(presentation) }
+        if let export { await repository.closeExport(export) }
         presentation = nil
+        export = nil
         files = []
         revision = nil
         nextCursor = nil
@@ -192,6 +259,16 @@ final class FilesModel {
 
         func close(_ presentation: DocumentPresentation) async {
             for file in presentation.files { try? FileManager.default.removeItem(at: file) }
+        }
+        func exportFile(_ file: WorkspaceFile) async throws -> DocumentExport {
+            guard file.id == preview.id else { throw DocumentConsumerError.invalidMetadata }
+            let id = UUID()
+            let url = FileManager.default.temporaryDirectory.appending(path: "fixture-export-\(id).pdf")
+            try Data("fixture".utf8).write(to: url)
+            return DocumentExport(id: id, url: url)
+        }
+        func closeExport(_ export: DocumentExport) async {
+            try? FileManager.default.removeItem(at: export.url)
         }
         func purgeDocuments() async {}
     }

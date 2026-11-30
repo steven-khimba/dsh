@@ -48,6 +48,14 @@ enum PrimaryDestination: String, CaseIterable, Hashable, Identifiable, Sendable 
     }
 }
 
+extension AppRoute {
+    var destination: PrimaryDestination {
+        switch self {
+        case .conversation: .work
+        }
+    }
+}
+
 extension OfficeCapabilities {
     var primaryDestinations: [PrimaryDestination] {
         if agencyExperience {

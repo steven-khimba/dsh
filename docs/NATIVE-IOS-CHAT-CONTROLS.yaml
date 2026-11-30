@@ -149,3 +149,26 @@ prewarmWorkspace:
         headers:
           X-Office-Organisation: { $ref: './NATIVE-IOS-API.yaml#/components/headers/Organisation' }
       default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+conversationActivityHeader:
+  name: X-Reagent-Activity
+  in: header
+  description: |
+    Opt in to conversation activity summaries. Older callers retain the
+    original timeline. A stream assistant baseline may include an activity
+    summary. A later delta may replace it. Null clears it, and omission leaves
+    it unchanged.
+  schema: { type: string, const: '1' }
+
+conversationActivity:
+  type: object
+  description: Bounded status from the private conversation. Repeated IDs update one activity.
+  required: [id, kind, state, title]
+  properties:
+    id: { type: string }
+    kind: { enum: [thinking, webSearch, tool, subagent] }
+    state: { enum: [running, completed, failed, interrupted] }
+    title: { type: string }
+    detail: { type: string }
+    summary: { type: string }
+    durationMs: { type: integer, minimum: 0 }

@@ -82,7 +82,29 @@ describe('read-only inbox API', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ messages: [{ id: 'm1', subject: 'Invoice', from: 'Billing <billing@example.com>', to: 'alice@example.com', snippet: 'Preview', unread: true }], nextCursor: expect.any(String) });
     expect(fetch.mock.calls[0]?.[0]).toContain('labelIds=INBOX');
-    expect(grants.access).toHaveBeenCalledWith('google-connection', 1);
+    expect(grants.access).toHaveBeenCalledTimes(2);
+    expect(grants.access).toHaveBeenNthCalledWith(1, 'google-connection', 1);
+    expect(grants.access).toHaveBeenNthCalledWith(2, 'google-connection', 1);
+  });
+
+  it('reuses one grant access across a Gmail metadata wave', async () => {
+    const { env, db, grants } = await environment();
+    connection(db, 'google', [gmailScope]);
+    const ids = Array.from({ length: 20 }, (_, index) => `m${index + 1}`);
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test-provider-token');
+      if (url.includes('/messages?')) return Response.json({ messages: ids.map(id => ({ id })) });
+      const id = ids.find(candidate => url.includes(`/messages/${candidate}?`));
+      return Response.json({ id, internalDate: '1735689600000', payload: { headers: [] } });
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    const response = await app.fetch(accountRequest('/api/email/google/inbox'), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ messages: ids.map(id => ({ id })) });
+    expect(fetch).toHaveBeenCalledTimes(21);
+    expect(grants.access).toHaveBeenCalledTimes(2);
   });
 
   it('uses an opaque Gmail cursor only for its own connection and rejects an unsafe cursor', async () => {
@@ -278,17 +300,19 @@ describe('read-only inbox API', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('does not return provider data fetched after a connection is disconnected', async () => {
-    const { env, db } = await environment();
+  it.each(['/inbox', '/messages/m1'])('does not return %s data fetched after a connection is disconnected', async path => {
+    const { env, db, grants } = await environment();
     connection(db, 'google', [gmailScope]);
-    vi.stubGlobal('fetch', vi.fn(async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/messages?')) return Response.json({ messages: [{ id: 'm1' }, { id: 'm2' }] });
       db.raw.exec("UPDATE connections SET status='disconnected',generation=2");
       return Response.json({ id: 'm1', internalDate: '1735689600000', labelIds: ['INBOX'], snippet: 'secret', payload: { headers: [] } });
     }));
 
-    const response = await app.fetch(accountRequest('/api/email/google/messages/m1'), env);
+    const response = await app.fetch(accountRequest(`/api/email/google${path}`), env);
     const body = await response.text();
     expect(response.status).toBe(409);
     expect(body).not.toContain('secret');
+    expect(grants.access).toHaveBeenCalledTimes(path === '/inbox' ? 2 : 1);
   });
 });

@@ -7,6 +7,8 @@ export interface LiveVoiceAudio {
   readonly playing: boolean;
   prepare(): void;
   start(): Promise<void>;
+  startActivitySound(): void;
+  stopActivitySound(): void;
   beginPlaybackSegment(playbackSegment?: string): void;
   play(bytes: ArrayBuffer): void;
   stopPlayback(): LiveVoicePlaybackPosition;
@@ -29,6 +31,34 @@ interface ScheduledPlaybackSegment {
   token?: string;
   startedAt?: number;
   scheduledUntil: number;
+}
+
+const ACTIVITY_SOUND_SECONDS = 6;
+const ACTIVITY_SOUND_LEVEL = 0.026;
+const ACTIVITY_FADE_SECONDS = 0.08;
+
+function activitySoundBuffer(context: AudioContext): AudioBuffer {
+  const sampleRate = context.sampleRate;
+  const frames = Math.round(sampleRate * ACTIVITY_SOUND_SECONDS);
+  const buffer = context.createBuffer(1, frames, sampleRate);
+  const output = buffer.getChannelData(0);
+  const notes = [261.63, 329.63, 392, 440, 392, 329.63];
+  const noteFrames = frames / notes.length;
+  for (let index = 0; index < frames; index += 1) {
+    const notePosition = index / noteFrames;
+    const noteIndex = Math.min(notes.length - 1, Math.floor(notePosition));
+    const phase = notePosition - noteIndex;
+    const envelope = Math.sin(Math.PI / 2 * Math.min(1, phase / 0.18))
+      * Math.sin(Math.PI / 2 * Math.min(1, (1 - phase) / 0.3));
+    const seconds = index / sampleRate;
+    const frequency = notes[noteIndex]!;
+    const bell = Math.sin(2 * Math.PI * frequency * seconds)
+      + 0.28 * Math.sin(2 * Math.PI * frequency * 2 * seconds);
+    const pad = Math.sin(2 * Math.PI * 130.81 * seconds) * 0.18;
+    const loopEnvelope = Math.min(1, index / (sampleRate * 0.08), (frames - index - 1) / (sampleRate * 0.08));
+    output[index] = (bell * envelope + pad) * loopEnvelope * ACTIVITY_SOUND_LEVEL;
+  }
+  return buffer;
 }
 
 /** Resolve native workspace routes through the document base (including local /workspace/). */
@@ -83,7 +113,41 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
   let pendingLength = 0;
   let preRollSamples = new Float32Array(0);
   let preRollLength = 0;
+  let activityRequested = false;
+  let activitySource: AudioBufferSourceNode | undefined;
+  let activityGain: GainNode | undefined;
+  let cachedActivitySound: AudioBuffer | undefined;
   const playback = new Set<AudioBufferSourceNode>();
+
+  const beginActivitySound = (): void => {
+    if (!activityRequested || activitySource || released || !context || playback.size > 0) return;
+    const node = context.createBufferSource();
+    const gain = context.createGain();
+    cachedActivitySound ??= activitySoundBuffer(context);
+    node.buffer = cachedActivitySound;
+    node.loop = true;
+    gain.gain.setValueAtTime(0, context.currentTime);
+    gain.gain.linearRampToValueAtTime(1, context.currentTime + ACTIVITY_FADE_SECONDS);
+    node.connect(gain);
+    gain.connect(context.destination);
+    activitySource = node;
+    activityGain = gain;
+    node.start();
+  };
+
+  const stopActivitySound = (): void => {
+    activityRequested = false;
+    const node = activitySource;
+    const gain = activityGain;
+    activitySource = undefined;
+    activityGain = undefined;
+    if (!node || !context) return;
+    const stopAt = context.currentTime + ACTIVITY_FADE_SECONDS;
+    gain?.gain.cancelScheduledValues(context.currentTime);
+    gain?.gain.setValueAtTime(gain.gain.value, context.currentTime);
+    gain?.gain.linearRampToValueAtTime(0, stopAt);
+    try { node.stop(stopAt); } catch { /* The sound may already have ended. */ }
+  };
 
   const stopPlayback = (): LiveVoicePlaybackPosition => {
     const now = context?.currentTime ?? 0;
@@ -110,6 +174,7 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
     pendingLength = 0;
     preRollSamples = new Float32Array(0);
     preRollLength = 0;
+    stopActivitySound();
     stopPlayback();
     processor?.disconnect();
     source?.disconnect();
@@ -120,6 +185,7 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
     const activeContext = context;
     context = undefined;
     playbackReady = undefined;
+    cachedActivitySound = undefined;
     if (activeContext) void activeContext.close().catch(() => undefined);
   };
 
@@ -228,6 +294,12 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
         release();
       }, { once: true });
     },
+    startActivitySound() {
+      if (speech) return;
+      activityRequested = true;
+      beginActivitySound();
+    },
+    stopActivitySound,
     beginPlaybackSegment(playbackSegment) {
       const now = context?.currentTime ?? 0;
       playbackSegments = playbackSegments.filter(segment => segment.scheduledUntil > now);
@@ -244,7 +316,10 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
       node.buffer = buffer;
       node.connect(context.destination);
       playback.add(node);
-      node.addEventListener('ended', () => playback.delete(node), { once: true });
+      node.addEventListener('ended', () => {
+        playback.delete(node);
+        if (playback.size === 0) beginActivitySound();
+      }, { once: true });
       const startAt = Math.max(context.currentTime + 0.015, nextPlaybackAt);
       nextPlaybackAt = startAt + buffer.duration;
       if (activePlaybackSegment) {

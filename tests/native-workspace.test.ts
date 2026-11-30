@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
+import { privateWorkspace } from '../apps/gateway/src/db.js';
 import { nativeWorkspace } from '../apps/gateway/src/native-workspace.js';
 import { issueNativeSession } from '../apps/gateway/src/native-sessions.js';
 import { app } from '../apps/gateway/src/index.js';
@@ -25,6 +26,34 @@ function testApp() {
 }
 
 describe('native workspace read facade', () => {
+  it('registers and unregisters one valuation Live Activity through its private workspace owner', async () => {
+    const { env, stub } = await environment();
+    const workspaceId = (await privateWorkspace(env, { userId: 'alice', organisationId: 'org-a' })).id;
+    const register = vi.fn(async () => Response.json({ conversationId: 'valuation', status: 'running' }));
+    const unregister = vi.fn(async () => new Response(null, { status: 204 }));
+    Object.assign(stub, {
+      registerNativeValuationLiveActivity: register,
+      unregisterNativeValuationLiveActivity: unregister,
+    });
+    const activityId = '11111111-1111-4111-8111-111111111111';
+    const app = testApp();
+    const request = (method: 'PUT' | 'DELETE', body: unknown) => app.fetch(new Request(
+      'https://office.example.com/workspace/valuations/valuation/live-activity', {
+        method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      },
+    ), env);
+    const accepted = await request('PUT', { expectedWorkspaceId: workspaceId, activityId, pushToken: 'ab12' });
+    expect(await accepted.json()).toMatchObject({ conversationId: 'valuation', status: 'running' });
+    expect(register).toHaveBeenCalledExactlyOnceWith(
+      { expectedWorkspaceId: workspaceId, activityId, pushToken: 'ab12' },
+      'valuation', 's'.repeat(43), 'a'.repeat(43),
+    );
+    expect((await request('DELETE', { expectedWorkspaceId: workspaceId, activityId })).status).toBe(204);
+    expect(unregister).toHaveBeenCalledExactlyOnceWith(
+      { expectedWorkspaceId: workspaceId, activityId }, 'valuation', 's'.repeat(43), 'a'.repeat(43),
+    );
+  });
+
   it('warms only the signed-in device’s selected workspace without creating a conversation', async () => {
     const { env, db, stub } = await environment();
     env.NATIVE_IOS_ORGANISATIONS = 'org-a';
@@ -148,7 +177,14 @@ describe('native workspace read facade', () => {
       "SELECT id FROM workspaces WHERE user_id='alice' AND organisation_id='org-a'",
     ).get()?.id);
     expect((stub as any).nativeConversationHistory).toHaveBeenCalledExactlyOnceWith('visible', 8, 1);
-    expect(env.WORKSPACES.getByName).toHaveBeenCalledExactlyOnceWith(workspaceId);
+    const activityResponse = await testApp().fetch(new Request(
+      'https://office.example.com/workspace/conversations/visible/history?before=8&limit=1',
+      { headers: { 'X-Reagent-Activity': '1' } },
+    ), env);
+    expect(activityResponse.status).toBe(200);
+    expect((stub as any).nativeConversationHistory).toHaveBeenLastCalledWith('visible', 8, 1, true);
+    expect(env.WORKSPACES.getByName).toHaveBeenCalledTimes(2);
+    expect(env.WORKSPACES.getByName).toHaveBeenLastCalledWith(workspaceId);
   });
 
   it('rejects unsafe history controls and maps hidden conversations to not found', async () => {
@@ -198,6 +234,13 @@ describe('native workspace read facade', () => {
     expect((stub as any).nativeConversationStream).toHaveBeenLastCalledWith(
       'visible', 's'.repeat(43), 'a'.repeat(43), 2_000_000_000, true,
     );
+    const withActivity = await testApp().fetch(new Request(stream, {
+      headers: { 'X-Reagent-Activity': '1' },
+    }), env);
+    expect(withActivity.status).toBe(200);
+    expect((stub as any).nativeConversationStream).toHaveBeenLastCalledWith(
+      'visible', 's'.repeat(43), 'a'.repeat(43), 2_000_000_000, false, true,
+    );
     const query = await testApp().fetch(new Request(
       'https://office.example.com/workspace/conversations/visible/stream?cursor=forged',
     ), env);
@@ -205,7 +248,7 @@ describe('native workspace read facade', () => {
     const wrongWorkspace = await testApp().fetch(new Request(`${stream}?expectedWorkspaceId=${'f'.repeat(32)}`), env);
     expect(wrongWorkspace.status).toBe(409);
     expect(await wrongWorkspace.json()).toMatchObject({ code: 'workspace_changed' });
-    expect((stub as any).nativeConversationStream).toHaveBeenCalledTimes(2);
+    expect((stub as any).nativeConversationStream).toHaveBeenCalledTimes(3);
   });
 });
 

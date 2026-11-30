@@ -79,6 +79,7 @@ extension APIClient {
     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     request.setValue(organisationId, forHTTPHeaderField: "X-Office-Organisation")
+    request.setValue("1", forHTTPHeaderField: "X-Reagent-Activity")
     let (bytes, response) = try await streamTransport.openEventStream(for: request)
     do {
       try validateOrigin(of: response, matches: request)
@@ -143,7 +144,8 @@ extension APIClient {
     pathSegments: [String],
     queryItems: [URLQueryItem] = [],
     authentication: APIAuthentication,
-    organisationId: String?
+    organisationId: String?,
+    includesConversationActivity: Bool = false
   ) async throws -> Response {
     try await send(
       path: "/",
@@ -152,7 +154,8 @@ extension APIClient {
       method: "GET",
       body: nil,
       authentication: authentication,
-      organisationId: organisationId
+      organisationId: organisationId,
+      includesConversationActivity: includesConversationActivity
     )
   }
 
@@ -359,9 +362,10 @@ extension APIClient {
     authentication: APIAuthentication,
     organisationId: String?,
     expectedResponseOrganisationId: String? = nil,
-    idempotencyKey: String? = nil
+    idempotencyKey: String? = nil,
+    includesConversationActivity: Bool = false
   ) async throws -> Response {
-    let request = try makeRequest(
+    var request = try makeRequest(
       path: path,
       percentEncodedPath: percentEncodedPath,
       queryItems: queryItems,
@@ -371,6 +375,9 @@ extension APIClient {
       organisationId: organisationId,
       idempotencyKey: idempotencyKey
     )
+    if includesConversationActivity {
+      request.setValue("1", forHTTPHeaderField: "X-Reagent-Activity")
+    }
     let (data, response) = try await transport.data(for: request)
     try validateOrigin(of: response, matches: request)
     try validateStatus(of: response, data: data)

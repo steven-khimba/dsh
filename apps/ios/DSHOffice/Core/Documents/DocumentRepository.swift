@@ -5,7 +5,9 @@ protocol WorkspaceFileServing: Sendable {
   func files(cursor: String?) async throws -> WorkspaceFilePage
   func file(id: UUID) async throws -> WorkspaceFile
   func presentation(for file: WorkspaceFile) async throws -> DocumentPresentation
+  func exportFile(_ file: WorkspaceFile) async throws -> DocumentExport
   func close(_ presentation: DocumentPresentation) async
+  func closeExport(_ export: DocumentExport) async
   func purgeDocuments() async
 }
 
@@ -94,6 +96,22 @@ actor LiveDocumentRepository: WorkspaceFileServing, CRMDocumentPreviewServing, C
     return try await mediaPresentation(
       data, kind: kind, filename: file.filename, bytes: file.bytes, digest: file.digest
     )
+  }
+
+  static func canPreviewFile(_ file: WorkspaceFile) -> Bool {
+    valid(file) && (officeTypes.contains(mimeType(file.contentType)) || nativeKind(file.contentType) != nil)
+  }
+
+  func exportFile(_ file: WorkspaceFile) async throws -> DocumentExport {
+    guard Self.valid(file) else { throw DocumentConsumerError.invalidMetadata }
+    try checkScope()
+    let data = try await downloads.exactContent(file)
+    let leaf = file.filename.split(separator: "/").last.map(String.init) ?? "File"
+    let url = try await protect(
+      data, filename: ProtectedDocumentStore.safeExportFilename(leaf), bytes: file.bytes,
+      digest: file.digest, preservingFilename: true
+    )
+    return DocumentExport(id: UUID(), url: url)
   }
 
   func close(_ presentation: DocumentPresentation) async { await store.remove(presentation.files) }

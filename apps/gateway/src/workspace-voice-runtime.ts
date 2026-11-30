@@ -13,6 +13,7 @@ import { createWorkspaceLiveVoiceTranscript } from './live-voice-transcript-stor
 import { workspaceProgress } from './live-voice-workspace-updates.js';
 import { submitVoiceValuationAnswer } from './live-voice-valuation-answer.js';
 import { launchVoiceValuation, readVoiceValuationJob, valuationIntakeCore, voiceValuationIntake, type VoiceValuationAnswer, type VoiceValuationJob } from './live-voice-valuation-job.js';
+import { readVoiceChatHistory, type VoiceChatHistoryRequest } from './live-voice-chat-history.js';
 
 interface VoiceValuationLaunch { core: string; launch: Promise<VoiceValuationJob>; conversationId?: string; }
 
@@ -24,6 +25,7 @@ export interface LiveVoiceLease {
   runtimeReady?: true;
   runtimeStart?: Promise<void>;
   valuations?: Map<string, VoiceValuationLaunch>;
+  history?: { recentMatchId?: string; allowedConversationIds: Set<string> };
   startInput: {
     voiceId: string;
     workspaceId: string;
@@ -153,6 +155,7 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
       const runtime: LiveVoiceRuntime = {
         start: input => { voiceId = input.voiceId; return this.startLiveVoiceRun(input, grant); },
         turn: input => this.liveVoiceRuntimeRequest('turn', { ...input, intakeQuestions: true }),
+        chatHistory: input => this.readSavedVoiceChat(input.voiceId, input.request),
         progress: async input => workspaceProgress.parse(await this.liveVoiceRuntimeRequest('progress', input)),
         end: input => this.liveVoiceRuntimeRequest('end', input), stop: input => this.liveVoiceRuntimeRequest('stop', input).then(() => undefined),
         ...(native ? {
@@ -203,6 +206,20 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
       this.liveVoiceNegotiating = false;
       if (!this.liveVoice) this.liveVoiceNativeSession = undefined;
     }
+  }
+  private async readSavedVoiceChat(voiceId: string, request: VoiceChatHistoryRequest) {
+    const lease = await this.assertLiveVoiceLease(voiceId);
+    const history = lease.history ??= { allowedConversationIds: new Set() };
+    const result = readVoiceChatHistory(this.store, request, { ...history, sourceSessionId: lease.sourceSessionId });
+    if (result.status === 'found') history.recentMatchId = result.conversation.conversationId;
+    const choices = result.status === 'found' ? [result.conversation] : result.status === 'multiple' ? result.candidates : [];
+    for (const { conversationId } of choices) {
+      history.allowedConversationIds.delete(conversationId);
+      history.allowedConversationIds.add(conversationId);
+    }
+    while (history.allowedConversationIds.size > 24) history.allowedConversationIds.delete(history.allowedConversationIds.values().next().value!);
+    if (result.status !== 'found' && request.mode !== 'conversation') delete history.recentMatchId;
+    return result;
   }
   private async startVoiceValuation(voiceId: string, rawIntake: unknown, authority: Extract<LiveVoiceAuthority, { kind: 'ios' }>): Promise<VoiceValuationJob> {
     const intake = voiceValuationIntake.parse(rawIntake);

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parseRemoteSecretNames, requiredSecretNames, validateSecrets, workerRoutes } from '../scripts/config.mjs';
+import { parseRemoteSecretNames, requiredSecretNames, secretNames, validateSecrets, withoutDeploymentSecrets, workerRoutes } from '../scripts/config.mjs';
 import type { DeploymentSettings } from '../scripts/config.mjs';
 import { parseKeys } from '../apps/gateway/src/security.js';
 
@@ -73,16 +73,25 @@ const allNames = new Set([
   'OPENROUTER_API_KEY',
   'ELEVENLABS_API_KEY',
   'WEBSITE_EDITOR_CLIENTS',
+  'APPLE_PUSH_PRIVATE_KEY',
 ]);
 type SecretSettings = Pick<DeploymentSettings,
-  'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId' | 'websiteEditorAreas' | 'liveVoiceOrganisations'>;
+  'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId'
+  | 'websiteEditorAreas' | 'liveVoiceOrganisations' | 'nativeIOS'>;
 const settings = (overrides: Partial<SecretSettings> = {}): SecretSettings => ({
   setupOnly: false,
   modelProvider: 'deepseek',
   googleLoginClientId: 'google-login-client',
   googleClientId: '',
   microsoftClientId: '',
+  nativeIOS: undefined,
   ...overrides,
+});
+
+it('does not pass deployment credentials to fixture runtimes', () => {
+  const env = { ...Object.fromEntries(secretNames.map(name => [name, 'fixture-secret'])), PATH: '/fixture/bin' };
+  expect(withoutDeploymentSecrets(env)).toEqual({ PATH: '/fixture/bin' });
+  expect(env).toHaveProperty('OPENROUTER_API_KEY', 'fixture-secret');
 });
 
 describe('deployment secret recovery', () => {
@@ -174,6 +183,16 @@ describe('deployment secret recovery', () => {
     expect(requiredSecretNames(settings({ liveVoiceOrganisations: ['pilot-agency'] }))).toContain('LIVE_VOICE_OPENAI_API_KEY');
     expect(requiredSecretNames(settings({ setupOnly: true, liveVoiceOrganisations: ['pilot-agency'] })))
       .not.toContain('LIVE_VOICE_OPENAI_API_KEY');
+  });
+
+  it('requires an APNs signing key only for an enabled native push configuration', () => {
+    const nativeIOS = {
+      appIdentifier: 'Q7B779J9VA.ai.khimba.reagent', organisations: ['pilot-agency'],
+      pushKeyId: 'ABCDEFGHIJ', pushEnvironment: 'production' as const,
+    };
+    expect(requiredSecretNames(settings({ nativeIOS }))).toContain('APPLE_PUSH_PRIVATE_KEY');
+    expect(requiredSecretNames(settings({ nativeIOS: { ...nativeIOS, organisations: [] } })))
+      .not.toContain('APPLE_PUSH_PRIVATE_KEY');
   });
 });
 

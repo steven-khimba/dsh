@@ -7,6 +7,7 @@ struct LiveVoiceCapability: Decodable, Sendable {
     let supportsGreeting: Bool?
     let transcriptionEnabled: Bool?
     let valuationJobs: Bool?
+    let valuationLiveActivities: Bool?
 
     static let path = "/api/mobile/v1/workspace/live-voice"
 
@@ -91,10 +92,12 @@ final class LiveVoiceAccess {
 
     func present(sourceSessionID: String?) {
         guard isAvailable, presentation == nil else { return }
-        presentation = Presentation(content: .call(LiveVoiceSession(
+        let session = LiveVoiceSession(
             api: api, tokens: tokens, organisationID: organisationID, workspaceID: workspaceID,
             sourceSessionID: sourceSessionID
-        )))
+        )
+        session.beginGreetingLatency(.presentation)
+        presentation = Presentation(content: .call(session))
     }
 
     func startPresentedCall(_ session: LiveVoiceSession, capability: LiveVoiceCapability) {
@@ -122,7 +125,13 @@ final class LiveVoiceAccess {
 
 @MainActor
 extension LiveVoiceSession {
-    func start(capability: LiveVoiceCapability) {
+    func start(
+        capability: LiveVoiceCapability,
+        greetingLatencyOrigin: LiveVoiceGreetingLatencyOrigin? = nil
+    ) {
+        guard !isActive else { return }
+        if let greetingLatencyOrigin { beginGreetingLatency(greetingLatencyOrigin) }
+        if capability.supportsGreeting != true { cancelGreetingLatency() }
         start(
             expectGreeting: capability.supportsGreeting == true,
             saveTranscript: capability.transcriptionEnabled == true,

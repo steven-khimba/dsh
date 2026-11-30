@@ -216,9 +216,11 @@ export async function verifyWorkspaceSetup(env) {
     console.log(JSON.stringify({ passed: true, browser: webkitBrowser ? 'webkit' : 'chromium', mobileOnly: true, pageErrors }));
     return { done: true };
   }
-  // Exercise the native shell modal, not a replica inside the account fixture.
-  const captureButton = page.getByRole('button', { name: 'Add to-do', exact: true });
-  await captureButton.click();
+  const sidebarFooter = page.locator('[data-slot="sidebar.footer.action"]');
+  assert.equal(await sidebarFooter.getByRole('button', { name: 'Add to-do', exact: true }).count(), 0);
+  // Mobile More uses this same event, and its menu wiring is exercised below.
+  const openPlainTodoCapture = () => page.evaluate(() => globalThis.dispatchEvent(new Event('dsh-office:open-todo-capture')));
+  await openPlainTodoCapture();
   const captureDialog = page.getByRole('dialog', { name: 'Add to To-Do' });
   await captureDialog.waitFor({ state: 'visible' });
   const captureInput = captureDialog.getByRole('textbox', { name: 'To-do' });
@@ -247,7 +249,7 @@ export async function verifyWorkspaceSetup(env) {
   await page.evaluate(input => globalThis.dispatchEvent(new globalThis.CustomEvent('dsh-office:open-todo-capture', { detail: input })), messageCapture);
   await captureDialog.waitFor({ state: 'visible' });
   await captureDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await captureButton.click();
+  await openPlainTodoCapture();
   await captureDialog.waitFor({ state: 'visible' });
   assert.equal(await captureInput.inputValue(), '', 'A generic capture inherited the cancelled message title');
   assert.equal(await captureDialog.getByText('Linked to the selected conversation message.').count(), 0, 'A generic capture retained the cancelled message source');
@@ -299,7 +301,7 @@ export async function verifyWorkspaceSetup(env) {
   await captureDialog.getByRole('alert').waitFor({ state: 'visible' });
   assert.equal(await captureInput.isDisabled(), true, 'An uncertain request allowed its title to change');
   await captureDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await captureButton.click();
+  await openPlainTodoCapture();
   await captureDialog.waitFor({ state: 'visible' });
   assert.equal(await captureInput.inputValue(), 'A request whose outcome is unknown', 'A new capture silently discarded an uncertain request');
   assert.equal(await captureInput.isDisabled(), true, 'Reopening allowed an uncertain request to change');
@@ -492,7 +494,15 @@ export async function verifyWorkspaceSetup(env) {
 
   await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).click();
   // Harness keeps the expanded controls alive during its collapse animation.
-  await page.waitForTimeout(250);
+  const rail = page.locator('[data-sidebar-toggle]').locator('xpath=../..');
+  await rail.locator('[data-sidebar-scrollport]').waitFor({ state: 'detached' });
+  const railBounds = await rail.boundingBox();
+  const help = sidebarFooter.getByRole('button', { name: 'Help', exact: true });
+  const helpBounds = await help.boundingBox();
+  assert(railBounds && helpBounds && helpBounds.x >= railBounds.x && helpBounds.x + helpBounds.width <= railBounds.x + railBounds.width,
+    'Collapsed sidebar clips the Help action');
+  assert.equal(await help.textContent(), '', 'Collapsed sidebar shows the full Help label');
+  assert.equal(await sidebarFooter.getByRole('button', { name: 'Add to-do', exact: true }).count(), 0);
   const peopleButton = page.getByRole('button', { name: 'People', exact: true });
   /** @param {string} foreground @param {string} background */
   const contrast = (foreground, background) => {
@@ -571,7 +581,7 @@ export async function verifyWorkspaceSetup(env) {
     await nav.getByRole('button', { name: 'More', exact: true }).click();
     const more = page.getByRole('menu', { name: 'More', exact: true });
     await more.waitFor({ state: 'visible' });
-    assert.deepEqual(await more.getByRole('menuitem').allTextContents(), ['Add to-do', 'Calendar', 'To-Do', 'Email', 'Scheduled tasks', 'Frontend verifier']);
+    assert.deepEqual(await more.getByRole('menuitem').allTextContents(), ['Add to-do', 'Calendar', 'To-Do', 'Email', 'Scheduled tasks', 'Help', 'Account settings']);
     if (screenshotDirectory) await page.screenshot({ path: resolve(screenshotDirectory, 'mobile-shell.png') });
     await more.getByRole('menuitem', { name: 'Add to-do', exact: true }).click();
     await more.waitFor({ state: 'hidden' });

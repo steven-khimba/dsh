@@ -72,6 +72,109 @@ const ownedStreamSnapshot = {
 };
 
 describe('native conversation stream', () => {
+  it('streams opt-in thinking and tool activity while preserving stable opaque activity ids', async () => {
+    const socket = new FakeWebSocket();
+    const response = nativeConversationSse(socket as unknown as WebSocket, {
+      conversationId: 'work', authorised: async () => true, resultReferences: () => [], activities: true,
+      accessExpiresAt: Math.floor(Date.now() / 1_000) + 60,
+    });
+    const reader = response.body!.getReader();
+    mux(socket, { type: 'snapshot', header: { id: 'work' }, cursor: -1, records: [], hasMore: false });
+    expect(await nextFrame(reader)).toMatchObject({ type: 'snapshot', items: [] });
+
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'start', attemptId: 'attempt-1', revision: 1, startedAfterSeq: -1,
+    } });
+    expect(await nextFrame(reader)).toMatchObject({ type: 'assistant', phase: 'start' });
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'chunk', attemptId: 'attempt-1', revision: 2, index: 0, time: 1_000,
+      chunk: { type: 'reasoning-delta', index: 0, text: 'private reasoning' },
+    } });
+    const thinking = await nextFrame(reader);
+    expect(thinking).toMatchObject({
+      type: 'assistant', phase: 'delta', text: '', truncated: false,
+      activity: { id: 'activity:thinking:attempt-1', kind: 'thinking', state: 'running', title: 'Thinking' },
+    });
+    expect(JSON.stringify(thinking)).not.toContain('private reasoning');
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'chunk', attemptId: 'attempt-1', revision: 3, index: 1, time: 5_000,
+      chunk: { type: 'tool-call-delta', index: 1, arguments: 'private arguments' },
+    } });
+    const thought = await nextFrame(reader);
+    expect(thought).toMatchObject({
+      type: 'assistant', phase: 'delta', text: '', truncated: false,
+      activity: { id: 'activity:thinking:attempt-1', state: 'completed', title: 'Thought', durationMs: 4_000 },
+    });
+    expect(JSON.stringify(thought)).not.toContain('private arguments');
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'chunk', attemptId: 'attempt-1', revision: 4, index: 2, time: 5_500,
+      chunk: { type: 'text-delta', index: 2, text: 'Answer' },
+    } });
+    expect(await nextFrame(reader)).toMatchObject({ type: 'assistant', phase: 'delta', text: 'Answer' });
+
+
+    mux(socket, { type: 'event', event: {
+      seq: 0, time: 6_000, type: 'tool/call',
+      data: { callId: 'private-call', name: 'web_search', arguments: '{"secret":"query"}' },
+    } });
+    const started = await nextFrame(reader);
+    expect(started).toMatchObject({
+      type: 'durable', cursor: 0, items: [{
+        kind: 'activity', sequence: 0,
+        activity: { id: 'activity:tool:0', kind: 'webSearch', state: 'running', title: 'Web search' },
+      }],
+    });
+    mux(socket, { type: 'event', event: {
+      seq: 1, time: 7_000, type: 'tool/result',
+      data: { message: { source: { callId: 'private-call' }, content: [{ type: 'text', text: 'private result' }] } },
+    } });
+    const completed = await nextFrame(reader);
+    expect(completed).toMatchObject({
+      type: 'durable', cursor: 1, items: [{
+        kind: 'activity', sequence: 1,
+        activity: { id: 'activity:tool:0', kind: 'webSearch', state: 'completed', title: 'Web search' },
+      }],
+    });
+    expect(JSON.stringify([started, completed])).not.toMatch(/private-call|secret|query|private result/u);
+
+    mux(socket, { type: 'event', event: {
+      seq: 2, time: 8_000, type: 'subagent/catalog',
+      data: {
+        childId: 'session-valuation-comparables-11111111-1111-4111-8111-111111111111',
+        label: 'Research comparable sales',
+      },
+    } });
+    expect(await nextFrame(reader)).toMatchObject({
+      type: 'durable', cursor: 2, items: [{
+        activity: { kind: 'subagent', state: 'running', detail: 'Research comparable sales' },
+      }],
+    });
+    mux(socket, { type: 'event', event: {
+      seq: 3, time: 9_000, type: 'tool/call', surfaceOp: 'append',
+      data: { callId: 'collect', name: 'estate_valuation_comparables_collect', arguments: '{}' },
+    } });
+    mux(socket, { type: 'event', event: {
+      seq: 4, time: 10_000, type: 'tool/result', surfaceOp: 'append',
+      data: { message: {
+        toolCallId: 'collect', content: [{ type: 'text', text: '{"outcome":"completed","evidence":"private"}' }],
+      } },
+    } });
+    expect(await nextFrame(reader)).toMatchObject({
+      type: 'durable', cursor: 4, items: [{
+        activity: { kind: 'subagent', state: 'completed', detail: 'Research comparable sales' },
+      }],
+    });
+    mux(socket, { type: 'event', event: { seq: 5, time: 11_000, type: 'turn/end' } });
+    mux(socket, { type: 'event', event: {
+      seq: 6, time: 12_000, type: 'assistant/message', surfaceOp: 'append',
+      data: { message: { content: [{ type: 'text', text: 'Finished' }] } },
+    } });
+    const afterTurn = await nextFrame(reader);
+    expect(afterTurn).toMatchObject({ type: 'durable', cursor: 6, items: [{ kind: 'message', text: 'Finished' }] });
+    expect(JSON.stringify(afterTurn)).not.toMatch(/subagent|interrupted/u);
+    await reader.cancel();
+  });
+
   it('opt-in controls expose the open turn beyond the history window and clear it before the next turn', async () => {
     const socket = new FakeWebSocket();
     const readEvent = vi.fn(() => ({ type: 'turn/start', seq: 1, time: 101, data: { private: 'not public' } }));
@@ -158,7 +261,7 @@ describe('native conversation stream', () => {
       ],
       hasMore: false,
       projections: { asOfSeq: 1, values: { privateProjection: 'must not leak' } },
-      assistantStream: { revision: 2, activeAttempt: {
+      assistantStream: { revision: 4, activeAttempt: {
         attemptId: 'attempt-1', startedAfterSeq: 1, turn: 2, step: 1, nextIndex: 3,
         stream: [
           { type: 'reasoning-chunks', time0: 1, index: 0, dt: [], texts: ['hidden thought'] },
@@ -181,11 +284,11 @@ describe('native conversation stream', () => {
     }
 
     mux(socket, { type: 'assistant-stream', frame: {
-      type: 'chunk', attemptId: 'attempt-1', revision: 2, index: 3, time: 102,
+      type: 'chunk', attemptId: 'attempt-1', revision: 5, index: 3, time: 102,
       chunk: { type: 'reasoning-delta', index: 0, text: 'new hidden reasoning' },
     } });
     mux(socket, { type: 'assistant-stream', frame: {
-      type: 'chunk', attemptId: 'attempt-1', revision: 2, index: 4, time: 103,
+      type: 'chunk', attemptId: 'attempt-1', revision: 6, index: 4, time: 103,
       chunk: { type: 'text-delta', index: 1, text: ' now' },
     } });
     const delta = await nextFrame(reader);
@@ -206,19 +309,52 @@ describe('native conversation stream', () => {
       items: [{ kind: 'message', sequence: 2, role: 'assistant', text: 'Updated answer', captureUnavailable: true }],
     });
     expect(JSON.stringify(durable)).not.toContain('hidden diagnostic');
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'end', attemptId: 'attempt-1', revision: 7, index: 5,
+      outcome: { kind: 'committed', eventType: 'assistant/message', seq: 2 },
+    } });
+    expect(await nextFrame(reader)).toMatchObject({
+      type: 'assistant', revision: 4, phase: 'end', attemptId: 'attempt-1',
+      outcome: 'committed', sequence: 2,
+    });
+
     mux(socket, { type: 'event', event: {
       seq: 3, time: 105, type: 'system/message',
       surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 },
       data: { content: [{ type: 'text', text: 'Hidden replacement' }] },
     } });
     expect(await nextFrame(reader)).toMatchObject({
-      type: 'durable', revision: 4, cursor: 3, operation: 'replace',
+      type: 'durable', revision: 5, cursor: 3, operation: 'replace',
       replace: { startSequence: 2, endSequence: 2 },
       items: [{ kind: 'unsupported', sequence: 3, reason: 'rich-content' }],
     });
     expect(authorised).toHaveBeenCalledOnce();
     await reader.cancel();
     expect(socket.sent.map(value => JSON.parse(value)).at(-1)).toMatchObject({ type: 'cancel', streamId: opening.streamId });
+  });
+
+  it.each([
+    { defect: 'repeated revision', revision: 1, index: 0 },
+    { defect: 'skipped revision', revision: 3, index: 0 },
+    { defect: 'skipped chunk index', revision: 2, index: 1 },
+  ])('closes on a $defect instead of reordering the assistant stream', async ({ revision, index }) => {
+    const socket = new FakeWebSocket();
+    const response = nativeConversationSse(socket as unknown as WebSocket, {
+      conversationId: 'work', authorised: async () => true, resultReferences: () => [],
+      accessExpiresAt: Math.floor(Date.now() / 1_000) + 60,
+    });
+    const reader = response.body!.getReader();
+    mux(socket, { type: 'snapshot', header: { id: 'work' }, cursor: -1, records: [], hasMore: false });
+    expect(await nextFrame(reader)).toMatchObject({ type: 'snapshot' });
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'start', attemptId: 'attempt-1', revision: 1, startedAfterSeq: -1,
+    } });
+    expect(await nextFrame(reader)).toMatchObject({ phase: 'start' });
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'chunk', attemptId: 'attempt-1', revision, index, time: 1_000,
+      chunk: { type: 'text-delta', index: 0, text: 'Unexpected chunk' },
+    } });
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
   });
 
   it.each(['device', 'workspace', 'membership'] as const)('uses one D1 read and closes after %s revocation', async (revoked) => {

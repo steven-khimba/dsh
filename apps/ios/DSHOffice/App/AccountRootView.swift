@@ -1,6 +1,12 @@
 import SwiftUI
 
 struct AccountRootView: View {
+  private struct ValuationActivityContext: Equatable {
+    let phase: AppPhase
+    let scope: WorkspaceScope?
+    let isForeground: Bool
+  }
+
   @Environment(\.scenePhase) private var scenePhase
   @Bindable var model: AppModel
   @State private var showingSettings = false
@@ -17,7 +23,7 @@ struct AccountRootView: View {
       case .selectingOrganisation:
         OrganisationPickerView(model: model)
       case .ready:
-        signedInContent
+        signedInContent.id(model.workspaceScope?.generation)
       case .unavailable:
         UnavailableAccountView(model: model)
       }
@@ -26,6 +32,7 @@ struct AccountRootView: View {
     .tint(OfficeTheme.accent)
     .preferredColorScheme(model.appearance.colorScheme)
     .task { await model.bootstrap() }
+    .task(id: valuationActivityContext) { await updateValuationActivities() }
     .task(id: foregroundWorkspace) {
       guard foregroundWorkspace != nil,
             let workspace = model.featureModels?.work.repository as? any ConversationWorkspacePrewarming else { return }
@@ -39,6 +46,23 @@ struct AccountRootView: View {
   private var foregroundWorkspace: String? {
     guard scenePhase == .active, model.phase == .ready else { return nil }
     return model.profile?.workspaceId
+  }
+
+  private var valuationActivityContext: ValuationActivityContext {
+    .init(phase: model.phase, scope: model.workspaceScope, isForeground: scenePhase == .active)
+  }
+
+  private func updateValuationActivities() async {
+    switch model.phase {
+    case .ready:
+      let activities = model.featureModels?.valuationActivities
+      await ValuationLiveActivities.reconcile(keeping: activities?.scope)
+      if !Task.isCancelled, scenePhase == .active { activities?.restore() }
+    case .signedOut, .selectingOrganisation:
+      await ValuationLiveActivities.reconcile(keeping: nil)
+    case .launching, .unavailable:
+      break
+    }
   }
 
   @ViewBuilder
@@ -67,7 +91,9 @@ struct AccountRootView: View {
       if let features, let voice = features.liveVoice {
         switch presentation.content {
         case .call(let session):
-          LiveVoiceView(access: voice, session: session, workModel: features.work)
+          LiveVoiceView(
+            access: voice, session: session, workModel: features.work, valuationActivities: features.valuationActivities
+          )
         case .handoffs(let handoffs, let notice):
           LiveVoiceHandoffReviewView(
             handoffs: handoffs, notice: notice, features: features, capabilities: model.capabilities
@@ -78,7 +104,10 @@ struct AccountRootView: View {
     .onChange(of: scenePhase) { _, phase in
       if phase == .background { features?.liveVoice?.close() }
     }
-    .onDisappear { features?.liveVoice?.close() }
+    .onDisappear {
+      features?.liveVoice?.close()
+      features?.valuationActivities?.stopMonitoring()
+    }
   }
 }
 

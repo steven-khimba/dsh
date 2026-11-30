@@ -59,4 +59,8 @@ struct AppConfiguration: Equatable, Sendable {
     }
     return value
   }
+
+  func route(from url: URL) -> ScopedAppRoute? {
+    AppRouteURL.parse(url, expectedOrigin: apiOrigin)
+  }
 }

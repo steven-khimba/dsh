@@ -35,8 +35,9 @@ import { clearConversationValuationHandoffs, clearWorkspaceValuationHandoffs, ty
 import { handleTodoProactiveRequest, type TodoActor } from './todo-proactive.js';
 import { handleTodoConversationRequest, handleTodoConversationReservation, handleTodoConversationReservationCancel, handleTodoConversationUnlink, deleteTodoSessionReferences, readTodoConversations } from './todo-conversations.js';
 import { pruneExpiredTodoReceipts } from './todo-receipts.js';
-import { WorkspaceVoiceRuntime, type LiveVoiceLease } from './workspace-voice-runtime.js';
+import type { LiveVoiceLease } from './workspace-voice-runtime.js';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
+import { WorkspacePropertyRuntime } from './workspace-property-runtime.js';
 import {
   type Artifact, type ArtifactHead, type SavedArtifact, type TodoRunFence,
   WORKSPACE_SAVE_INCOMPLETE, WorkspaceSaveIncompleteError,
@@ -44,7 +45,7 @@ import {
 } from './workspace-runtime-support.js';
 export { ContainerProxy };
 export { WORKSPACE_SAVE_INCOMPLETE, WorkspaceSaveIncompleteError };
-export class Workspace extends WorkspaceVoiceRuntime {
+export class Workspace extends WorkspacePropertyRuntime {
   constructor(ctx: ConstructorParameters<typeof Container<Env>>[0], env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS office_artifacts (id TEXT PRIMARY KEY,filename TEXT NOT NULL,key TEXT NOT NULL,bytes INTEGER NOT NULL,
@@ -290,10 +291,10 @@ export class Workspace extends WorkspaceVoiceRuntime {
     return todoMessagePageResponse(this.store, sessionId, before);
   }
   /** Read one native timeline page from this workspace's durable owner. */
-  async nativeConversationHistory(sessionId: string, before?: number, limit = 50) {
+  async nativeConversationHistory(sessionId: string, before?: number, limit = 50, activities = false) {
     await this.record();
     if (this.stopping || this.deleting || this.maintenanceOperations) return null;
-    return readNativeConversationHistory(this.store, sessionId, before, limit);
+    return readNativeConversationHistory(this.store, sessionId, before, limit, activities);
   }
   async nativeConversationResult(input: NativeConversationResultInput, metadataOnly = false): Promise<Response> {
     await this.record();
@@ -308,7 +309,7 @@ export class Workspace extends WorkspaceVoiceRuntime {
     sessionHash: string,
     accessHash: string,
     accessExpiresAt: number,
-    controls = false,
+    controls = false, activities = false,
   ): Promise<Response> {
     if (!nativeTokenPattern.test(sessionHash) || !nativeTokenPattern.test(accessHash)
       || !Number.isSafeInteger(accessExpiresAt) || accessExpiresAt <= now()) {
@@ -345,7 +346,7 @@ export class Workspace extends WorkspaceVoiceRuntime {
       accessExpiresAt,
       authorised,
       resultReferences: () => this.store.propertyResults(conversationId),
-      controls, readEvent: sequence => this.store.readEvents(conversationId, sequence, 1)[0],
+      controls, activities, readEvent: sequence => this.store.readEvents(conversationId, sequence, 1)[0],
       replacedSequences: sequences => this.store.replacedMessageSequences(conversationId, sequences),
       onClose: close => { this.browserStreams.add(close); },
       onClosed: close => { this.browserStreams.delete(close); },
@@ -462,11 +463,6 @@ export class Workspace extends WorkspaceVoiceRuntime {
     return queueThroughRuntime(this, input, this.store.session(input.conversationId)?.header,
       ...this.nativeConversationBridge(input.expectedWorkspaceId, sessionHash, accessHash, queueNeedsAI(input)));
   }
-  private nativeConversationBridge(expectedWorkspaceId: string, sessionHash: string, accessHash: string, requireAI = false) {
-    const authority = { kind: 'ios-conversation' as const, sessionHash, accessHash, expectedWorkspaceId };
-    return [() => this.nativeConversationAccessActive(authority, requireAI),
-      (request: Request) => this.proxyWithAuthority(request, authority)] as const;
-  }
   async deleteArtifact(id: string, version: number): Promise<boolean> {
     return this.withMaintenance(async () => {
       await this.record();
@@ -496,7 +492,10 @@ export class Workspace extends WorkspaceVoiceRuntime {
       // failed archive deletion keeps the local session, so this fence still
       // permits the retry path that completes a partial deletion.
       const session = this.store.session(id);
-      if (!session) return confirmation && this.store.sessionWasDeleted(id) ? 'already_deleted' as const : 'absent' as const;
+      if (!session) {
+        const wasDeleted = this.store.sessionWasDeleted(id); if (wasDeleted) await this.retireNativeValuationLiveActivities(id);
+        return confirmation && wasDeleted ? 'already_deleted' as const : 'absent' as const;
+      }
       if (confirmation) {
         if (session.header.origin === 'subagent' || session.header.blank === true) return 'hidden' as const;
         if (session.revision !== confirmation.expectedRevision) return 'conflict' as const;
@@ -514,6 +513,7 @@ export class Workspace extends WorkspaceVoiceRuntime {
       await clearConversationValuationHandoffs(this.ctx.storage, id);
       deleteTodoSessionReferences(this.store, id);
       await this.withChatDraftWrite(id, async () => { this.store.deleteSession(id); });
+      await this.retireNativeValuationLiveActivities(id);
       await this.reconcileScheduleWake();
       markUnreferencedWorkspaceAttachments(this.ctx.storage);
       await this.purgeDeleted();
@@ -578,6 +578,7 @@ export class Workspace extends WorkspaceVoiceRuntime {
     this.deleteSchedules('wakeScheduledTask');
     this.deleteSchedules('drainTraceArchive');
     this.deleteSchedules('maintainTodoReceipts');
+    await this.clearNativeValuationLiveActivities();
     await this.ctx.storage.delete(Workspace.todoMaintenanceKey);
     const owner = await this.env.DB.prepare('SELECT organisation_id FROM workspaces WHERE id=?').bind(workspaceId).first<{ organisation_id: string }>();
     if (!owner) throw new Error('Workspace deletion owner is unavailable');

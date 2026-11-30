@@ -22,6 +22,7 @@ capability:
                 supportsGreeting: { type: boolean, description: Native sessions can request a spoken opening greeting. }
                 transcriptionEnabled: { type: boolean, description: Native sessions can request a saved call transcript. }
                 valuationJobs: { type: boolean, description: Native sessions can launch saved valuation jobs. }
+                valuationLiveActivities: { type: boolean, description: The gateway can send opted-in valuation updates through APNs. }
       default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
 
 session:
@@ -45,6 +46,24 @@ session:
       and send interrupt with any available playback timing. The provider
       commits each utterance. Legacy clients send commit and interrupt
       themselves.
+
+      When ready includes microphoneStatus set to true, send
+      {"type":"microphone_status","muted":true} on mute and the same command
+      with muted set to false on unmute. The gateway updates the OpenAI
+      Realtime session context without requesting a new reply. The iPhone
+      enforces mute locally and sends synthetic silence while muted.
+
+      For accepted workspace work, working events report workspacePending.
+      The optional activitySound flag enables local waiting audio after a
+      short delay on a foreground lookup. Stop that audio on activitySound
+      false, caller or assistant speech, or call end. Longer workspace work
+      continues in the background, and Reagent delivers the result when the
+      conversation is quiet.
+
+      The caller can ask aloud about a previous Chat or saved call. The gateway
+      reads bounded evidence from their authorised private workspace without
+      requiring a sourceSessionId or starting a workspace agent turn. No new
+      native command or additional app capability is required.
 
       Include addressReview set to true in start to receive an address_review
       event with the current addressReview.id and addressReview.address when
@@ -88,3 +107,67 @@ expectedWorkspace:
   in: query
   required: true
   schema: { type: string, pattern: '^[a-f0-9]{32}$' }
+
+valuationLiveActivity:
+  parameters:
+    - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+    - { name: conversationId, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 256 } }
+  put:
+    operationId: registerNativeValuationLiveActivity
+    description: |
+      Opt in one ActivityKit activity for a saved valuation owned by the selected
+      private workspace. Registration replaces the same device session's prior
+      activity for that valuation. The owner rechecks device-session and agency
+      access before every APNs update and expires the registration after eight hours.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [expectedWorkspaceId, activityId, pushToken]
+            properties:
+              expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+              activityId: { type: string, format: uuid }
+              pushToken: { type: string, pattern: '^(?:[a-f0-9]{2}){1,256}$' }
+    responses:
+      '200':
+        description: Current authoritative valuation job state
+        content:
+          application/json:
+            schema: { $ref: '#/valuationJob' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+  delete:
+    operationId: unregisterNativeValuationLiveActivity
+    description: |
+      Idempotently stop server updates for this device session and activity. The
+      owner retains a bounded ten-minute token-free cancellation receipt so a
+      registration request already in flight cannot restart the stopped activity.
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [expectedWorkspaceId, activityId]
+            properties:
+              expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+              activityId: { type: string, format: uuid }
+    responses:
+      '204': { description: Updates stopped or no matching registration remained }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+valuationJob:
+  type: object
+  additionalProperties: false
+  required: [conversationId, status]
+  properties:
+    conversationId: { type: string }
+    status: { enum: [queued, running, needs_input, completed, failed] }
+    stage: { enum: [checking_property, looking_up_eircode, checking_comparables, preparing_review] }
+    filename: { type: string }
+    referenceId: { type: string, format: uuid }
+    questions: { type: object }
+    progress: { type: object }

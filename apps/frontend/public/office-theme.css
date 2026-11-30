@@ -95,7 +95,7 @@ html[data-office-theme] body {
   --dsw-alias-tooltip-bg: #1d1d1f;
   --dsw-alias-tooltip-label: #fff;
   --dsw-alias-tooltip-key-bg: color-mix(in srgb, var(--dsw-alias-tooltip-bg), white 18%);
-  --dsw-specific-sidebar-fill: var(--canvas);
+  --dsw-specific-sidebar-fill: color-mix(in srgb, var(--canvas) 35%, var(--soft));
   --dsw-specific-sidebar-nav-item-active: var(--accent-soft);
   --dsw-specific-sidebar-nav-item-active-accent: var(--accent-soft);
   --dsw-specific-bubble: var(--soft);
@@ -146,7 +146,7 @@ body .md-table-wide[tabindex] {
 
 body .dsh-office-wordmark {
   color: var(--ink);
-  font: 600 15px/20px var(--paper-font);
+  font: 650 15px/20px var(--paper-font);
   letter-spacing: -.015em;
 }
 
@@ -154,6 +154,101 @@ body .dsh-office-mark {
   border-radius: 6px;
   background: var(--accent);
   color: var(--accent-label);
+}
+
+/* Style the native sidebar through its slot and state hooks. */
+html[data-office-theme] span:has(> span > [data-slot="sidebar.brand.name"]) {
+  gap: 8px;
+}
+
+html[data-office-theme] [data-slot="sidebar.session.action"] > button {
+  border-color: transparent;
+  border-radius: var(--dsw-radius-md);
+  background: var(--accent);
+  color: var(--accent-label);
+  font-weight: 650;
+}
+
+html[data-office-theme] [data-slot="sidebar.session.action"] > button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+html[data-office-theme] [data-slot="sidebar.session.action"] > button:has([aria-hidden] kbd) > span:last-child {
+  color: inherit;
+}
+
+html[data-office-theme] [data-sidebar-scrollport] > nav {
+  border-block-end: 1px solid var(--line);
+  margin-block: 3px 6px;
+  padding-block-end: 10px;
+}
+
+html[data-office-theme] [data-sidebar-scrollport] > nav button:has([data-slot="sidebar.panellist"]) {
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+html[data-office-theme] nav > div:has(> button[aria-current="page"] [data-slot="sidebar.panellist"]) {
+  background-color: var(--accent-soft);
+}
+
+html[data-office-theme] nav > div > button[aria-current="page"]:has([data-slot="sidebar.panellist"]) {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+html[data-office-theme] [data-sidebar-scrollport] [data-row-key^="workspace:"] {
+  font-weight: 650;
+}
+
+html[data-office-theme] [data-sidebar-scrollport] [data-row-key^="session:"] {
+  --dsw-alias-label-tertiary: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-office-theme] div:has(> [data-slot="sidebar.footer.action"]) {
+  margin-block-end: 4px;
+  padding-block-start: 6px;
+  border-block-start: 1px solid var(--line);
+}
+
+html[data-office-theme] [data-slot="sidebar.settings"] > .dsh-office-profile {
+  border-radius: var(--dsw-radius-md);
+  font-size: 13px;
+}
+
+html[data-office-theme] [data-slot="sidebar.settings"] > .dsh-office-profile[aria-expanded="true"] {
+  background-color: var(--control-hover);
+}
+
+html[data-office-theme] [data-slot="sidebar.settings"] > .dsh-office-profile .dsh-office-profile-avatar {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-office-theme] [data-slot="sidebar.session.action"] > button:hover {
+    background: var(--accent-hover);
+  }
+
+  html[data-office-theme] [data-slot="sidebar.session.action"] > button:active {
+    transform: translateY(1px);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-office-theme] [data-slot="sidebar.session.action"] > button,
+  html[data-office-theme] .dsh-office-sidebar-action {
+    transition: background-color 140ms ease-out, color 140ms ease-out, transform 100ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-office-theme] [data-slot="sidebar.session.action"] > button:active {
+    transform: none;
+  }
 }
 
 body .dsh-office-hero-title,

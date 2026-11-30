@@ -12,10 +12,11 @@ it('requires clean SwiftLint output and rejects inline directives throughout its
     const binaries = join(fixture, 'bin');
     const ios = join(fixture, 'apps', 'ios');
     const sourceDir = join(ios, 'DSHOffice');
+    const widgets = join(ios, 'DSHOfficeWidgets');
     const hiddenDir = join(ios, 'DSHOfficeTests', '.fixtures');
     const uiTests = join(ios, 'DSHOfficeUITests');
     const build = join(ios, 'build');
-    for (const directory of [scripts, binaries, sourceDir, hiddenDir, uiTests, build]) {
+    for (const directory of [scripts, binaries, sourceDir, widgets, hiddenDir, uiTests, build]) {
       mkdirSync(directory, { recursive: true });
     }
     const script = join(scripts, 'lint-swift.mjs');
@@ -49,11 +50,15 @@ exit "$SWIFT_LINT_FIXTURE_STATUS"
     expect(run('0', badRule)).toMatchObject({ status: 1, stderr: `${badRule}\n` });
 
     writeFileSync(join(sourceDir, '.Hidden.swift'), directive);
+    writeFileSync(join(widgets, 'Widget.swift'), directive);
     writeFileSync(join(hiddenDir, 'Fixture.swift'), directive);
     symlinkSync(generatedSource, join(uiTests, 'Linked.swift'));
     const result = run('0');
     expect(result.status).toBe(1);
-    for (const file of ['DSHOffice/.Hidden.swift', 'DSHOfficeTests/.fixtures/Fixture.swift', 'DSHOfficeUITests/Linked.swift']) {
+    for (const file of [
+      'DSHOffice/.Hidden.swift', 'DSHOfficeWidgets/Widget.swift',
+      'DSHOfficeTests/.fixtures/Fixture.swift', 'DSHOfficeUITests/Linked.swift',
+    ]) {
       expect(result.stderr).toContain(`apps/ios/${file}:2: error: Inline SwiftLint directives are prohibited.`);
     }
   } finally {

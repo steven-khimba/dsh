@@ -98,12 +98,13 @@ export function createOfficeComponents(runtime: OfficeComponentsRuntime) {
     }), 'hosted-office: help slash command');
     ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register(
       { name: 'sidebar.footer.action', id: 'office-help' },
-      () => h('button', {
-        type: 'button', className: 'dsh-todo-global-trigger', onClick: (event: MouseEvent) => {
+      ({ wide }) => h('button', {
+        type: 'button', className: 'dsh-office-sidebar-action', 'aria-label': 'Help',
+        title: wide ? undefined : 'Help', onClick: (event: MouseEvent) => {
           (event.currentTarget as HTMLButtonElement).focus();
           openHelp();
         },
-      }, 'Help'),
+      }, h(HelpIcon, { size: 16 }), wide && h('span', null, 'Help')),
     ));
     ctx.slots.inject('shell.overlay', () => ctx.slots.register(
       { name: 'shell.overlay', id: 'office-help-panel' },
@@ -194,9 +195,12 @@ export function createOfficeComponents(runtime: OfficeComponentsRuntime) {
   const TodayIcon = createIcon('M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M12 2v2 M12 20v2 M4.93 4.93l1.41 1.41 M17.66 17.66l1.41 1.41 M2 12h2 M20 12h2 M6.34 17.66l-1.41 1.41 M19.07 4.93l-1.41 1.41');
   const ChevronIcon = createIcon('m9 6 6 6-6 6');
   const PropertiesIcon = createIcon('M3 11.5 12 4l9 7.5 M5 10v10h14V10 M9 20v-6h6v6');
+  const WebsiteIcon = createIcon('M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z M2 12h20 M12 2a16 16 0 0 1 0 20 16 16 0 0 1 0-20z');
   const EmailIcon = createIcon('M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M2 7l10 7L22 7');
   const MoreIcon = createIcon('M6 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0z M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0z M20 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0z');
   const ComposeIcon = createIcon('M12 7H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6 M17 4l3 3 M10 14l1-4 7-7 3 3-7 7-4 1z');
+
+  const HelpIcon = createIcon('M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z M9 9a3 3 0 1 1 4.4 2.65c-.92.48-1.4 1.1-1.4 2.35 M12 17h.01');
 
   function AccountFooter(ctx: ClientContext): (props: Record<string, unknown>) => unknown {
     return function OfficeAccountFooter({ wide }: Record<string, unknown>): unknown {
@@ -373,7 +377,7 @@ export function createOfficeComponents(runtime: OfficeComponentsRuntime) {
 
   return {
     registerOfficeHelp, OfficeMark, OfficeName, HeroBrand, Empty,
-    CalendarIcon, TodoIcon, ScheduleIcon, TodayIcon, PropertiesIcon, PeopleIcon,
+    CalendarIcon, TodoIcon, ScheduleIcon, TodayIcon, PeopleIcon, WebsiteIcon,
     AccountFooter, StarterActions, MobileShell,
   };
 }

@@ -8,6 +8,24 @@ protocol LiveVoiceSocket: Sendable {
 
 extension URLSessionWebSocketTask: LiveVoiceSocket {}
 
+extension LiveVoiceSession {
+    convenience init(
+        api: APIClient, tokens: any AccessTokenProviding,
+        organisationID: String, workspaceID: String, sourceSessionID: String? = nil
+    ) {
+        self.init(
+            audio: LiveVoiceAudio(), organisationID: organisationID, workspaceID: workspaceID,
+            sourceSessionID: sourceSessionID
+        ) {
+            let token = try await tokens.validAccessToken()
+            try Task.checkCancellation()
+            return try await api.openLiveVoiceSocket(
+                token: token, organisationID: organisationID, workspaceID: workspaceID
+            )
+        }
+    }
+}
+
 @MainActor
 protocol LiveVoiceAudioServing: AnyObject {
     var isPlaying: Bool { get }
@@ -18,6 +36,8 @@ protocol LiveVoiceAudioServing: AnyObject {
     func setOutputRoute(_ route: LiveVoiceOutputRoute) throws
     func setOutputRouteChangeHandler(_ handler: (@MainActor (LiveVoiceOutputRoute) -> Void)?)
     func setMicrophoneMuted(_ muted: Bool)
+    func beginGreetingLatency(_ origin: LiveVoiceGreetingLatencyOrigin)
+    func cancelGreetingLatency()
     func startActivitySound()
     func stopActivitySound()
     func start(
@@ -37,6 +57,7 @@ struct LiveVoiceCommand: Encodable {
     enum Kind: String, Encodable {
         case start, interrupt, end
         case addressChoice = "address_choice"
+        case microphoneStatus = "microphone_status"
         case valuationAnswer = "valuation_answer"
     }
 
@@ -57,6 +78,7 @@ struct LiveVoiceCommand: Encodable {
     var conversationId: String?
     var batchId: String?
     var answers: [LiveVoiceValuationAnswer]?
+    var muted: Bool?
 }
 
 struct LiveVoiceServerEvent: Decodable {
@@ -74,7 +96,9 @@ struct LiveVoiceServerEvent: Decodable {
     let final: Bool?
     let playbackTiming: Bool?
     let serverTurns: Bool?
+    let microphoneStatus: Bool?
     let workspacePending: Bool?
+    let activitySound: Bool?
     let playbackSegment: String?
     let addressReview: LiveVoiceAddressReview?
     let valuationJob: LiveVoiceValuationJob?
@@ -86,7 +110,8 @@ struct LiveVoiceServerEvent: Decodable {
     private let rawHandoffs: [LiveVoiceHandoff.Wire]?
 
     enum CodingKeys: String, CodingKey {
-        case type, final, playbackTiming, serverTurns, workspacePending, playbackSegment, addressReview, valuationJob
+        case type, final, playbackTiming, serverTurns, workspacePending, activitySound, playbackSegment
+        case addressReview, valuationJob, microphoneStatus
         case text, conversationId, batchId, accepted, message
         case rawHandoffs = "handoffs"
     }

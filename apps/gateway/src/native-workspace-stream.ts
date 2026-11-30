@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import type { Handler } from 'hono';
 import { privateWorkspace } from './db.js';
-import { projectNativeTimeline, type NativeTimelineItem } from './native-workspace-history.js';
+import {
+  isNativeToolActivityEvent, projectNativeTimeline, type NativeActivity, type NativeTimelineItem,
+} from './native-workspace-history.js';
 import { nativeError } from './native-errors.js';
 import { readNativeWorkspaceAccess } from './native-prompt.js';
 import type { PropertyResultReference } from './workspace-store.js';
@@ -64,15 +66,15 @@ type NativeStreamFrame =
   }
   | {
     type: 'assistant'; epoch: string; revision: number; phase: 'start';
-    attemptId: string; startedAfterSequence: number;
+    attemptId: string; startedAfterSequence: number; activity?: NativeActivity | null;
   }
   | {
     type: 'assistant'; epoch: string; revision: number; phase: 'delta';
-    attemptId: string; text: string; truncated: boolean;
+    attemptId: string; text: string; truncated: boolean; activity?: NativeActivity | null;
   }
   | {
     type: 'assistant'; epoch: string; revision: number; phase: 'end';
-    attemptId: string; outcome: 'committed' | 'abandoned'; sequence: number | null;
+    attemptId: string; outcome: 'committed' | 'abandoned'; sequence: number | null; activity?: NativeActivity | null;
   };
 
 type NativeStreamFrameInput<T = NativeStreamFrame> = T extends NativeStreamFrame
@@ -83,6 +85,7 @@ interface NativeAssistantBaseline {
   startedAfterSequence: number;
   text: string;
   textTruncated: boolean;
+  activity?: NativeActivity;
 }
 
 interface ActiveTurn {
@@ -95,7 +98,10 @@ interface StreamState {
   publicationRevision: number;
   cursor: number;
   opened: boolean;
-  assistant?: { attemptId: string; streamRevision: number; nextIndex: number; characters: number; truncated: boolean };
+  assistant?: {
+    attemptId: string; streamRevision: number; nextIndex: number; characters: number; truncated: boolean;
+    thinking?: { id: string; startedAt?: number };
+  };
 }
 
 interface NativeConversationStreamOptions {
@@ -105,6 +111,7 @@ interface NativeConversationStreamOptions {
   resultReferences: () => readonly PropertyResultReference[];
   replacedSequences?: (sequences: readonly number[]) => ReadonlySet<number>;
   controls?: boolean;
+  activities?: boolean;
   readEvent?: (sequence: number) => unknown;
   onClose?: (close: () => void) => void;
   onClosed?: (close: () => void) => void;
@@ -151,11 +158,12 @@ function snapshotTurn(
   }));
 }
 
-function assistantBaseline(value: z.infer<typeof assistantAttempt> | undefined): NativeAssistantBaseline | null {
+function assistantBaseline(value: z.infer<typeof assistantAttempt> | undefined, activities = false): NativeAssistantBaseline | null {
   if (!value) return null;
   let members = 0;
   let text = '';
   let truncated = false;
+  let thinking = false;
   const append = (fragment: string) => {
     const remaining = maximumAssistantCharacters - text.length;
     if (fragment.length > remaining) truncated = true;
@@ -167,23 +175,32 @@ function assistantBaseline(value: z.infer<typeof assistantAttempt> | undefined):
     if ((item.type === 'text-chunks' || item.type === 'reasoning-chunks') && Array.isArray(item.texts)) {
       for (const fragment of item.texts) {
         if (members++ >= value.nextIndex) break;
-        if (item.type === 'text-chunks' && typeof fragment === 'string') append(fragment);
+        if (item.type === 'text-chunks' && typeof fragment === 'string') { append(fragment); thinking = false; }
+        else if (item.type === 'reasoning-chunks') thinking = true;
       }
       continue;
     }
     if (item.type === 'tool-call-chunks' && Array.isArray(item.args)) {
-      members += Math.min(item.args.length, value.nextIndex - members);
+      const added = Math.min(item.args.length, value.nextIndex - members);
+      members += added;
+      if (added > 0) thinking = false;
       continue;
     }
     if (item.type === 'chunk') {
       members += 1;
       const chunk = record(item.chunk);
       if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') append(chunk.text);
+      if (chunk?.type === 'reasoning-delta') thinking = true;
+      else if (chunk?.type === 'text-delta' || chunk?.type === 'tool-call-delta') thinking = false;
     }
   }
   return {
     attemptId: value.attemptId, startedAfterSequence: value.startedAfterSeq,
     text, textTruncated: truncated,
+    ...(activities && thinking ? { activity: {
+      id: `activity:thinking:${value.attemptId}`, kind: 'thinking' as const,
+      state: 'running' as const, title: 'Thinking',
+    } } : {}),
   };
 }
 
@@ -199,13 +216,22 @@ function replacement(event: UnknownRecord): { startSequence: number; endSequence
 function projectDurable(
   event: unknown,
   references: readonly PropertyResultReference[],
+  activities = false,
+  activityContext: readonly unknown[] = [],
 ): Pick<Extract<NativeStreamFrame, { type: 'durable' }>, 'operation' | 'replace' | 'items'> | undefined {
   const value = record(event);
   if (!value) return undefined;
   const replace = replacement(value);
-  const append = value.surfaceOp === 'append' || value.type === 'deliverables/presented';
+  const source = record(record(value.data)?.source);
+  const activityAppend = activities && (isNativeToolActivityEvent(value) || value.type === 'subagent/catalog'
+    || (value.type === 'user/message' && source?.kind === 'subagent-settled'));
+  const append = value.surfaceOp === 'append' || value.type === 'deliverables/presented' || activityAppend;
   if (!append && !replace) return undefined;
-  const projected = projectNativeTimeline([{ ...value, surfaceOp: 'append' }], references);
+  const surface = replace && (value.type === 'tool/call' || value.type === 'tool/result')
+    ? value : { ...value, surfaceOp: 'append' };
+  const projected = projectNativeTimeline([
+    ...activityContext, surface,
+  ], references, undefined, { activities, showRunningActivities: true }).filter(item => item.sequence === value.seq);
   if (!projected.length) {
     if (!replace) return undefined;
     return { operation: 'replace', replace, items: [{
@@ -215,6 +241,61 @@ function projectDurable(
   return replace
     ? { operation: 'replace', replace, items: projected.map(item => item.kind === 'message' ? { ...item, captureUnavailable: true } : item) }
     : { operation: 'append', items: projected };
+}
+
+function safeActivityCall(event: unknown): { callId: string; event: unknown } | undefined {
+  const value = record(event);
+  const data = record(value?.data);
+  const callId = typeof data?.callId === 'string' && data.callId.length > 0 && data.callId.length <= 256
+    ? data.callId : undefined;
+  if (!isNativeToolActivityEvent(value) || value.type !== 'tool/call' || !callId) return undefined;
+  return {
+    callId,
+    event: { seq: value.seq, time: value.time, type: 'tool/call', surfaceOp: 'append', data: { callId, name: data?.name } },
+  };
+}
+
+function safeActivityResultCallId(event: unknown): string | undefined {
+  const value = record(event);
+  if (!isNativeToolActivityEvent(value) || value.type !== 'tool/result') return undefined;
+  const message = record(record(value.data)?.message);
+  const callId = record(message?.source)?.callId ?? message?.toolCallId;
+  return typeof callId === 'string' && callId.length > 0 && callId.length <= 256 ? callId : undefined;
+}
+
+function safeSubagentCatalog(event: unknown): { childId: string; event: unknown } | undefined {
+  const value = record(event);
+  const data = record(value?.data);
+  const childId = typeof data?.childId === 'string' && data.childId.length > 0 && data.childId.length <= 256
+    ? data.childId : undefined;
+  if (value?.type !== 'subagent/catalog' || !childId) return undefined;
+  return {
+    childId,
+    event: {
+      seq: value.seq, time: value.time, type: 'subagent/catalog', surfaceOp: 'append',
+      data: { childId, name: data?.name, label: data?.label },
+    },
+  };
+}
+
+function safeSubagentSettlementId(event: unknown): string | undefined {
+  const value = record(event);
+  const source = record(record(value?.data)?.source);
+  const childId = source?.kind === 'subagent-settled' ? source.senderSessionId : undefined;
+  return value?.type === 'user/message' && typeof childId === 'string'
+    && childId.length > 0 && childId.length <= 256 ? childId : undefined;
+}
+
+function clearTerminalSubagents(items: readonly NativeTimelineItem[], contexts: Map<string, unknown>): void {
+  const terminal = new Set(items.flatMap(item => item.kind === 'activity' && item.activity.kind === 'subagent'
+    && item.activity.state !== 'running' ? [item.activity.id] : []));
+  if (!terminal.size) return;
+  for (const [childId, activityEvent] of contexts) {
+    const [activity] = projectNativeTimeline([activityEvent], [], undefined, {
+      activities: true, showRunningActivities: true,
+    });
+    if (activity?.kind === 'activity' && terminal.has(activity.activity.id)) contexts.delete(childId);
+  }
 }
 
 function followOpen(conversationId: string, streamId: string): string {
@@ -253,6 +334,8 @@ export function nativeConversationSse(socket: WebSocket, options: NativeConversa
   let draining = false;
   let pendingMuxCharacters = 0;
   let pendingMuxFrames = 0;
+  const activityCalls = new Map<string, unknown>();
+  const subagentActivities = new Map<string, unknown>();
   const timers: {
     reauthorise?: ReturnType<typeof setTimeout>;
     heartbeat?: ReturnType<typeof setInterval>;
@@ -331,21 +414,39 @@ export function nativeConversationSse(socket: WebSocket, options: NativeConversa
       || sequences.some(seq => seq === undefined)
       || sequences.some((seq, index) => index > 0 && seq! <= sequences[index - 1]!)
       || (sequences.length === 0 ? parsed.data.cursor !== -1 : sequences.at(-1) !== parsed.data.cursor)) return false;
-    const assistant = assistantBaseline(parsed.data.assistantStream?.activeAttempt);
+    const assistant = assistantBaseline(parsed.data.assistantStream?.activeAttempt, options.activities);
     if (assistant && assistant.startedAfterSequence > parsed.data.cursor) return false;
     state.cursor = parsed.data.cursor;
     state.opened = true;
+    if (options.activities) {
+      for (const event of events) {
+        if (record(event)?.type === 'turn/end') activityCalls.clear();
+        const call = safeActivityCall(event);
+        if (call) activityCalls.set(call.callId, call.event);
+        const resultCallId = safeActivityResultCallId(event);
+        if (resultCallId) activityCalls.delete(resultCallId);
+        const child = safeSubagentCatalog(event);
+        if (child) subagentActivities.set(child.childId, child.event);
+        const settledChildId = safeSubagentSettlementId(event);
+        if (settledChildId) subagentActivities.delete(settledChildId);
+      }
+    }
     if (assistant) {
       const active = parsed.data.assistantStream!.activeAttempt!;
       state.assistant = {
         attemptId: assistant.attemptId, streamRevision: parsed.data.assistantStream!.revision, nextIndex: active.nextIndex,
         characters: assistant.text.length, truncated: assistant.textTruncated,
+        ...(assistant.activity ? { thinking: { id: assistant.activity.id } } : {}),
       };
     }
+    const items = projectNativeTimeline(events, options.resultReferences(), options.replacedSequences, {
+      activities: options.activities, showRunningActivities: true, maximumItems: 4_000,
+    });
+    clearTerminalSubagents(items, subagentActivities);
     publish({
       type: 'snapshot', conversationId: options.conversationId, cursor: parsed.data.cursor,
       hasMore: parsed.data.hasMore, nextBefore: parsed.data.hasMore ? oldest ?? null : null,
-      items: projectNativeTimeline(events, options.resultReferences(), options.replacedSequences), assistant,
+      items, assistant,
       ...(options.controls ? { activeTurn: snapshotTurn(parsed.data.projections, events, state.cursor, options.readEvent) } : {}),
     });
     return true;
@@ -368,19 +469,47 @@ export function nativeConversationSse(socket: WebSocket, options: NativeConversa
     }
     const active = state.assistant;
     const index = safeInteger(frame.index);
-    if (!active || active.attemptId !== attemptId || active.streamRevision !== streamRevision
+    // Harness advances the upstream revision on every frame, including invisible chunks.
+    if (!active || active.attemptId !== attemptId || streamRevision !== active.streamRevision + 1
       || index === undefined || index !== active.nextIndex) return false;
     if (frame.type === 'chunk') {
+      active.streamRevision = streamRevision;
       active.nextIndex += 1;
       const chunk = record(frame.chunk);
-      if (chunk?.type !== 'text-delta' || typeof chunk.text !== 'string' || !chunk.text) return true;
+      if (chunk?.type === 'reasoning-delta') {
+        if (!options.activities || active.thinking) return true;
+        const startedAt = safeInteger(frame.time);
+        const activity: NativeActivity = {
+          id: `activity:thinking:${attemptId}`, kind: 'thinking', state: 'running', title: 'Thinking',
+        };
+        active.thinking = { id: activity.id, ...(startedAt === undefined ? {} : { startedAt }) };
+        publish({ type: 'assistant', phase: 'delta', attemptId, text: '', truncated: active.truncated, activity });
+        return true;
+      }
+      const toolStarting = chunk?.type === 'tool-call-delta';
+      const fragment = chunk?.type === 'text-delta' && typeof chunk.text === 'string' ? chunk.text : '';
+      if (!fragment && !(toolStarting && active.thinking)) return true;
       const remaining = Math.max(0, maximumAssistantCharacters - active.characters);
-      const text = chunk.text.slice(0, Math.min(remaining, maximumAssistantDeltaCharacters));
-      const truncated = text.length !== chunk.text.length;
+      const text = fragment.slice(0, Math.min(remaining, maximumAssistantDeltaCharacters));
+      const truncated = text.length !== fragment.length;
       active.characters += text.length;
-      if (!text && active.truncated) return true;
+      if (!text && active.truncated && !active.thinking) return true;
       active.truncated ||= truncated;
-      publish({ type: 'assistant', phase: 'delta', attemptId, text, truncated: active.truncated });
+      let activity: NativeActivity | undefined;
+      if (options.activities && active.thinking) {
+        const endedAt = safeInteger(frame.time);
+        const duration = endedAt === undefined || active.thinking.startedAt === undefined
+          ? undefined : endedAt - active.thinking.startedAt;
+        activity = {
+          id: active.thinking.id, kind: 'thinking', state: 'completed', title: 'Thought',
+          ...(duration !== undefined && duration > 0 && duration <= 3_600_000 ? { durationMs: duration } : {}),
+        };
+        active.thinking = undefined;
+      }
+      publish({
+        type: 'assistant', phase: 'delta', attemptId, text, truncated: active.truncated,
+        ...(activity ? { activity } : {}),
+      });
       return true;
     }
     if (frame.type === 'end') {
@@ -392,6 +521,7 @@ export function nativeConversationSse(socket: WebSocket, options: NativeConversa
       publish({
         type: 'assistant', phase: 'end', attemptId,
         outcome: committed ? 'committed' : 'abandoned', sequence: committed ? sequence! : null,
+        ...(options.activities ? { activity: null } : {}),
       });
       return true;
     }
@@ -406,7 +536,37 @@ export function nativeConversationSse(socket: WebSocket, options: NativeConversa
       const seq = safeInteger(event?.seq);
       if (seq === undefined || seq !== state.cursor + 1) return false;
       state.cursor = seq;
-      const durable = projectDurable(entry.data.event, options.resultReferences());
+      const call = options.activities ? safeActivityCall(event) : undefined;
+      if (call) {
+        if (activityCalls.size >= 512) activityCalls.delete(activityCalls.keys().next().value as string);
+        activityCalls.set(call.callId, call.event);
+      }
+      const resultCallId = options.activities ? safeActivityResultCallId(event) : undefined;
+      const child = options.activities ? safeSubagentCatalog(event) : undefined;
+      if (child) {
+        if (subagentActivities.size >= 512) subagentActivities.delete(subagentActivities.keys().next().value as string);
+        subagentActivities.set(child.childId, child.event);
+      }
+      const settledChildId = options.activities ? safeSubagentSettlementId(event) : undefined;
+      const activityContext = [
+        ...resultCallId && activityCalls.has(resultCallId) ? [activityCalls.get(resultCallId)] : [],
+        ...resultCallId ? subagentActivities.values() : [],
+        ...settledChildId && subagentActivities.has(settledChildId) ? [subagentActivities.get(settledChildId)] : [],
+      ];
+      let durable = projectDurable(entry.data.event, options.resultReferences(), options.activities, activityContext);
+      if (resultCallId) activityCalls.delete(resultCallId);
+      if (settledChildId) subagentActivities.delete(settledChildId);
+      if (durable) clearTerminalSubagents(durable.items, subagentActivities);
+      if (options.activities && event?.type === 'turn/end') {
+        const interrupted = projectNativeTimeline([
+          ...activityCalls.values(), ...subagentActivities.values(),
+          { ...event, surfaceOp: 'append' },
+        ], [], undefined, { activities: true, showRunningActivities: true, maximumItems: 512 })
+          .filter(item => item.kind === 'activity' && item.sequence === seq);
+        activityCalls.clear();
+        clearTerminalSubagents(interrupted, subagentActivities);
+        if (interrupted.length) durable = { operation: 'append', items: interrupted };
+      }
       const boundary = options.controls && (event?.type === 'turn/start' || event?.type === 'turn/end');
       if (durable || boundary) publish({
         type: 'durable', cursor: seq, ...(durable ?? { operation: 'append', items: [] }),
@@ -504,6 +664,8 @@ export const streamNativeConversation: Handler<AppBindings> = async c => {
   await stub.initialise(workspace.id);
   return stub.nativeConversationStream(
     id.data, principal.sessionHash, principal.accessHash, principal.accessExpiresAt,
-    ...(query.data.controls ? [true] as const : []),
+    ...(c.req.header('x-reagent-activity') === '1'
+      ? [query.data.controls === '1', true] as const
+      : query.data.controls === '1' ? [true] as const : []),
   );
 };

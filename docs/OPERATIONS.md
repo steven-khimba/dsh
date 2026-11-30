@@ -244,6 +244,7 @@ This creates a mode-0600 `.secrets.staging.json` with a new encryption key and e
 | `DEEPSEEK_API_KEY` | Direct DeepSeek model proxy when `modelProvider` is `deepseek` |
 | `OPENROUTER_API_KEY` | OpenRouter model proxy when `modelProvider` is `openrouter` |
 | `LIVE_VOICE_OPENAI_API_KEY` | Optional OpenAI speech project key, required when the live voice pilot is enabled |
+| `APPLE_PUSH_PRIVATE_KEY` | Optional APNs `.p8` signing key, required when native valuation Live Activities are enabled |
 
 The deploy command uses Wrangler's JSON `--secrets-file`; it does not interpolate secret values into shell commands. Old encryption keys must remain in the ring until every live grant and short-lived OAuth state has been re-encrypted or expired. A missing old key makes its grants unreadable and requires reconnection. Keep the key ring backed up in your secret manager.
 
@@ -258,13 +259,21 @@ After the secret backup has been restored and checked, return `preserveRemoteSec
 ## Live voice pilot
 
 The pilot defaults to off. Use matching gateway and workspace container
-releases. To qualify it, set `liveVoiceOrganisations` in the staging
-deployment configuration to the synthetic test agency’s organisation ID,
-and supply `LIVE_VOICE_OPENAI_API_KEY` in the staging secret file. Local
-development can use the same key and a comma-separated
-`LIVE_VOICE_ORGANISATIONS` list in `.dev.vars`. Use a speech project with
+releases. To enable the pilot for approved users, set
+`liveVoiceOrganisations` in the deployment configuration and supply
+`LIVE_VOICE_OPENAI_API_KEY` in the target secret store. Use a speech project with
 appropriate provider retention and spending limits. Check the configured
 reasoning model’s retention separately before authorising real agency data.
+
+To enable valuation Live Activities, add `pushKeyId`, optional `pushTeamId`,
+and `pushEnvironment` under `nativeIOS`, then provide
+`APPLE_PUSH_PRIVATE_KEY` through the encrypted Worker secret flow. Use an APNs
+key authorised for the Reagent bundle. The gateway publishes to the
+`<bundle-id>.push-type.liveactivity` topic and advertises the capability only
+when the complete APNs configuration parses. Production is the default APNs
+environment, including TestFlight. Verify signing entitlements and exercise
+delivery with a fixture. Production diagnostics can inspect delivery from
+existing authorised work.
 
 The pilot allows 40 starts per private workspace each UTC day. A start can
 run live audio for up to ten minutes. Ending capture gives accepted work up to
@@ -272,22 +281,20 @@ two more minutes to settle, subject to continued workspace access. Run
 `npm run test:live-voice` for the synthetic Harness integration proof and the
 live voice Playwright spec for the browser control flow.
 
-Exercise microphone permission, speech interruption, backgrounding and
-Bluetooth on a physical iPhone, then test the same workflow in desktop Chrome.
-Start a call after reviewing the saved-transcript disclosure. Confirm both
-speakers appear in order in a dedicated entry in private conversation history,
-with partial capture marked incomplete, and verify normal conversation deletion.
-Confirm a legacy start without the transcription flag leaves no history entry.
-Complete a review in the owning To-Do screen and verify that the To-Do survives
-independently of transcript deletion. Ask Reagent to hang up and verify that it
-closes the call after the farewell while authorised work settles. Clear the
-organisation allowlist to disable new connections.
+Use synthetic audio and local provider fixtures for release testing.
+Cover microphone permission, interruption, backgrounding and Bluetooth where
+the local fixture supports device playback. Verify transcript disclosure,
+ordered speakers, partial-capture status, deletion and omission of history
+when transcription is disabled. Use the fixture to check To-Do handoffs and
+call closure while accepted work settles. On the deployed service, inspect
+capabilities and existing authorised history without starting a test call.
+Clear the organisation allowlist to disable new connections.
 
 ## Model provider
 
 Set `modelProvider` to `deepseek` for direct DeepSeek or `openrouter` to proxy through OpenRouter. The OpenRouter default is `deepseek/deepseek-v4.1-flash-1017`. Use an identifier supported by the deployed gateway when overriding `openrouterModel`. The Worker maps the Harness model request to the selected upstream model.
 
-Only the selected provider's API key is required in full mode. The key remains in the Worker and is never passed to the workspace container. Changing providers requires updating the deployment setting, ensuring the corresponding secret exists and repeating real streaming, cancellation, quota and error-path acceptance checks.
+Only the selected provider's API key is required in full mode. The key remains in the Worker and is never passed to the workspace container. Changing providers requires updating the deployment setting, confirming the corresponding secret is configured, and repeating streaming, cancellation, quota and error-path checks against local provider fixtures.
 
 ### Web search and fetch
 
@@ -416,15 +423,23 @@ The hosted package now includes a browser client. `npm run build` must emit its 
 
 ## Release acceptance
 
-Local verification is recorded in `docs/VALIDATION.md`. Complete these with two invited users in different organisations before customer release:
+Use local provider fixtures for all automated and manual release gates. Do not
+submit test prompts or create billable model, voice, transcription, vision or
+generation jobs on staging or production. Check provider configuration by
+secret name and use read-only production checks for routing, rollout, account
+access and existing artefacts. A live diagnostic that incurs provider costs
+requires a separate explicit request and never gates a release.
 
-Earlier hosted acceptance verified native workspace launch, a hosted DeepSeek task through OpenRouter, saved Word-file restoration and account download. Stop, destroy and restart also restored the conversation and existing document, which the restarted runtime reopened and converted to a verified one-page PDF. Verify direct Google sign-in separately from the workspace and connector checks.
+Historical verification is recorded in `docs/VALIDATION.md`. Complete the
+access checks with two invited users in different organisations before customer
+release. Verify direct Google sign-in separately from workspace and connector
+checks.
 
 1. Real Google login and local logout, repeat sign-in behaviour, verified-email enforcement, invite email mismatch, expired/replayed invitation and local member removal. Verify that a different Google subject or a token for another client cannot take over an existing account. Confirm an explicitly migrated user resumes the same workspace. No public signup gains workspace access.
 2. For each enabled office connector, exercise real consent, mail/calendar/file search, source links, download, refresh after expiry, partial consent, user-revoked consent and reconnect to a different office account. No write/send scope may appear.
-3. Request an Office deliverable using an uploaded or connected source. Reopen the DOCX/XLSX/PPTX/PDF, inspect layout, verify a spreadsheet formula, download it and confirm source files were unchanged.
+3. In a local fixture, request an Office deliverable using an uploaded or connected source. Reopen the DOCX/XLSX/PPTX/PDF, inspect layout, verify a spreadsheet formula, download it and confirm source files were unchanged.
 4. Stop/restart and destroy/recreate a Container. Confirm complete ordered history and generated files restore. An interrupted task must be shown as interrupted rather than automatically restarted or billed again.
-5. Use the native Stop control during a model stream and a tool call; then use the account Stop control. Confirm upstream cancellation, no continuing job and a usable saved conversation. Confirm 15-minute run and daily model quota rejection.
+5. With a local model fixture, use the native Stop control during a model stream and a tool call; then use the account Stop control. Confirm upstream cancellation, no continuing job and a usable saved conversation. Confirm 15-minute run and daily model quota rejection.
 6. Attempt cross-user/cross-organisation file/session URLs and replay a workspace ticket on another host. Try fetching an arbitrary external host, metadata address and provider API directly from a Container. Only `office.internal` should succeed.
 7. Delete a file, a conversation and all workspace data. Verify missing R2 objects/history, no stale cache restoration and a fresh empty workspace. Review the hourly deletion retry if an R2 deletion was transiently unavailable.
 8. Review account and native UI at 1440, 768 and 390 pixels, keyboard navigation, reconnect state, upload failures and empty states. Exercise files near the 50 MiB limit, including simultaneous uploads, against the actual Worker memory limit. Confirm wildcard TLS on workspace hosts and absence of browser console errors.
@@ -434,7 +449,7 @@ Earlier hosted acceptance verified native workspace launch, a hosted DeepSeek ta
 
 ### Office conversation and brochure workflow
 
-The hosted persona lives in `runtime/persona.mjs`. It prioritises the latest direct user instruction (including exact-response and no-tool requests), distinguishes current capabilities from historical availability, and keeps completion messages focused on finished files. This guidance supports model behaviour; it is not a guarantee that arbitrary model outputs comply. Requalify with a failed earlier turn followed by an exact-response instruction when changing models or history adapters.
+The hosted persona lives in `runtime/persona.mjs`. It prioritises the latest direct user instruction (including exact-response and no-tool requests), distinguishes current capabilities from historical availability, and keeps completion messages focused on finished files. This guidance supports model behaviour; it is not a guarantee that arbitrary model outputs comply. Use a recorded or synthetic failed turn followed by an exact-response instruction when changing models or history adapters.
 
 The pinned Harness retry mechanism now recognises `STREAM_CLOSED`, with at most two automatic retries of the failed model step and a 1–2 second base backoff. Completed local tool results remain in the durable checkpoint; retrying the model request does not replay them. Provider-hosted read-only web tools may be requested again and still count towards usage limits. This does not automatically restart a task after container loss or bypass explicit cancellation. The `SessionRecoveryGuard` cancels a pending interrupted-stream retry when new user input arrives, preserves that input and wakes it through the loop's runtime-context path. Per-session gateway run start/end operations are serialised so an old cancelled turn cannot close the replacement run's lease.
 
@@ -513,7 +528,7 @@ Workers Builds installs npm dependencies automatically. `.node-version` and `.py
 
 The Workers Builds secret `DSH_DEPLOYMENT_SETTINGS_JSON` holds the production deployment settings, with `environment: "production"` and `preserveRemoteSecrets: true`. Keep provider and encryption secrets in the Worker, not in this build setting; preflight checks their names. `DSH_GITHUB_ACTIONS_READ_TOKEN` must be a fine-grained GitHub token scoped to this repository with Actions read access. Rotate it before expiry. The deploy entrypoint requires Workers Builds to be running the exact checkout from `release/production`, checks GitHub for a successful `Repository checks` push run on `main` for that commit, and requires the `check`, `browser`, and `runtime` jobs to have succeeded. A missing token, wrong build branch, missing or unsuccessful run, or GitHub API error blocks deployment. This also guards dashboard rebuilds that do not update the protected branch. Direct use of Wrangler or local deployment outside Workers Builds does not use this GitHub gate; the normal local deployment script still runs `npm run check`.
 
-The entrypoint writes the supplied settings to a new, owner-only temporary file and verifies the exact-commit GitHub gate. Production preflight verifies the D1 schema and remote secret names. Under one build lock, the release builds packages once, builds the Linux/amd64 image with the browser policy enabled, and runs `runtime/verify-office.py` inside it. It pushes that qualified image to the Cloudflare registry and pins both containers in the generated deployment configuration to its immutable digest. The release audits the same assets, then Wrangler uploads them and uses the prebuilt image without rebuilding packages or the image. The temporary settings file is removed on completion or a caught failure. Record the deployed Worker version and container digests, wait for both rollouts, and perform signed-in production acceptance checks. Worker health alone does not qualify either container.
+The entrypoint writes the supplied settings to a new, owner-only temporary file and verifies the exact-commit GitHub gate. Production preflight verifies the D1 schema and remote secret names. Under one build lock, the release builds packages once, builds the Linux/amd64 image with the browser policy enabled, and runs `runtime/verify-office.py` inside it. It pushes that qualified image to the Cloudflare registry and pins both containers in the generated deployment configuration to its immutable digest. The release audits the same assets, then Wrangler uploads them and uses the prebuilt image without rebuilding packages or the image. The temporary settings file is removed on completion or a caught failure. Record the deployed Worker version and container digests, wait for both rollouts, and perform read-only signed-in production checks. Worker health alone does not qualify either container.
 
 Workers Builds frontend assets use the source commit timestamp instead of wall-clock build time, so repeat builds of the same source do not change their hashes solely because of the clock. `SOURCE_DATE_EPOCH`, when supplied, takes precedence. Interactive local builds retain their actual build time.
 

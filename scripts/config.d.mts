@@ -1,4 +1,5 @@
 export const secretNames: readonly string[];
+export function withoutDeploymentSecrets(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
 
 export interface DeploymentSettings {
   environment: 'staging' | 'production';
@@ -19,6 +20,16 @@ export interface DeploymentSettings {
   appOrigin: string;
   databaseName: string;
   liveVoiceOrganisations?: string[];
+  nativeIOS?: {
+    appIdentifier: string;
+    organisations: string[];
+    appleKeyId?: string;
+    appleTeamId?: string;
+    pushKeyId?: string;
+    pushTeamId?: string;
+    pushEnvironment: 'development' | 'production';
+    invitationEmailFrom?: string;
+  };
   estateSocialVideoOrganisations: string[];
   estateSocialVideoMusic: { schemaVersion: 1; tracks: Array<Record<string, unknown>> };
   estateSocialVideoDailyGenerations: number;
@@ -33,18 +44,20 @@ export function configuration(environment?: string, outputPath?: string, release
 }>;
 export function command(args: string[], options?: Record<string, unknown>): unknown;
 export function workerRoutes(originHostname: string, settings: Pick<DeploymentSettings, 'setupOnly' | 'workspaceRoutingEnabled' | 'workspaceRouting'> & { workspaceDomain: string; zoneName: string }): Array<Record<string, unknown>>;
-export function requiredSecretNames(settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId' | 'websiteEditorAreas' | 'liveVoiceOrganisations'>): string[];
+type SecretSettings = Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId'
+  | 'microsoftClientId' | 'websiteEditorAreas' | 'liveVoiceOrganisations' | 'nativeIOS'>;
+export function requiredSecretNames(settings: SecretSettings): string[];
 export function parseRemoteSecretNames(output: string): Set<string>;
 export function remoteSecretNames(path: string): Set<string>;
 export function validateSecrets(
   values: Record<string, unknown>,
-  settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId' | 'websiteEditorAreas' | 'liveVoiceOrganisations'>,
+  settings: SecretSettings,
   preserveRemoteSecrets?: boolean,
   remoteNames?: Set<string>
 ): Record<string, string>;
 export function secrets(
   environment: string,
-  settings: Pick<DeploymentSettings, 'setupOnly' | 'modelProvider' | 'googleLoginClientId' | 'googleClientId' | 'microsoftClientId' | 'websiteEditorAreas' | 'liveVoiceOrganisations'>,
+  settings: SecretSettings,
   preserveRemoteSecrets?: boolean,
   remoteNames?: Set<string>
 ): Promise<{ path: string; values: Record<string, string> }>;

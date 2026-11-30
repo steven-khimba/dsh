@@ -39,6 +39,7 @@ final class LiveVoiceAudio {
     private var player: AVAudioPlayerNode?
     private var ringbackPlayer: AVAudioPlayer?
     private var activityPlayer: AVAudioPlayer?
+    private var activityFadeTask: Task<Void, Never>?
     private var playbackFormat: AVAudioFormat?
     private var input: AVAudioInputNode?
     private var microphoneMuted = false
@@ -57,6 +58,7 @@ final class LiveVoiceAudio {
     private var segment: String?
     private var segmentOffset = 0
     private var playbackEvidence = LiveVoicePlaybackEvidence()
+    private var greetingLatency: LiveVoiceGreetingLatencyTrace?
     private var reportedRoute: LiveVoiceOutputRoute?
 
     var isPlaying: Bool { !pending.isEmpty }
@@ -73,6 +75,16 @@ final class LiveVoiceAudio {
     func setMicrophoneMuted(_ muted: Bool) {
         microphoneMuted = muted
         input?.isVoiceProcessingInputMuted = muted
+    }
+
+    func beginGreetingLatency(_ origin: LiveVoiceGreetingLatencyOrigin) {
+        greetingLatency?.finish(.cancelled, route: outputRoute)
+        greetingLatency = LiveVoiceAudioDiagnostics.beginGreetingLatency(origin)
+    }
+
+    func cancelGreetingLatency() {
+        greetingLatency?.finish(.cancelled, route: outputRoute)
+        greetingLatency = nil
     }
 
     func startRingback(onInvalidated: @escaping @MainActor () -> Void) throws {
@@ -213,6 +225,7 @@ final class LiveVoiceAudio {
     }
 
     func stop() {
+        cancelGreetingLatency()
         resetAudio()
         microphoneMuted = false
         if ownsSession {
@@ -327,6 +340,10 @@ extension LiveVoiceAudio {
         guard generation == playbackGeneration, engine?.isRunning == true else { return }
         if let evidence = playbackEvidence.rendered(at: ProcessInfo.processInfo.systemUptime) {
             LiveVoiceAudioDiagnostics.rendered(evidence, pending: pending.count, route: outputRoute)
+            // This playback callback is a repeatable render proxy. Route, volume, and the physical environment
+            // still determine whether a person actually hears the greeting.
+            greetingLatency?.finish(.rendered, route: outputRoute)
+            greetingLatency = nil
         }
         while let buffer = pending.first, buffer.endFrame <= completedFrame {
             pendingFrames -= buffer.frameCount
@@ -408,18 +425,30 @@ extension LiveVoiceAudio {
     }
 
     func startActivitySound() {
-        guard activityPlayer == nil else { return }
+        activityFadeTask?.cancel()
+        if let activityPlayer {
+            activityPlayer.setVolume(0.18, fadeDuration: 0.08)
+            return
+        }
         guard let player = try? AVAudioPlayer(data: VoiceActivitySound.waveform) else { return }
         player.numberOfLoops = -1
-        player.volume = 0.4
+        player.volume = 0
         player.prepareToPlay()
         guard player.play() else { return }
+        player.setVolume(0.18, fadeDuration: 0.08)
         activityPlayer = player
     }
 
     func stopActivitySound() {
-        activityPlayer?.stop()
-        activityPlayer = nil
+        guard let player = activityPlayer else { return }
+        activityFadeTask?.cancel()
+        player.setVolume(0, fadeDuration: 0.075)
+        activityFadeTask = Task { [weak self, weak player] in
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled, let self, self.activityPlayer === player else { return }
+            player?.stop()
+            self.activityPlayer = nil
+        }
     }
 
     private func notifyOutputRoute() {

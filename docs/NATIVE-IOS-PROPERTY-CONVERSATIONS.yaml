@@ -1,0 +1,72 @@
+createPropertyConversation:
+  post:
+    operationId: createNativePropertyConversation
+    description: |
+      Create or recover one immutable property-bound private conversation.
+      First creation verifies the exact CRM property revision again at the
+      owner commit boundary. An exact request replay recovers the same bound
+      conversation even after a lost response; the client must separately
+      verify the reviewed revision before uploading or attaching new evidence.
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/propertyConversationRequest' }
+    responses:
+      '200': { $ref: '#/conversationReceipt' }
+      '409': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      '410': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+verifyPropertyContext:
+  post:
+    operationId: verifyNativePropertyContext
+    description: |
+      Confirm that the reviewed CRM property revision remains current before
+      a RoomPlan upload and again before its protected draft is persisted.
+      This endpoint returns no property facts and does not mutate CRM.
+    parameters:
+      - { $ref: './NATIVE-IOS-API.yaml#/components/parameters/Organisation' }
+    requestBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [expectedWorkspaceId, propertyId, expectedPropertyRevision]
+            properties:
+              expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+              propertyId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
+              expectedPropertyRevision: { type: integer, minimum: 1 }
+    responses:
+      '204': { description: The reviewed CRM property revision is still current. }
+      '409': { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+      default: { $ref: './NATIVE-IOS-API.yaml#/components/responses/Error' }
+
+propertyConversationRequest:
+  type: object
+  additionalProperties: false
+  required: [requestId, expectedWorkspaceId, propertyId, expectedPropertyRevision]
+  properties:
+    requestId: { type: string, format: uuid }
+    expectedWorkspaceId: { type: string, pattern: '^[a-f0-9]{32}$' }
+    propertyId: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
+    expectedPropertyRevision: { type: integer, minimum: 1 }
+
+conversationReceipt:
+  description: The exact durable property-bound conversation.
+  content:
+    application/json:
+      schema:
+        type: object
+        additionalProperties: false
+        required: [id, title, createdAt, eventCount, revision]
+        properties:
+          id: { type: string, pattern: '^ios-[A-Za-z0-9_-]{43}$' }
+          title: { type: string, minLength: 1, maxLength: 200 }
+          createdAt: { type: integer, minimum: 0 }
+          eventCount: { type: integer, minimum: 0, maximum: 50000 }
+          revision: { type: string }

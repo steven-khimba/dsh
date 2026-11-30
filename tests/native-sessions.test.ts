@@ -127,7 +127,7 @@ describe('native device sessions', () => {
     expect((await f.profile(bob.accessToken)).status).toBe(200);
   });
 
-  it('publishes the configured app association for the exact callback and invitation links', async () => {
+  it('publishes the configured app association for callback, invitation and conversation links', async () => {
     const f = await fixture();
     f.env.WORKSPACE_ROUTING = 'shared';
     const path = '/.well-known/apple-app-site-association';
@@ -135,12 +135,17 @@ describe('native device sessions', () => {
     f.env.NATIVE_IOS_APP_ID = 'ABCDEF1234.ie.reagent.office';
     expect(await (await f.call(path)).json()).toEqual({ applinks: { details: [{
       appIDs: ['ABCDEF1234.ie.reagent.office'], components: [
-        { '/': '/ios/auth/callback' }, { '/': '/account', '?': { invite: '?'.repeat(43) } }, { '/': '/', '?': { invite: '?'.repeat(43) } },
+        { '/': '/ios/auth/callback' }, { '/': '/ios/open/organisations/*/workspaces/*/conversations/*' },
+        { '/': '/account', '?': { invite: '?'.repeat(43) } }, { '/': '/', '?': { invite: '?'.repeat(43) } },
       ],
     }] }, webcredentials: { apps: ['ABCDEF1234.ie.reagent.office'] } });
     const callback = await f.call('/ios/auth/callback?code=private-code');
     expect(callback.status).toBe(200);
     expect(await callback.text()).toBe('Return to the Reagent app to finish signing in.');
+    const fallback = await f.call('/ios/open/organisations/org-a/workspaces/workspace-a/conversations/conversation-a');
+    expect(fallback.status).toBe(200);
+    expect(fallback.headers.get('Cache-Control')).toBe('no-store');
+    expect(await fallback.text()).toBe('Open this conversation in Reagent on your iPhone.');
   });
 
   it('applies the organisation guard to the mounted workspace and subroutes', async () => {

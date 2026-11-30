@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ActiveGreeting } from './live-voice-protocol.js';
 import { parseRealtimeVoiceEvent } from './live-voice-realtime.js';
 import { boundedBody } from './security.js';
 
@@ -25,6 +26,19 @@ const startupFailureCodes = new Map([
 ]);
 
 type StartupPhase = 'scope' | 'workspace' | 'provider_upgrade' | 'provider_configure';
+
+export function logVoiceGreeting(
+  greeting: ActiveGreeting | undefined, outcome: 'first_audio' | 'completed' | 'failed', code?: string,
+): void {
+  if (!greeting) return;
+  const attributes = {
+    outcome, elapsedMs: Date.now() - greeting.startedAt,
+    ...(greeting.firstAudioAt === undefined ? {} : { firstAudioMs: greeting.firstAudioAt - greeting.startedAt }),
+    ...(code === undefined ? {} : { code }),
+  };
+  if (outcome === 'failed') console.warn('live_voice_greeting_status', attributes);
+  else console.info('live_voice_greeting_status', attributes);
+}
 
 class LiveVoiceProviderUpgradeError extends Error {
   constructor(readonly status: number, readonly code: string) {

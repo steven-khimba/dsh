@@ -12,16 +12,18 @@ interface VoiceView {
 }
 
 interface LiveVoiceServerEvent {
-  type: 'ready' | 'transcript' | 'thinking' | 'reply' | 'speaking' | 'idle' | 'draining' | 'done' | 'error';
+  type: 'ready' | 'transcript' | 'thinking' | 'working' | 'reply' | 'speaking' | 'idle' | 'draining' | 'done' | 'error';
   text?: string;
   final?: boolean;
   playbackTiming?: boolean;
   playbackSegment?: string;
   handoffs?: readonly LiveVoiceHandoff[];
+  workspacePending?: boolean;
+  activitySound?: boolean;
 }
 
 const SERVER_EVENTS = new Set<LiveVoiceServerEvent['type']>([
-  'ready', 'transcript', 'thinking', 'reply', 'speaking', 'idle', 'draining', 'done', 'error',
+  'ready', 'transcript', 'thinking', 'working', 'reply', 'speaking', 'idle', 'draining', 'done', 'error',
 ]);
 
 const initialView = (): VoiceView => ({ phase: 'idle', status: '', handoffs: [] });
@@ -34,7 +36,7 @@ export function parseLiveVoiceServerEvent(value: unknown): LiveVoiceServerEvent 
     || typeof value.type !== 'string' || !SERVER_EVENTS.has(value.type as LiveVoiceServerEvent['type'])) return undefined;
   const input = value as {
     type: LiveVoiceServerEvent['type']; text?: unknown; final?: unknown; playbackTiming?: unknown;
-    playbackSegment?: unknown; handoffs?: unknown;
+    playbackSegment?: unknown; handoffs?: unknown; workspacePending?: unknown; activitySound?: unknown;
   };
   if (input.text !== undefined && (typeof input.text !== 'string' || input.text.length > 24_000)) return undefined;
   if (input.playbackSegment !== undefined
@@ -48,6 +50,8 @@ export function parseLiveVoiceServerEvent(value: unknown): LiveVoiceServerEvent 
     ...(typeof input.final === 'boolean' ? { final: input.final } : {}),
     ...(typeof input.playbackTiming === 'boolean' ? { playbackTiming: input.playbackTiming } : {}),
     ...(typeof input.playbackSegment === 'string' ? { playbackSegment: input.playbackSegment } : {}),
+    ...(typeof input.workspacePending === 'boolean' ? { workspacePending: input.workspacePending } : {}),
+    ...(typeof input.activitySound === 'boolean' ? { activitySound: input.activitySound } : {}),
     ...(handoffs === undefined ? {} : { handoffs }),
   };
 }
@@ -247,6 +251,7 @@ export function createComposerLiveVoice(
         if (viewRef.current.phase === 'draining') {
           setView(current => ({ ...current, status: serverError.current! }));
         } else {
+          audio.current?.stopActivitySound();
           audio.current?.stopPlayback();
           acceptAudio.current = false;
           setView(current => ({ ...current, phase: 'listening', status: serverError.current! }));
@@ -266,14 +271,19 @@ export function createComposerLiveVoice(
         if (event.final) setView({ ...current, phase: 'working', status: 'Working…', handoffs: [] });
       } else if (event.type === 'thinking') {
         setView({ ...current, phase: 'working', status: 'Working…', handoffs });
+      } else if (event.type === 'working') {
+        if (event.activitySound === true) audio.current?.startActivitySound();
+        else if (event.activitySound === false || event.workspacePending === false) audio.current?.stopActivitySound();
       } else if (event.type === 'reply') {
         // A background handoff can arrive while a newer reply is speaking.
         setView({ ...current, handoffs });
       } else if (event.type === 'speaking') {
+        audio.current?.stopActivitySound();
         audio.current?.beginPlaybackSegment(event.playbackSegment);
         acceptAudio.current = true;
         setView({ ...current, phase: 'speaking', status: 'Reagent is speaking', handoffs });
       } else if (event.type === 'idle') {
+        audio.current?.stopActivitySound();
         serverError.current = undefined;
         acceptAudio.current = false;
         setView({ ...current, phase: 'listening', status: 'Listening', handoffs });
@@ -315,6 +325,7 @@ export function createComposerLiveVoice(
         speechStarted: () => {
           if (!serverReady || generation.current !== activeGeneration) return;
           const phase = viewRef.current.phase;
+          media.stopActivitySound();
           if (viewRef.current.phase !== 'draining') {
             setView({ ...viewRef.current, handoffs: [] });
           }

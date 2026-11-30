@@ -49,7 +49,7 @@ describe('OpenAI turn detection in native live voice', () => {
       .toEqual({ ...start, serverTurns: true });
     expect(parseLiveVoiceClientEvent(JSON.stringify({ ...start, serverTurns: false }))).toBeUndefined();
     const { events, provider } = await connected();
-    expect(events()).toContainEqual({ type: 'ready', playbackTiming: true, serverTurns: true });
+    expect(events()).toContainEqual({ type: 'ready', playbackTiming: true, serverTurns: true, microphoneStatus: true });
     expect(provider.messages()[0]).toMatchObject({
       type: 'session.update',
       session: { audio: { input: { turn_detection: {
@@ -58,14 +58,34 @@ describe('OpenAI turn detection in native live voice', () => {
     });
   });
 
+  it('sends mute transitions as OpenAI session context without requesting a response', async () => {
+    const { command, events, provider } = await connected();
+    const original = provider.messages()[0].session.instructions;
+    await command({ type: 'microphone_status', muted: true });
+    await command({ type: 'microphone_status', muted: true });
+    const update = provider.messages()[1];
+    expect(update).toMatchObject({ type: 'session.update', session: { type: 'realtime' } });
+    expect(update.session.instructions).toContain(original);
+    expect(update.session.instructions).toContain('microphone is muted');
+    provider.emit('error', { error: { event_id: update.event_id, code: 'invalid_value' } });
+    await command({ type: 'microphone_status', muted: false });
+    const messages = provider.messages();
+    expect(messages.map(event => event.type)).toEqual(['session.update', 'session.update', 'session.update']);
+    expect(messages[2].session).toEqual({ type: 'realtime', instructions: original });
+    expect(events().map(event => event.type)).toEqual(['ready']);
+    expect(provider.close).not.toHaveBeenCalled();
+  });
+
   it.each([
     { native: true, requestProviderTurns: false },
     { native: false, requestProviderTurns: false },
     { native: false, requestProviderTurns: true },
   ])('retains manual detection for legacy iOS and browser calls (%j)', async opts => {
-    const { events, provider } = await connected(opts);
+    const { command, events, provider } = await connected(opts);
     expect(events()).toContainEqual({ type: 'ready', playbackTiming: true });
     expect(provider.messages()[0]).toMatchObject({ session: { audio: { input: { turn_detection: null } } } });
+    await command({ type: 'microphone_status', muted: true });
+    expect(provider.messages()).toHaveLength(1);
   });
 
   it.each([

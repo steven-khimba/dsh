@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import type { VoiceChatHistoryRequest, VoiceChatHistoryResult } from './live-voice-chat-history.js';
 import { voiceValuationAnswer, type VoiceValuationAnswer, type VoiceValuationIntake, type VoiceValuationJob } from './live-voice-valuation-job.js';
 import type { LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
+import type { LiveVoiceToolWait } from './live-voice-tool-wait.js';
 import type { RuntimeReply, workspaceProgress } from './live-voice-workspace-updates.js';
 import type { Env } from './types.js';
 
@@ -37,6 +39,7 @@ const clientEvent = z.discriminatedUnion('type', [
     valuationJobs: z.literal(true).optional(),
   }).strict(),
   z.object({ type: z.literal('commit') }).strict(),
+  z.strictObject({ type: z.literal('microphone_status'), muted: z.boolean() }),
   z.object({
     type: z.literal('interrupt'), playedMs: z.number().int().min(0).max(120_000).optional(),
     beforePlayback: z.literal(true).optional(), playbackSegment: z.uuid().optional(),
@@ -64,9 +67,11 @@ export type LiveVoiceEvent = {
   text?: string;
   playbackTiming?: true;
   serverTurns?: true;
+  microphoneStatus?: true;
   playbackSegment?: string;
   handoffs?: RuntimeReply['handoffs'];
   workspacePending?: boolean;
+  activitySound?: boolean;
 } | { type: 'address_review'; addressReview: AddressReview }
   | { type: 'valuation_job'; valuationJob: VoiceValuationJob }
   | { type: 'valuation_answer_result'; conversationId: string; batchId: string; accepted: boolean; message?: string };
@@ -74,6 +79,7 @@ export type LiveVoiceEvent = {
 export interface LiveVoiceRuntime {
   start(input: { voiceId: string; workspaceId: string; organisationId: string; sourceSessionId?: string }): Promise<void | 'daily-limit'>;
   turn(input: { voiceId: string; turnId: string; text: string }): Promise<RuntimeReply>;
+  chatHistory?(input: { voiceId: string; request: VoiceChatHistoryRequest }): Promise<VoiceChatHistoryResult>;
   progress?(input: { voiceId: string; turnId: string }): Promise<z.infer<typeof workspaceProgress>>;
   startValuation?(input: { voiceId: string; turnId: string; intake: VoiceValuationIntake }): Promise<VoiceValuationJob>;
   valuationStatus?(input: { voiceId: string; conversationId: string }): Promise<VoiceValuationJob>;
@@ -165,8 +171,10 @@ export type ActiveTurn = AcceptedTurn & {
   responseStartedAt?: number;
   watchdogRefreshedAt?: number;
   toolPending?: boolean;
+  workspaceWait?: LiveVoiceToolWait;
   addressLookup?: AbortController;
-  toolRoute?: 'navigation' | 'workspace';
+  toolRoute?: 'navigation' | 'workspace' | 'history';
+  historyContextStart?: number;
   toolCallId?: string;
   toolWork?: Promise<void>;
   toolStartedAt?: number;
@@ -179,5 +187,5 @@ export type ActiveTurn = AcceptedTurn & {
   continuation?: boolean;
   items: string[];
 };
-export type TurnOutcome = 'completed' | 'interrupted' | 'failed' | 'closed' | 'timed-out';
+export type TurnOutcome = 'completed' | 'backgrounded' | 'interrupted' | 'failed' | 'closed' | 'timed-out';
 export type VoiceEndTrigger = 'client_end' | 'client_disconnected' | 'provider_disconnected' | 'idle_limit' | 'time_limit' | 'audio_limit' | 'assistant_hang_up';

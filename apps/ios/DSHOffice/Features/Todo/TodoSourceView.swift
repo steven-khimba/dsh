@@ -50,7 +50,11 @@ struct TodoSourceView: View {
     @ViewBuilder
     private func sourceBody(_ content: TodoSourceContent) -> some View {
         switch content {
-        case let .property(property): PropertyFactsView(property: property)
+        case let .property(property):
+            PropertyFactsView(
+                property: property, workModel: context.workModel,
+                roomPlanUploader: context.properties as? any RoomPlanEvidenceUploading
+            )
         case let .person(detail): PartyFactsView(detail: detail)
         case let .calendar(event): TodoLinkedEventView(event: event)
         case let .message(message):
@@ -61,7 +65,7 @@ struct TodoSourceView: View {
         case let .file(presentation):
             DocumentPresentationView(presentation: presentation).navigationTitle(presentation.filename)
         case let .ownedRecord(detail):
-            TodoOwnedRecordView(detail: detail, properties: context.properties)
+            TodoOwnedRecordView(detail: detail, properties: context.properties, workModel: context.workModel)
         }
     }
 }
@@ -69,6 +73,7 @@ struct TodoSourceView: View {
 private struct TodoOwnedRecordView: View {
     let detail: TodoOwnedSourceDetail
     let properties: (any PropertyServing)?
+    let workModel: WorkModel?
 
     var body: some View {
         switch detail {
@@ -106,7 +111,11 @@ private struct TodoOwnedRecordView: View {
         if let properties {
             Section {
                 NavigationLink("Open property") {
-                    PropertyDetailView(model: PropertyDetailModel(id: id, repository: properties))
+                    PropertyDetailView(
+                        model: PropertyDetailModel(id: id, repository: properties),
+                        workModel: workModel,
+                        roomPlanUploader: properties as? any RoomPlanEvidenceUploading
+                    )
                 }
             }
         }

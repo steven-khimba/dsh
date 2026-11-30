@@ -3,14 +3,36 @@ import XCTest
 
 private actor TodayStub: TodayServing {
     enum Failure: Error { case expected }
-    let failingSection: TodaySection?
+    private var failingSection: TodaySection?
+    private var apiFailure: APIClientError?
+    private var delaysWork = false
+    private var workDelayStarted = false
+    private var workDelayWaiter: CheckedContinuation<Void, Never>?
 
     init(failingSection: TodaySection? = nil) {
         self.failingSection = failingSection
     }
 
+    func fail(_ section: TodaySection?, error: APIClientError? = nil) {
+        failingSection = section
+        apiFailure = error
+    }
+
+    func delayWork(_ enabled: Bool) {
+        delaysWork = enabled
+        workDelayStarted = false
+    }
+
+    func waitUntilWorkDelayStarted() async {
+        if workDelayStarted { return }
+        await withCheckedContinuation { workDelayWaiter = $0 }
+    }
+
     func attention() async throws -> TodayAttentionResponse {
-        if failingSection == .attention { throw Failure.expected }
+        if failingSection == .attention {
+            if let apiFailure { throw apiFailure }
+            throw Failure.expected
+        }
         return TodayAttentionResponse(
             section: "attention",
             items: [.init(propertyId: "property-1", address: "1 Main Street", action: "Review", stage: .details)],
@@ -21,7 +43,16 @@ private actor TodayStub: TodayServing {
     }
 
     func work() async throws -> TodayWorkResponse {
-        if failingSection == .work { throw Failure.expected }
+        if delaysWork {
+            workDelayStarted = true
+            workDelayWaiter?.resume()
+            workDelayWaiter = nil
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        if failingSection == .work {
+            if let apiFailure { throw apiFailure }
+            throw Failure.expected
+        }
         return TodayWorkResponse(
             section: "work",
             items: [],
@@ -73,5 +104,117 @@ final class TodayModelTests: XCTestCase {
         if case .loaded = model.schedule {} else {
             XCTFail("Schedule should load")
         }
+    }
+
+    @MainActor
+    func testRefreshFailureRetainsPreviouslyAuthorisedContent() async {
+        let repository = TodayStub()
+        let model = TodayModel(repository: repository)
+        await model.loadWork()
+        await repository.fail(.work)
+
+        await model.loadWork()
+
+        XCTAssertEqual(model.work.value?.section, "work")
+        XCTAssertNotNil(model.work.refreshFailure)
+        XCTAssertFalse(model.work.isRefreshing)
+    }
+
+    @MainActor
+    func testAuthorityRefreshFailureClearsPreviouslyLoadedContent() async {
+        let repository = TodayStub()
+        let model = TodayModel(repository: repository)
+        await model.loadWork()
+        await repository.fail(.work, error: .organisationMismatch(expected: "org-a", received: "org-b"))
+
+        await model.loadWork()
+
+        XCTAssertNil(model.work.value)
+        if case .failed = model.work {} else { XCTFail("Authority failure must clear cached content") }
+    }
+
+    @MainActor
+    func testGatewayAuthorityStatusesClearPreviouslyLoadedContent() async {
+        for status in [401, 403, 409] {
+            let repository = TodayStub()
+            let model = TodayModel(repository: repository)
+            await model.loadWork()
+            await repository.fail(.work, error: .http(status: status))
+
+            await model.loadWork()
+
+            XCTAssertNil(model.work.value, "Status \(status) must clear cached content")
+            if case .failed = model.work {} else {
+                XCTFail("Status \(status) must fail closed")
+            }
+        }
+    }
+
+    @MainActor
+    func testCrmUpstreamFailureClearsPropertyAttentionPreview() async {
+        let repository = TodayStub()
+        let model = TodayModel(repository: repository)
+        await model.loadAttention()
+        await repository.fail(.attention, error: .http(status: 503))
+
+        await model.loadAttention()
+
+        XCTAssertNil(model.attention.value)
+        if case .failed = model.attention {} else { XCTFail("CRM failure must clear the derived preview") }
+    }
+
+    @MainActor
+    func testCancellationRestoresContentWhenRepositoryReturnsSuccessfully() async {
+        let repository = TodayStub()
+        let model = TodayModel(repository: repository)
+        await model.loadWork()
+        await repository.delayWork(true)
+
+        let refresh = Task { await model.loadWork() }
+        await repository.waitUntilWorkDelayStarted()
+        refresh.cancel()
+        await refresh.value
+
+        XCTAssertEqual(model.work.value?.section, "work")
+        XCTAssertFalse(model.work.isRefreshing)
+        XCTAssertNil(model.work.refreshFailure)
+    }
+
+    @MainActor
+    func testCancelledRetryPreservesStaleWarning() async {
+        let repository = TodayStub()
+        let model = TodayModel(repository: repository)
+        await model.loadWork()
+        await repository.fail(.work)
+        await model.loadWork()
+        let warning = model.work.refreshFailure
+        await repository.fail(nil)
+        await repository.delayWork(true)
+
+        let refresh = Task { await model.loadWork() }
+        await repository.waitUntilWorkDelayStarted()
+        refresh.cancel()
+        await refresh.value
+
+        XCTAssertNotNil(warning)
+        XCTAssertEqual(model.work.refreshFailure, warning)
+        XCTAssertFalse(model.work.isRefreshing)
+    }
+
+    @MainActor
+    func testCancellationDoesNotOverrideAuthorityFailure() async {
+        let repository = TodayStub()
+        let model = TodayModel(repository: repository)
+        await model.loadWork()
+        await repository.fail(.work, error: .http(status: 403))
+        await repository.delayWork(true)
+
+        let refresh = Task { await model.loadWork() }
+        await repository.waitUntilWorkDelayStarted()
+        refresh.cancel()
+        await refresh.value
+
+        XCTAssertNil(model.work.value)
+        if case .failed = model.work {} else { XCTFail("Authority failure must clear previous content") }
     }
 }

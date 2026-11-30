@@ -30,6 +30,7 @@ struct WorkView: View {
             } else {
                 List {
                     pendingCreation
+                    pendingPropertyConversations
                     pendingDeletions
                     pendingRenames
                     Section {
@@ -262,6 +263,28 @@ private extension WorkView {
                         .disabled(model.isLoading || model.isMutatingConversation)
                     }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pendingPropertyConversations: some View {
+        if !model.pendingPropertyConversations.isEmpty {
+            Section {
+                ForEach(model.pendingPropertyConversations) { creation in
+                    Button {
+                        model.offerCreationRetry(creation)
+                    } label: {
+                        Label("Recover property conversation", systemImage: "arrow.clockwise")
+                            .frame(minHeight: OfficeTheme.minimumTarget)
+                    }
+                    .disabled(model.isLoading || model.isMutatingConversation)
+                    .accessibilityIdentifier("work.propertyConversation.recover.\(creation.id)")
+                }
+            } header: {
+                Text("Pending property conversations")
+            } footer: {
+                Text("If you already saved the room scan, you can recover a copy from Files.")
             }
         }
     }

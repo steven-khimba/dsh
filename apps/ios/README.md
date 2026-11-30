@@ -69,3 +69,35 @@ documents the versioned endpoints.
    wait for processing and confirm the build appears for the intended internal
    TestFlight group. Verify installation and sign-in from TestFlight before
    treating the release as complete. [Apple build upload](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
+
+## Physical iPhone checks
+
+Use the signed-in build for account access, navigation and RoomPlan checks.
+Validate valuation status, follow-up questions, Live Activity UI and voice
+controls using the local fixtures. Keep paid requests out of TestFlight
+qualification and other [release gates](../../docs/OPERATIONS.md#release-acceptance).
+
+On a LiDAR-equipped iPhone, open a property and choose **Scan room**. Check
+camera permission, cancel and retry, then compare the review measurements with
+independently measured room dimensions before saving evidence.
+
+### Optional live diagnostics
+
+The following checks require a separately requested live diagnostic and are
+disabled as release requirements.
+
+- Use a signed build whose push entitlement matches the gateway APNs environment.
+  Start a valuation from a call, tap **Track on Lock Screen**, end the call and
+  lock the phone. Verify status updates with the app in the background and tap
+  the activity to reopen the same conversation. Repeat for a run that needs
+  input. After hang-up, use **Open in Reagent web** in the conversation menu
+  to answer structured valuation questions. Verify that switching agency or
+  signing out dismisses the activity.
+  [Gateway configuration](../../docs/OPERATIONS.md#live-voice-pilot)
+- Profile a Release build with Instruments Points of Interest and filter for
+  `VoiceGreetingLatency`. Run calls on the speaker, receiver and Bluetooth, then
+  repeat with an interruption and a Wi-Fi-to-cellular handover. Compare rendered
+  and cancelled attempts. The rendered milestone fires after the entire first
+  player buffer has played; it is not a first-sample measurement, so compare
+  runs only with controlled buffer sizes. Listen on the device to verify the
+  greeting itself.

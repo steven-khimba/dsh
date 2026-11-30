@@ -10,6 +10,8 @@ async function prepareLiveVoiceBrowser(page: Page): Promise<void> {
       socketUrls: [] as string[],
       workletUrls: [] as string[],
       playbackStops: 0,
+      activityStarts: 0,
+      activityStops: 0,
       throwSocket: false,
       delayMicrophone: false,
       microphoneError: false,
@@ -63,7 +65,30 @@ async function prepareLiveVoiceBrowser(page: Page): Promise<void> {
       async close() {}
       createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
       createBuffer(_channels: number, length: number) { return { duration: 1, getChannelData: () => new Float32Array(length) }; }
-      createBufferSource() { return Object.assign(new EventTarget(), { connect() {}, start() {}, stop() { proof.playbackStops += 1; } }); }
+      createBufferSource() {
+        const node = Object.assign(new EventTarget(), {
+          buffer: undefined as AudioBuffer | undefined,
+          loop: false,
+          connect() {},
+          start() { if (node.loop) proof.activityStarts += 1; },
+          stop() {
+            if (node.loop) proof.activityStops += 1;
+            else proof.playbackStops += 1;
+          },
+        });
+        return node;
+      }
+      createGain() {
+        return {
+          connect() {},
+          gain: {
+            value: 1,
+            cancelScheduledValues() {},
+            setValueAtTime(value: number) { this.value = value; },
+            linearRampToValueAtTime(value: number) { this.value = value; },
+          },
+        };
+      }
     }
     class ProofWorkletNode {
       port = { onmessage: null as ((event: MessageEvent<Float32Array>) => void) | null };
@@ -75,6 +100,61 @@ async function prepareLiveVoiceBrowser(page: Page): Promise<void> {
     Object.defineProperty(window, 'AudioWorkletNode', { configurable: true, value: ProofWorkletNode });
   });
 }
+
+test('workspace activity sound follows explicit control without clobbering a newer voice phase', async ({ page }) => {
+  await prepareLiveVoiceBrowser(page);
+  await page.goto('/live-voice-proof');
+  await page.getByRole('button', { name: 'Start live voice' }).click();
+  await page.evaluate(() => {
+    const socket = (window as unknown as { __liveVoiceProof: {
+      sockets: Array<{ open(): void; message(value: unknown): void }>;
+    } }).__liveVoiceProof.sockets[0];
+    socket?.open();
+    socket?.message({ type: 'ready', playbackTiming: true });
+  });
+  await expect.poll(() => page.evaluate(() => (window as unknown as {
+    __liveVoiceProof: { microphoneRequests: number };
+  }).__liveVoiceProof.microphoneRequests)).toBe(1);
+
+  await page.evaluate(() => {
+    const socket = (window as unknown as { __liveVoiceProof: {
+      sockets: Array<{ message(value: unknown): void }>;
+    } }).__liveVoiceProof.sockets[0];
+    socket?.message({ type: 'thinking' });
+    socket?.message({ type: 'working', workspacePending: false, activitySound: false });
+    socket?.message({ type: 'working', workspacePending: true, activitySound: true });
+  });
+  await expect(page.getByText('Working…')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as unknown as {
+    __liveVoiceProof: { activityStarts: number };
+  }).__liveVoiceProof.activityStarts)).toBe(1);
+
+  await page.evaluate(() => (window as unknown as {
+    __liveVoiceProof: { sendMicrophone?: (samples: Float32Array) => void };
+  }).__liveVoiceProof.sendMicrophone?.(new Float32Array(4_096).fill(0.1)));
+  await expect.poll(() => page.evaluate(() => (window as unknown as {
+    __liveVoiceProof: { activityStops: number };
+  }).__liveVoiceProof.activityStops)).toBe(1);
+  await expect(page.getByText('Working…')).toBeVisible();
+
+  await page.evaluate(() => {
+    const socket = (window as unknown as { __liveVoiceProof: {
+      sockets: Array<{ message(value: unknown): void; binary(): void }>;
+    } }).__liveVoiceProof.sockets[0];
+    socket?.message({ type: 'speaking', playbackSegment: 'newer-reply' });
+    socket?.binary();
+    socket?.message({ type: 'working', workspacePending: false, activitySound: false });
+  });
+  await expect(page.getByText('Reagent is speaking')).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as {
+    __liveVoiceProof: { activityStarts: number; activityStops: number };
+  }).__liveVoiceProof)).toMatchObject({ activityStarts: 1, activityStops: 1 });
+
+  await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
+    sockets: Array<{ message(value: unknown): void }>;
+  } }).__liveVoiceProof.sockets[0]?.message({ type: 'done' }));
+  await expect(page.getByRole('button', { name: 'Start live voice' })).toBeVisible();
+});
 
 test('live voice waits for ready, cancels connecting, and separates End from Stop', async ({ page }) => {
   await prepareLiveVoiceBrowser(page);

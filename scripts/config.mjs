@@ -3,7 +3,11 @@ import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { z } from 'zod';
 import { parseEncryptionKeyRing } from '../shared/encryption-keys.mjs';
-export const secretNames = ['TOKEN_ENCRYPTION_KEYS','GOOGLE_LOGIN_CLIENT_SECRET','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_SECRET','DEEPSEEK_API_KEY','OPENROUTER_API_KEY','DEEPGRAM_API_KEY','ELEVENLABS_API_KEY','LIVE_VOICE_OPENAI_API_KEY','WEBSITE_EDITOR_CLIENTS','APPLE_LOGIN_PRIVATE_KEY'];
+export const secretNames = ['TOKEN_ENCRYPTION_KEYS','GOOGLE_LOGIN_CLIENT_SECRET','GOOGLE_CLIENT_SECRET','MICROSOFT_CLIENT_SECRET','DEEPSEEK_API_KEY','OPENROUTER_API_KEY','DEEPGRAM_API_KEY','ELEVENLABS_API_KEY','LIVE_VOICE_OPENAI_API_KEY','WEBSITE_EDITOR_CLIENTS','APPLE_LOGIN_PRIVATE_KEY','APPLE_PUSH_PRIVATE_KEY'];
+/** @param {NodeJS.ProcessEnv} env */
+export function withoutDeploymentSecrets(env) {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !secretNames.includes(name)));
+}
 const hostname = z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/);
 const bucketName = z.string().regex(/^[a-z][a-z0-9-]+$/);
 const optionalBucketName = z.union([bucketName, z.literal('')]).default('');
@@ -39,6 +43,9 @@ const nativeIOS = z.strictObject({
   organisations: z.array(organisationId).max(100).default([]),
   appleKeyId: z.string().regex(/^[A-Z0-9]{10}$/u).optional(),
   appleTeamId: z.string().regex(/^[A-Z0-9]{10}$/u).optional(),
+  pushKeyId: z.string().regex(/^[A-Z0-9]{10}$/u).optional(),
+  pushTeamId: z.string().regex(/^[A-Z0-9]{10}$/u).optional(),
+  pushEnvironment: z.enum(['development','production']).default('production'),
   invitationEmailFrom: z.email().max(254).optional(),
 });
 const settingsSchema = z.object({ environment:z.enum(['staging','production']),cloudflareAccountId:z.string().regex(/^[a-f0-9]{32}$/),zoneName:hostname,appOrigin:z.url(),legacyAppOrigin:z.url().optional(),workspaceDomain:hostname,workspaceRouting:z.enum(['subdomain','shared']).default('subdomain'),databaseId:z.uuid(),databaseName:z.string().regex(/^[a-z][a-z0-9-]+$/),bucketName,bucketJurisdiction:z.enum(['default','eu','fedramp']).default('default'),traceBucketName:optionalBucketName,traceBucketJurisdiction:z.enum(['eu','fedramp']).default('eu'),googleLoginClientId:z.string().default(''),googleClientId:z.string().default(''),microsoftClientId:z.string().default(''),microsoftTenant:z.string().default('organizations'),modelProvider:z.enum(['deepseek','openrouter']).default('deepseek'),deepseekModel:z.string().min(1).default('deepseek-flash'),openrouterModel:z.string().min(1).default('deepseek/deepseek-v4.1-flash-1017'),websitePublicOrigins,websiteEditorAreas,websiteEditorPaused:z.boolean().default(false),websiteMediaMaxStorageBytes:z.number().int().positive().max(1024*1024*1024*1024).optional(),estateGuidedOrganisations:z.array(organisationId).default([]),estateVoiceDailyMinutes:z.number().int().positive().max(1440).default(120),liveVoiceOrganisations:z.array(organisationId).max(100).default([]),nativeIOS:nativeIOS.optional(),estateSocialVideoOrganisations:z.array(organisationId).default([]),estateSocialVideoMusic:socialVideoMusicCatalogue,estateSocialVideoDailyGenerations:z.number().int().min(1).max(1000).default(10),estateSocialVideoDailyNarrationCharacters:z.number().int().min(1000).max(1_000_000).default(50_000),estateMaxInstances:z.number().int().min(1).max(100).default(3),maxInstances:z.number().int().min(1).max(100).default(10),setupOnly:z.boolean().default(false),workspaceRoutingEnabled:z.boolean().default(false),preserveRemoteSecrets:z.boolean().default(false) }).strict().superRefine((settings,context)=>{
@@ -60,6 +67,7 @@ export function requiredSecretNames(settings) {
   if(Object.keys(settings.websiteEditorAreas??{}).length)required.push('WEBSITE_EDITOR_CLIENTS');
   if(settings.liveVoiceOrganisations?.length)required.push('LIVE_VOICE_OPENAI_API_KEY');
   if(settings.nativeIOS?.appleKeyId && settings.nativeIOS.organisations.length)required.push('APPLE_LOGIN_PRIVATE_KEY');
+  if(settings.nativeIOS?.pushKeyId && settings.nativeIOS.organisations.length)required.push('APPLE_PUSH_PRIVATE_KEY');
   return required;
 }
 /** @param {string} originHostname @param {DeploymentSettings} settings */
@@ -103,13 +111,19 @@ export async function configuration(environment = 'staging', outputPath, release
   config.vars = { ...config.vars, ENVIRONMENT:environment,APP_ORIGIN:settings.appOrigin,WORKSPACE_DOMAIN:settings.workspaceDomain,WORKSPACE_ROUTING:settings.workspaceRouting,GOOGLE_LOGIN_CLIENT_ID:settings.googleLoginClientId,GOOGLE_CLIENT_ID:settings.googleClientId,MICROSOFT_CLIENT_ID:settings.microsoftClientId,MICROSOFT_TENANT:settings.microsoftTenant,MODEL_PROVIDER:settings.modelProvider,DEEPSEEK_MODEL:settings.deepseekModel,OPENROUTER_MODEL:settings.openrouterModel,SETUP_ONLY:String(settings.setupOnly),WEBSITE_PUBLIC_ORIGINS:JSON.stringify(settings.websitePublicOrigins ?? {}),WEBSITE_EDITOR_AREAS:JSON.stringify(settings.websiteEditorAreas),WEBSITE_EDITOR_PAUSED:String(settings.websiteEditorPaused),ESTATE_GUIDED_ORGANISATIONS:settings.estateGuidedOrganisations.join(','),ESTATE_VOICE_DAILY_MINUTES:String(settings.estateVoiceDailyMinutes),ESTATE_SOCIAL_VIDEO_ORGS:settings.estateSocialVideoOrganisations.join(','),ESTATE_SOCIAL_VIDEO_MUSIC:JSON.stringify(settings.estateSocialVideoMusic),ESTATE_SOCIAL_VIDEO_DAILY_GENERATIONS:String(settings.estateSocialVideoDailyGenerations),ESTATE_SOCIAL_VIDEO_DAILY_NARRATION_CHARACTERS:String(settings.estateSocialVideoDailyNarrationCharacters) };
   config.vars.LIVE_VOICE_ORGANISATIONS = settings.liveVoiceOrganisations.join(',');
   if (settings.nativeIOS) {
-    const { appIdentifier, organisations, appleKeyId, appleTeamId, invitationEmailFrom } = settings.nativeIOS;
+    const { appIdentifier, organisations, appleKeyId, appleTeamId, pushKeyId, pushTeamId,
+      pushEnvironment, invitationEmailFrom } = settings.nativeIOS;
     config.vars.NATIVE_IOS_APP_ID = appIdentifier;
     config.vars.NATIVE_IOS_ORGANISATIONS = organisations.join(',');
     if (appleKeyId) {
       config.vars.APPLE_LOGIN_TEAM_ID = appleTeamId ?? appIdentifier.slice(0, 10);
       config.vars.APPLE_LOGIN_CLIENT_ID = appIdentifier.slice(11);
       config.vars.APPLE_LOGIN_KEY_ID = appleKeyId;
+    }
+    if (pushKeyId) {
+      config.vars.APPLE_PUSH_TEAM_ID = pushTeamId ?? appIdentifier.slice(0, 10);
+      config.vars.APPLE_PUSH_KEY_ID = pushKeyId;
+      config.vars.APPLE_PUSH_ENVIRONMENT = pushEnvironment;
     }
     if (invitationEmailFrom && appleKeyId && organisations.length && !settings.setupOnly) {
       config.vars.INVITATION_EMAIL_FROM = invitationEmailFrom;

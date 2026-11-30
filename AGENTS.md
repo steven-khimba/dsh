@@ -43,3 +43,11 @@ service. Extend that owner instead of creating a second editable master.
   duplicate navigation.
 - Run `npm run check` before release. It includes the ownership guard and its
   mutation tests; the deployment script runs the same checks.
+
+## Test gates and provider costs
+
+Use deterministic fixtures for model, voice, vision and other metered-provider
+behaviour in CI, local checks and release acceptance. Do not submit test prompts
+or start provider-backed jobs against staging or production. Keep provider
+credentials out of test fixtures. Live diagnostics that incur provider costs
+require a separate, explicit request and never gate a release.

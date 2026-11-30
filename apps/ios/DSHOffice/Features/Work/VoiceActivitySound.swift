@@ -5,7 +5,7 @@ enum VoiceActivitySound {
 
     private static func makeWaveform() -> Data {
         let sampleRate = UInt32(24_000)
-        let sampleCount = Int(sampleRate) * 4
+        let sampleCount = Int(sampleRate) * 8
         let bytesPerFrame = UInt32(MemoryLayout<Int16>.size)
         let payloadBytes = UInt32(sampleCount) * bytesPerFrame
         var waveform = Data("RIFF".utf8)
@@ -21,13 +21,22 @@ enum VoiceActivitySound {
         waveform.append(contentsOf: "data".utf8)
         append(payloadBytes, to: &waveform)
 
-        var noise = UInt32(0x7265_6167)
+        // A small, quiet electric-piano phrase. Keeping the source inline avoids an
+        // asset download during a live call and makes the loop safe to use offline.
+        let notes = [293.66, 369.99, 440.0, 369.99, 329.63, 392.0, 493.88, 392.0,
+                     261.63, 329.63, 392.0, 329.63, 293.66, 349.23, 440.0, 349.23]
+        let stepSeconds = 0.5
         for index in 0..<sampleCount {
-            noise = 1_664_525 &* noise &+ 1_013_904_223
-            let air = Int32(Int16(bitPattern: UInt16(truncatingIfNeeded: noise >> 16))) / 256
-            let clickPosition = index % Int(sampleRate)
-            let click = clickPosition < 500 ? Int32(sin(Double(clickPosition) * 0.16) * 600) : 0
-            append(Int16(clamping: air + click), to: &waveform)
+            let time = Double(index) / Double(sampleRate)
+            let step = min(notes.count - 1, Int(time / stepSeconds))
+            let elapsed = time.truncatingRemainder(dividingBy: stepSeconds)
+            let envelope = min(1, elapsed / 0.025) * exp(-4.8 * elapsed)
+            let frequency = notes[step]
+            let melody = sin(2 * .pi * frequency * elapsed)
+                + 0.32 * sin(4 * .pi * frequency * elapsed)
+                + 0.08 * sin(6 * .pi * frequency * elapsed)
+            let harmony = sin(2 * .pi * (frequency / 2) * time) * 0.12
+            append(Int16(clamping: Int32((melody * envelope * 2_000 + harmony * 150).rounded())), to: &waveform)
         }
         return waveform
     }

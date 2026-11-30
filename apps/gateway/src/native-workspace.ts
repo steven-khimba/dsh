@@ -7,6 +7,9 @@ import { nativeError } from './native-errors.js';
 import { nativeForkBody } from './native-conversation-fork.js';
 import { nativeLiveVoiceRoute } from './native-live-voice.js';
 import { nativeCreateBody } from './native-conversation-create.js';
+import {
+  nativePropertyContextVerificationBody, nativePropertyConversationBody,
+} from './native-property-conversation.js';
 import { nativeRenameBody } from './native-conversation-rename.js';
 import { stopNativeConversation } from './native-conversation-stop.js';
 import { normaliseNativeConversationTitle } from './native-conversation-summary.js';
@@ -15,6 +18,10 @@ import { base64url, boundedJson, unbase64url } from './security.js';
 import { streamNativeConversation } from './native-workspace-stream.js';
 import { downloadNativeConversationResult } from './native-workspace-results.js';
 import { deleteWorkspaceConversation } from './workspace-conversation-deletion.js';
+import {
+  nativeValuationLiveActivityInput, nativeValuationLiveActivityRemoval,
+} from './native-valuation-live-activity.js';
+import { verifyPropertyWorkContext } from './property-work-context.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 const maximumConversationPageSize = 100;
@@ -188,6 +195,52 @@ nativeWorkspace.post('/conversations', async c => {
   return stub.createNativeConversation(input, principal.sessionHash, principal.accessHash);
 });
 
+nativeWorkspace.post('/property-conversations', async c => {
+  const input = nativePropertyConversationBody.parse(await boundedJson(c.req.raw, 2048));
+  const principal = c.get('nativePrincipal')!;
+  const workspace = await privateWorkspace(c.env, principal);
+  if (workspace.id !== input.expectedWorkspaceId) {
+    return nativeError(409, 'Your private workspace changed', 'workspace_changed');
+  }
+  const stub = c.env.WORKSPACES.getByName(workspace.id);
+  await stub.initialise(workspace.id);
+  // Probe the deterministic owner receipt first. A lost response must recover
+  // the already-bound conversation even if CRM moved on afterwards.
+  let response = await stub.createNativePropertyConversation(
+    input, principal.sessionHash, principal.accessHash, false,
+  );
+  const missing = response.status === 404 && z.object({ code: z.literal('property_conversation_missing') })
+    .safeParse(await boundedJson(response.clone(), 2048).catch(() => null)).success;
+  if (!missing) return response;
+  await response.body?.cancel();
+  const verified = await verifyPropertyWorkContext(c.env, {
+    userId: workspace.user_id, organisationId: workspace.organisation_id,
+  }, { propertyId: input.propertyId }, c.req.raw.signal);
+  if (verified.propertyRevision !== input.expectedPropertyRevision) {
+    return nativeError(409, 'The property changed. Reopen it before saving this scan.', 'property_context_changed');
+  }
+  response = await stub.createNativePropertyConversation(
+    input, principal.sessionHash, principal.accessHash, true,
+  );
+  return response;
+});
+
+nativeWorkspace.post('/property-context-verifications', async c => {
+  const input = nativePropertyContextVerificationBody.parse(await boundedJson(c.req.raw, 1024));
+  const principal = c.get('nativePrincipal')!;
+  const workspace = await privateWorkspace(c.env, principal);
+  if (workspace.id !== input.expectedWorkspaceId) {
+    return nativeError(409, 'Your private workspace changed', 'workspace_changed');
+  }
+  const verified = await verifyPropertyWorkContext(c.env, {
+    userId: workspace.user_id, organisationId: workspace.organisation_id,
+  }, { propertyId: input.propertyId }, c.req.raw.signal);
+  if (verified.propertyRevision !== input.expectedPropertyRevision) {
+    return nativeError(409, 'The property changed. Reopen it before saving this scan.', 'property_context_changed');
+  }
+  return c.body(null, 204, { 'Cache-Control': 'private, no-store' });
+});
+
 nativeWorkspace.get('/conversations/:conversationId/history', async c => {
   const id = conversationId.safeParse(c.req.param('conversationId'));
   const query = historyQuery.safeParse(c.req.query());
@@ -198,7 +251,10 @@ nativeWorkspace.get('/conversations/:conversationId/history', async c => {
   if (query.data.expectedWorkspaceId && workspaceId !== query.data.expectedWorkspaceId) {
     return nativeError(409, 'Your private workspace changed', 'workspace_changed');
   }
-  const page = await stub.nativeConversationHistory(id.data, query.data.before, query.data.limit ?? 50);
+  const activities = c.req.header('x-reagent-activity') === '1';
+  const page = await stub.nativeConversationHistory(
+    id.data, query.data.before, query.data.limit ?? 50, ...(activities ? [true] as const : []),
+  );
   if (!page) throw new HTTPException(404, { message: 'The conversation is unavailable.' });
   return c.json(page, 200, { 'cache-control': 'private, no-store' });
 });
@@ -208,6 +264,32 @@ nativeWorkspace.post('/conversations/:conversationId/stop', stopNativeConversati
 nativeWorkspace.get('/conversations/:conversationId/queue', nativeConversationQueue);
 nativeWorkspace.post('/conversations/:conversationId/queue', nativeConversationQueue);
 nativeWorkspace.get('/conversations/:conversationId/results/:referenceId/content', downloadNativeConversationResult);
+
+nativeWorkspace.put('/valuations/:conversationId/live-activity', async c => {
+  const id = conversationId.parse(c.req.param('conversationId'));
+  const input = nativeValuationLiveActivityInput.parse(await boundedJson(c.req.raw, 2048));
+  const principal = c.get('nativePrincipal')!;
+  const workspace = await privateWorkspace(c.env, principal);
+  if (workspace.id !== input.expectedWorkspaceId) {
+    return nativeError(409, 'Your private workspace changed', 'workspace_changed');
+  }
+  const stub = c.env.WORKSPACES.getByName(workspace.id);
+  await stub.initialise(workspace.id);
+  return stub.registerNativeValuationLiveActivity(input, id, principal.sessionHash, principal.accessHash);
+});
+
+nativeWorkspace.delete('/valuations/:conversationId/live-activity', async c => {
+  const id = conversationId.parse(c.req.param('conversationId'));
+  const input = nativeValuationLiveActivityRemoval.parse(await boundedJson(c.req.raw, 1024));
+  const principal = c.get('nativePrincipal')!;
+  const workspace = await privateWorkspace(c.env, principal);
+  if (workspace.id !== input.expectedWorkspaceId) {
+    return nativeError(409, 'Your private workspace changed', 'workspace_changed');
+  }
+  const stub = c.env.WORKSPACES.getByName(workspace.id);
+  await stub.initialise(workspace.id);
+  return stub.unregisterNativeValuationLiveActivity(input, id, principal.sessionHash, principal.accessHash);
+});
 
 nativeWorkspace.post('/conversations/:conversationId/fork', async c => {
   const sourceId = conversationId.parse(c.req.param('conversationId'));

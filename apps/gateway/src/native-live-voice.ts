@@ -4,6 +4,7 @@ import { liveVoiceEnabled } from './live-voice.js';
 import { nativeVoiceAIAllowed } from './native-ai.js';
 import { nativeError } from './native-errors.js';
 import { nativeTokenPattern } from './native-sessions.js';
+import { applePushConfiguration } from './native-valuation-live-activity.js';
 import type { AppBindings, Env, NativePrincipal } from './types.js';
 
 const internalOrigin = 'https://office.internal';
@@ -61,7 +62,9 @@ export function nativeLiveVoiceRoute(upgrade: boolean): Handler<AppBindings> {
     const enabled = liveVoiceEnabled(c.env, workspace.organisation_id);
     const consentRequired = enabled && !await nativeVoiceAIAllowed(c.env, principal.userId);
     if (!upgrade) return c.json({ enabled, consentRequired,
-      ...(enabled ? { supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true } : {}) }, 200, { 'Cache-Control': 'no-store' });
+      ...(enabled ? { supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true,
+        ...(applePushConfiguration(c.env) ? { valuationLiveActivities: true } : {}) } : {}) },
+    200, { 'Cache-Control': 'no-store' });
     if (!enabled) return nativeError(404, 'Live voice is unavailable');
     if (consentRequired) return nativeLiveVoiceConsentRequired();
     if (c.req.method !== 'GET' || c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {

@@ -12,6 +12,7 @@ final class AppModel {
   private(set) var workspaceScope: WorkspaceScope?
   private(set) var errorMessage: String?
   private(set) var pendingInvitation: String?
+  private(set) var navigationRequest: AppNavigationRequest?
   private(set) var isSavingAppearance = false
   var selectedDestination: PrimaryDestination
 
@@ -25,6 +26,7 @@ final class AppModel {
   @ObservationIgnored private var operationGeneration = 0
   @ObservationIgnored private var appearanceGeneration = 0
   @ObservationIgnored private var didBootstrap = false
+  @ObservationIgnored private var pendingLaunchRoute: ScopedAppRoute?
 
   init(
     configuration: AppConfiguration,
@@ -106,11 +108,11 @@ final class AppModel {
     guard !didBootstrap || force else { return }
     didBootstrap = true
     guard let authentication, let account else { return }
-    guard let generation = await beginWorkspaceOperation() else { return }
+    guard let generation = await beginWorkspaceOperation(launchRouteRetention: .awaitingAuthentication) else { return }
     do {
       guard try await authentication.restoredSession() != nil else {
         guard operationGeneration == generation else { return }
-        transitionToSignedOut()
+        transitionToSignedOut(keepingLaunchRoute: true)
         return
       }
       let profile = try await account.profile()
@@ -124,7 +126,7 @@ final class AppModel {
 
   func signInWithGoogle() async {
     guard let authentication, let account else { return }
-    guard let generation = await beginWorkspaceOperation() else { return }
+    guard let generation = await beginWorkspaceOperation(launchRouteRetention: .awaitingAuthentication) else { return }
     do {
       _ = try await authentication.signIn(invite: pendingInvitation)
       let profile = try await account.profile()
@@ -133,7 +135,7 @@ final class AppModel {
       apply(profile: profile, generation: generation)
     } catch {
       guard operationGeneration == generation else { return }
-      transitionToSignedOut(message: message(for: error))
+      transitionToSignedOut(message: message(for: error), keepingLaunchRoute: true)
     }
   }
 
@@ -161,7 +163,9 @@ final class AppModel {
   func selectOrganisation(_ organisationId: String) async {
     guard let account,
           profile?.organisations.contains(where: { $0.id == organisationId }) == true else { return }
-    guard let generation = await beginWorkspaceOperation() else { return }
+    guard let generation = await beginWorkspaceOperation(
+      launchRouteRetention: .selectingOrganisation(organisationId)
+    ) else { return }
     do {
       let selected = try await account.selectOrganisation(organisationId)
       guard operationGeneration == generation else { return }
@@ -267,11 +271,25 @@ final class AppModel {
   }
 
   func acceptIncomingURL(_ url: URL) {
-    guard phase == .signedOut || phase == .unavailable,
-          let token = configuration?.invitationToken(from: url) else { return }
-    pendingInvitation = token
-    phase = .signedOut
-    errorMessage = nil
+    guard let configuration else { return }
+    if let token = configuration.invitationToken(from: url), phase == .signedOut || phase == .unavailable {
+      pendingInvitation = token
+      phase = .signedOut
+      errorMessage = nil
+      return
+    }
+    guard let route = configuration.route(from: url) else { return }
+    switch phase {
+    case .launching, .selectingOrganisation, .unavailable, .signedOut:
+      pendingLaunchRoute = route
+    case .ready:
+      publishNavigationRequest(route)
+    }
+  }
+
+  func consumeNavigationRequest(_ id: UUID) {
+    guard navigationRequest?.id == id else { return }
+    navigationRequest = nil
   }
 
   func apply(capabilities: OfficeCapabilities) {
@@ -298,7 +316,7 @@ private extension AppModel {
     if let revokedUserID, let draftStore {
       try? await draftStore.purge(userID: revokedUserID)
     }
-    transitionToSignedOut(message: "Your secure session ended. Sign in again to continue.")
+    transitionToSignedOut(message: "Your secure session ended. Sign in again to continue.", keepingLaunchRoute: true)
   }
 
   func purgeLocalData(userID: String?, generation: Int) async -> String? {
@@ -322,7 +340,11 @@ private extension AppModel {
     return cleanupMessage
   }
 
-  private func beginWorkspaceOperation() async -> Int? {
+  private enum LaunchRouteRetention {
+    case discard, awaitingAuthentication, selectingOrganisation(String)
+  }
+
+  private func beginWorkspaceOperation(launchRouteRetention: LaunchRouteRetention = .discard) async -> Int? {
     operationGeneration += 1
     appearanceGeneration += 1
     let generation = operationGeneration
@@ -334,6 +356,15 @@ private extension AppModel {
     guard operationGeneration == generation else { return nil }
     featureModels = nil
     workspaceScope = nil
+    navigationRequest = nil
+    switch launchRouteRetention {
+    case .discard:
+      pendingLaunchRoute = nil
+    case .awaitingAuthentication:
+      break
+    case let .selectingOrganisation(organisationId):
+      if pendingLaunchRoute?.organisationID != organisationId { pendingLaunchRoute = nil }
+    }
     return generation
   }
 
@@ -377,6 +408,10 @@ private extension AppModel {
       draftStore: draftStore
     )
     phase = .ready
+    if let pendingLaunchRoute {
+      self.pendingLaunchRoute = nil
+      publishNavigationRequest(pendingLaunchRoute)
+    }
   }
 
   private func preserveAvailableDestination() {
@@ -385,14 +420,27 @@ private extension AppModel {
     }
   }
 
-  private func transitionToSignedOut(message: String? = nil) {
+  private func transitionToSignedOut(message: String? = nil, keepingLaunchRoute: Bool = false) {
     profile = nil
     featureModels = nil
     workspaceScope = nil
+    navigationRequest = nil
+    if !keepingLaunchRoute { pendingLaunchRoute = nil }
     capabilities = .generalWorkspace
     selectedDestination = .work
     phase = .signedOut
     errorMessage = message
+  }
+
+  private func publishNavigationRequest(_ scopedRoute: ScopedAppRoute) {
+    guard phase == .ready,
+          let workspaceScope,
+          workspaceScope.organisationId == scopedRoute.organisationID,
+          workspaceScope.workspaceId == scopedRoute.workspaceID,
+          capabilities.primaryDestinations.contains(scopedRoute.route.destination) else { return }
+    featureModels?.liveVoice?.close()
+    selectedDestination = scopedRoute.route.destination
+    navigationRequest = AppNavigationRequest(scopedRoute: scopedRoute)
   }
 
   private func sessionCannotContinue(_ error: Error) -> Bool {

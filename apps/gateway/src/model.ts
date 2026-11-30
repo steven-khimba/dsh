@@ -45,6 +45,7 @@ const MAX_REPORTED_SERVER_TOOL_CALLS = 10_000;
 const MAX_OPENROUTER_TRACKED_BLOCKS = MAX_REPORTED_SERVER_TOOL_CALLS;
 const MAX_TRACKED_CLIENT_TOOL_INPUT_CHARS = 1024 * 1024;
 const REDACTED_THINKING_SIGNATURE = '\u0000dsh:openrouter:redacted_thinking:';
+const HOSTED_TOOL_ACTIVITY_SIGNATURE = '\u0000dsh:openrouter:hosted_tool:v1:';
 
 export type HostedWebTool = 'web_search' | 'web_fetch';
 
@@ -77,9 +78,11 @@ interface OpenRouterSseState {
   sourcesInjected: boolean;
   hostedToolStarts: Record<HostedWebTool, number>;
   clientToolInputs: Map<number, { json: string; overflow: boolean; sawDelta: boolean }>;
+  thinkingSignatureDeltas: Map<number, { signature: string; frames: string[] }>;
   malformedToolInputs: number;
   stopReason?: string;
   summaryEmitted: boolean;
+  activityMarkersInjected: boolean;
   stopped: boolean;
   onDiagnostic?: ModelStreamDiagnosticSink;
 }
@@ -92,6 +95,21 @@ function hostedWebTool(value: unknown): HostedWebTool | undefined {
   if (value === 'openrouter:web_search') return 'web_search';
   if (value === 'openrouter:web_fetch') return 'web_fetch';
   return undefined;
+}
+
+export function hostedToolActivity(signature: unknown): { tool: HostedWebTool; count: number } | undefined {
+  if (typeof signature !== 'string' || !signature.startsWith(HOSTED_TOOL_ACTIVITY_SIGNATURE)) return undefined;
+  const [tool, countText, ...extra] = signature.slice(HOSTED_TOOL_ACTIVITY_SIGNATURE.length).split(':');
+  const count = Number(countText);
+  if (extra.length || (tool !== 'web_search' && tool !== 'web_fetch')
+    || !Number.isSafeInteger(count) || count < 1 || count > MAX_REPORTED_SERVER_TOOL_CALLS) return undefined;
+  return { tool, count };
+}
+
+function usesHostedToolActivityNamespace(signature: unknown): signature is string {
+  return typeof signature === 'string' && signature.length > 0
+    && (HOSTED_TOOL_ACTIVITY_SIGNATURE.startsWith(signature)
+      || signature.startsWith(HOSTED_TOOL_ACTIVITY_SIGNATURE));
 }
 
 function safeToolCount(value: unknown): number | undefined {
@@ -142,11 +160,24 @@ function nextBlockIndex(indexes: Set<number>): number {
 function trackBlockIndex(state: OpenRouterSseState, value: unknown): value is number {
   if (!Number.isSafeInteger(value) || (value as number) < 0) return false;
   const index = value as number;
+  if (state.blockIndexes.has(index)) throw new Error('Model provider stream repeats a content block index');
   if (!state.blockIndexes.has(index) && state.blockIndexes.size >= MAX_OPENROUTER_TRACKED_BLOCKS) {
     throw new Error('Model provider stream contains too many content blocks');
   }
   state.blockIndexes.add(index);
   return true;
+}
+
+function signatureDelta(state: OpenRouterSseState, index: number, value: unknown, frame: string): string[] | undefined {
+  const tracked = state.thinkingSignatureDeltas.get(index);
+  if (!tracked || typeof value !== 'string') return undefined;
+  tracked.signature += value;
+  tracked.frames.push(frame);
+  const possible = HOSTED_TOOL_ACTIVITY_SIGNATURE.startsWith(tracked.signature)
+    || tracked.signature.startsWith(HOSTED_TOOL_ACTIVITY_SIGNATURE);
+  if (possible && tracked.signature.length <= HOSTED_TOOL_ACTIVITY_SIGNATURE.length + 24) return [];
+  state.thinkingSignatureDeltas.delete(index);
+  return tracked.frames;
 }
 
 function finishClientToolInput(state: OpenRouterSseState, index: number): void {
@@ -205,9 +236,22 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
   if (payload.type === 'content_block_start' && typeof payload.content_block === 'object' && payload.content_block !== null && !Array.isArray(payload.content_block)) {
     const block = payload.content_block as Record<string, unknown>;
     const trackedIndex = trackBlockIndex(state, payload.index);
+    const initialThinkingSignature = block.type === 'thinking' && typeof block.signature === 'string'
+      ? block.signature
+      : '';
+    if (block.type === 'thinking' && trackedIndex
+      && (!initialThinkingSignature || usesHostedToolActivityNamespace(initialThinkingSignature))) {
+      state.thinkingSignatureDeltas.set(payload.index as number, { signature: initialThinkingSignature, frames: [] });
+    }
     // The Harness persists signatures on thinking blocks as opaque replay metadata.
     if (block.type === 'redacted_thinking' && typeof block.data === 'string') {
       payload.content_block = { type: 'thinking', thinking: '', signature: redactedThinkingPrefix(state.upstreamModel) + block.data };
+      changed = true;
+    }
+    if (block.type === 'thinking' && usesHostedToolActivityNamespace(block.signature)) {
+      // Only markers created below are authoritative. A provider cannot claim
+      // the reserved gateway namespace in its own thinking signature.
+      delete block.signature;
       changed = true;
     }
     if (block.type === 'thinking' && block.signature === null) { delete block.signature; changed = true; }
@@ -241,6 +285,10 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
     && payload.delta !== null
     && !Array.isArray(payload.delta)) {
     const delta = payload.delta as Record<string, unknown>;
+    if (delta.type === 'signature_delta') {
+      const withheld = signatureDelta(state, payload.index as number, delta.signature, frame);
+      if (withheld) return withheld;
+    }
     if (state.serverToolIndexes.has(payload.index as number) && delta.type === 'input_json_delta') return [];
     const clientTool = state.clientToolInputs.get(payload.index as number);
     if (clientTool && delta.type === 'input_json_delta') {
@@ -268,6 +316,11 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
   }
   if (payload.type === 'content_block_stop' && Number.isSafeInteger(payload.index)) {
     finishClientToolInput(state, payload.index as number);
+    const signature = state.thinkingSignatureDeltas.get(payload.index as number);
+    if (signature) {
+      state.thinkingSignatureDeltas.delete(payload.index as number);
+      return hostedToolActivity(signature.signature) ? [frame] : [...signature.frames, frame];
+    }
   }
   const injected: string[] = [];
   if (payload.type === 'message_delta') emitToolSummary(state, payload.usage);
@@ -275,6 +328,28 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
     && typeof payload.delta === 'object' && payload.delta !== null && !Array.isArray(payload.delta)
     && typeof (payload.delta as Record<string, unknown>).stop_reason === 'string') {
     state.stopReason = (payload.delta as Record<string, unknown>).stop_reason as string;
+  }
+  if (payload.type === 'message_delta'
+    && typeof payload.delta === 'object'
+    && payload.delta !== null
+    && !Array.isArray(payload.delta)
+    && (payload.delta as Record<string, unknown>).stop_reason != null
+    && !state.activityMarkersInjected) {
+    state.activityMarkersInjected = true;
+    for (const tool of ['web_search', 'web_fetch'] as const) {
+      const count = state.hostedToolStarts[tool];
+      if (count === 0) continue;
+      const index = nextBlockIndex(state.blockIndexes);
+      if (!trackBlockIndex(state, index)) continue;
+      const signature = `${HOSTED_TOOL_ACTIVITY_SIGNATURE}${tool}:${count}`;
+      injected.push(
+        `event: content_block_start${newline}data: ${JSON.stringify({
+          type: 'content_block_start', index,
+          content_block: { type: 'thinking', thinking: '', signature },
+        })}`,
+        `event: content_block_stop${newline}data: ${JSON.stringify({ type: 'content_block_stop', index })}`,
+      );
+    }
   }
   if (payload.type === 'message_delta'
     && typeof payload.delta === 'object'
@@ -321,8 +396,9 @@ export function normaliseOpenRouterSse(source: ReadableStream<Uint8Array>, onDia
   let buffered = '';
   const state: OpenRouterSseState = {
     upstreamModel, serverToolIndexes: new Set(), blockIndexes: new Set(), citations: new Map(), outputText: '', sourcesInjected: false,
-    hostedToolStarts: { web_search: 0, web_fetch: 0 }, clientToolInputs: new Map(), malformedToolInputs: 0,
-    summaryEmitted: false, stopped: false, onDiagnostic,
+    hostedToolStarts: { web_search: 0, web_fetch: 0 }, clientToolInputs: new Map(), thinkingSignatureDeltas: new Map(),
+    malformedToolInputs: 0,
+    summaryEmitted: false, activityMarkersInjected: false, stopped: false, onDiagnostic,
   };
   const drain = (controller: TransformStreamDefaultController<Uint8Array>) => {
     while (true) {
@@ -416,6 +492,11 @@ function modelHistory(messages: unknown[], connection: ModelConnection): unknown
     const content = blocks.flatMap((block) => {
       if (typeof block !== 'object' || block === null || Array.isArray(block)) return [block];
       const value = block as Record<string, unknown>;
+      if (record.role === 'assistant' && value.type === 'thinking' && value.thinking === ''
+        && hostedToolActivity(value.signature)) {
+        changed = true;
+        return [];
+      }
       if (record.role === 'assistant' && value.type === 'thinking' && value.thinking === ''
         && typeof value.signature === 'string' && value.signature.startsWith(REDACTED_THINKING_SIGNATURE)) {
         changed = true;

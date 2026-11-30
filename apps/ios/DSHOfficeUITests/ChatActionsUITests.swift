@@ -2,6 +2,63 @@ import XCTest
 
 final class ChatActionsUITests: XCTestCase {
     @MainActor
+    func testConversationActivityShowsCompactRowsAndDisclosesDetails() {
+        let app = launchChatFixture()
+        let conversation = app.staticTexts["Property valuation"]
+        XCTAssertTrue(conversation.waitForExistence(timeout: 5))
+        conversation.tap()
+        let subject = app.navigationBars.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Detached home in Naas")).firstMatch
+        XCTAssertTrue(subject.waitForExistence(timeout: 5))
+        let activity = app.buttons["work.conversation.activity"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 5))
+        let search = app.buttons["work.conversation.activity.row.search"]
+        let searchDetail = app.staticTexts["Naas comparable sales"]
+        XCTAssertTrue(search.isHittable)
+        XCTAssertFalse(searchDetail.exists)
+        let subagent = app.buttons["work.conversation.activity.row.subagent"]
+        let subagentDetail = app.staticTexts["Reviewing Naas comparables"]
+        XCTAssertTrue(subagentDetail.exists)
+        XCTAssertFalse(app.staticTexts["Web page fetch requested…"].exists)
+        let fetch = app.descendants(matching: .any)
+            .matching(identifier: "work.conversation.activity.row.activity:hosted:5:web_fetch").firstMatch
+        XCTAssertTrue(fetch.label.contains("2 requests"))
+
+        app.buttons["Review AI privacy to start"].tap()
+        let accept = app.buttons["I understand and agree"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 5))
+        accept.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["work.composer.message"].waitForExistence(timeout: 5))
+        attachScreenshot(from: app, name: "Dense Reagent activity timeline")
+
+        search.tap()
+        XCTAssertTrue(searchDetail.waitForExistence(timeout: 3))
+        search.tap()
+        XCTAssertTrue(searchDetail.waitForNonExistence(timeout: 3))
+        subagent.tap()
+        XCTAssertTrue(subagentDetail.waitForNonExistence(timeout: 3))
+        subagent.tap()
+        XCTAssertTrue(subagentDetail.waitForExistence(timeout: 3))
+        activity.tap()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 3))
+        activity.tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 3))
+
+        let transcript = app.scrollViews["work.conversation.transcript"]
+        transcript.swipeUp()
+        let sources = app.descendants(matching: .any).matching(identifier: "work.conversation.sources").firstMatch
+        XCTAssertTrue(sources.waitForExistence(timeout: 3))
+        sources.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Price Register"))
+            .firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Draft Probate Valuation.docx"].exists)
+        transcript.swipeDown()
+        let brief = app.descendants(matching: .any)
+            .matching(identifier: "work.conversation.valuation-brief").firstMatch
+        XCTAssertTrue(brief.waitForExistence(timeout: 3))
+    }
+
+    @MainActor
     func testSavedCallLabelsClippedSpeech() {
         let app = launchChatFixture()
         let conversation = app.staticTexts["Viewing notes"]

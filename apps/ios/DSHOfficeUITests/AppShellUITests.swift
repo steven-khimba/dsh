@@ -68,6 +68,27 @@ final class AppShellUITests: XCTestCase {
     }
 
     @MainActor
+    func testTabRevisitPreservesPropertyNavigation() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--agency-fixture"]
+        app.launch()
+
+        let properties = app.tabBars.buttons["Properties"]
+        XCTAssertTrue(properties.waitForExistence(timeout: 5))
+        properties.tap()
+        let property = app.staticTexts["Coach House Yard"]
+        XCTAssertTrue(property.waitForExistence(timeout: 5))
+        property.tap()
+        XCTAssertTrue(app.navigationBars["Coach House Yard"].waitForExistence(timeout: 5))
+
+        app.tabBars.buttons["Chat"].tap()
+        XCTAssertTrue(app.navigationBars["Chat"].waitForExistence(timeout: 5))
+        properties.tap()
+
+        XCTAssertTrue(app.navigationBars["Coach House Yard"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testAgencyFixtureShowsChatInMainTabs() {
         let app = XCUIApplication()
         app.launchArguments = ["--agency-fixture"]

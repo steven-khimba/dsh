@@ -47,6 +47,21 @@ struct LinkedWorkspaceFileTests {
         #expect(model.openingFileID == nil)
         #expect(model.presentation == nil)
     }
+
+    @Test func exportsAndClosesAnExactWorkspaceFileCopy() async throws {
+        let id = UUID()
+        let repository = LinkedFileFixture(returnedID: id)
+        let model = FilesModel(repository: repository)
+        let file = try await repository.file(id: id)
+        let saving = try #require(model.saveCopy(file))
+        await saving.value
+
+        #expect(await repository.exportedFiles == [file])
+        #expect(model.export != nil)
+        await model.closeExport()
+        #expect(await repository.closedExportCount == 1)
+        #expect(model.export == nil)
+    }
 }
 
 private actor LinkedFileFixture: WorkspaceFileServing {
@@ -54,7 +69,9 @@ private actor LinkedFileFixture: WorkspaceFileServing {
     let pausesLookup: Bool
     private(set) var lookups: [UUID] = []
     private(set) var previewedFiles: [WorkspaceFile] = []
+    private(set) var exportedFiles: [WorkspaceFile] = []
     private(set) var closedCount = 0
+    private(set) var closedExportCount = 0
     private var lookup: CheckedContinuation<Void, Never>?
     private var waitingForLookup: CheckedContinuation<Void, Never>?
 
@@ -96,6 +113,12 @@ private actor LinkedFileFixture: WorkspaceFileServing {
         return DocumentPresentation(id: UUID(), filename: file.filename, kind: .pdf, files: [])
     }
 
+    func exportFile(_ file: WorkspaceFile) async throws -> DocumentExport {
+        exportedFiles.append(file)
+        return DocumentExport(id: UUID(), url: URL(fileURLWithPath: "/tmp/fixture.usdz"))
+    }
+
     func close(_: DocumentPresentation) async { closedCount += 1 }
+    func closeExport(_: DocumentExport) async { closedExportCount += 1 }
     func purgeDocuments() async {}
 }

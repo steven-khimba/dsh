@@ -268,6 +268,7 @@ struct LiveVoiceValuationCard: View {
     let job: LiveVoiceValuationJob
     let model: WorkModel
     let session: LiveVoiceSession
+    let activities: ValuationLiveActivities?
     @State private var transfer: ConversationResultTransfer?
     @State private var reportItem: ConversationTimelineItem?
 
@@ -311,6 +312,10 @@ struct LiveVoiceValuationCard: View {
             }
             .buttonStyle(.bordered)
             .accessibilityIdentifier("work.liveVoice.valuationChat")
+            if let questionsWebURL { ConversationWebLink(url: questionsWebURL) }
+            if let activities {
+                ValuationActivityControls(job: job, activities: activities)
+            }
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -340,6 +345,12 @@ struct LiveVoiceValuationCard: View {
         .onDisappear { transfer?.close() }
     }
 
+    private var questionsWebURL: URL? {
+        guard job.status == .needsInput, !session.isActive || session.state == .ending,
+              let links = model.repository as? any ConversationWebLinkProviding else { return nil }
+        return links.webConversationURL(id: job.conversationId)
+    }
+
     private var title: String {
         switch job.status {
         case .queued: "Valuation queued"
@@ -362,7 +373,9 @@ struct LiveVoiceValuationCard: View {
             default: "The valuation continues in Chat after the call."
             }
         case .needsInput:
-            job.questions != nil && session.isActive ? nil : "Open the chat to answer the remaining questions."
+            if job.questions != nil, session.isActive, session.state != .ending { nil }
+            else if questionsWebURL != nil { "Continue the remaining questions in Reagent web." }
+            else { "Open the conversation to review the remaining questions." }
         case .completed: job.filename
         case .failed: "Open the chat to see what happened."
         }

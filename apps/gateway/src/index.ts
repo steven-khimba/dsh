@@ -147,10 +147,14 @@ app.get('/.well-known/apple-app-site-association', c => {
   if (c.env.SETUP_ONLY === 'true' || !identifier || !/^[A-Z0-9]{10}\.[a-zA-Z0-9.-]+$/u.test(identifier)) return c.notFound();
   const invitationQuery = { invite: '?'.repeat(43) };
   return c.json({ applinks: { details: [{ appIDs: [identifier], components: [
-    { '/': '/ios/auth/callback' }, { '/': '/account', '?': invitationQuery }, { '/': '/', '?': invitationQuery },
+    { '/': '/ios/auth/callback' },
+    { '/': '/ios/open/organisations/*/workspaces/*/conversations/*' },
+    { '/': '/account', '?': invitationQuery }, { '/': '/', '?': invitationQuery },
   ] }] }, webcredentials: { apps: [identifier] } });
 });
 app.get('/ios/auth/callback', c => c.text('Return to the Reagent app to finish signing in.'));
+app.get('/ios/open/organisations/:organisationId/workspaces/:workspaceId/conversations/:conversationId', c =>
+  c.text('Open this conversation in Reagent on your iPhone.', 200, { 'Cache-Control': 'no-store' }));
 app.route('/auth/native', nativeAuthSessionRoutes);
 app.route('/auth', auth);
 app.route('/connections', connections);

@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
+import { withoutDeploymentSecrets } from './config.mjs';
 
 /** @typedef {{ width: number, height: number, unit: string, orientation: string, heroRatio: number, template?: string }} PrintLayout */
 /** @typedef {{ brochure: PrintLayout, windowCard: PrintLayout, socialSquare: PrintLayout, socialPortrait: PrintLayout }} PrintSet */
@@ -317,7 +318,7 @@ assert(sourceBudgetFixture.disclosure.truncated===true&&sourceBudgetFixture.disc
 assert(JSON.stringify({sourceExcerpts:sourceBudgetFixture.sources,sourceTruncation:sourceBudgetFixture.disclosure}).length<300000,'Budgeted source fixture exceeded the broker input limit');
 
 const runtimePort=Number(process.env.ESTATE_TEST_PORT ?? 19473);
-const runtime=spawn(process.execPath,[resolve('runtime/entry.mjs')],{env:{...process.env,OFFICE_RUNTIME_MODE:'estate',OFFICE_BRIDGE_PORT:String(runtimePort),ESTATE_MODEL_URL:`http://127.0.0.1:${mockPort}/model`,ESTATE_VOICE_URL:`http://127.0.0.1:${mockPort}/voice/`,ESTATE_BROKER_URL:`http://127.0.0.1:${mockPort}`,ESTATE_VIDEO_PRESET:'ultrafast'},stdio:['ignore','pipe','pipe']});
+const runtime=spawn(process.execPath,[resolve('runtime/entry.mjs')],{env:{...withoutDeploymentSecrets(process.env),OFFICE_RUNTIME_MODE:'estate',OFFICE_BRIDGE_PORT:String(runtimePort),ESTATE_MODEL_URL:`http://127.0.0.1:${mockPort}/model`,ESTATE_VOICE_URL:`http://127.0.0.1:${mockPort}/voice/`,ESTATE_BROKER_URL:`http://127.0.0.1:${mockPort}`,ESTATE_VIDEO_PRESET:'ultrafast'},stdio:['ignore','pipe','pipe']});
 let diagnostics=''; runtime.stdout.on('data',chunk=>{diagnostics+=chunk;}); runtime.stderr.on('data',chunk=>{diagnostics+=chunk;});
 async function waitReady(){for(let index=0;index<100;index++){try{if((await fetch(`http://127.0.0.1:${runtimePort}/health`)).ok)return;}catch(_error){/* Runtime may still be starting. */}await new Promise(resolvePromise=>{setTimeout(resolvePromise,50);});}throw new Error(`Estate runtime did not start: ${diagnostics}`);}
 /** @param {Record<string, unknown>} value @returns {Promise<JobResponse>} */

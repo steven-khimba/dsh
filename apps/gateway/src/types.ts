@@ -28,6 +28,11 @@ export interface Env {
   APPLE_LOGIN_TEAM_ID?: string;
   APPLE_LOGIN_KEY_ID?: string;
   APPLE_LOGIN_PRIVATE_KEY?: string;
+  /** APNs token credentials used only for opted-in native Live Activities. */
+  APPLE_PUSH_TEAM_ID?: string;
+  APPLE_PUSH_KEY_ID?: string;
+  APPLE_PUSH_PRIVATE_KEY?: string;
+  APPLE_PUSH_ENVIRONMENT?: 'development' | 'production';
   INVITATION_EMAIL_FROM?: string;
   INVITATION_EMAIL?: { send(message: { to: string; from: string; subject: string; text: string; html: string }): Promise<{ messageId: string }> };
   WEBSITE_PUBLIC_ORIGINS?: string;
