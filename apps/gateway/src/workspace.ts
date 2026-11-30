@@ -814,7 +814,7 @@ export class Workspace extends WorkspacePropertyRuntime {
         // suffixes must not enter the log after its epoch has been fenced.
         if (epoch !== await this.ctx.storage.get('epoch')) return new Response('Stale runtime', { status: 403 });
         if (this.bindingSessions.has(id)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
-        const result = this.store.append(id, body);
+        const result = this.appendWorkspaceSessionEvents(id, body);
         if (this.env.TRACE_ARCHIVE && Array.isArray(body) && (JSON.stringify(body).length >= 1024 * 1024 || body.some(isTurnEndEvent))) {
           this.ctx.waitUntil(this.drainTraceArchive());
         }

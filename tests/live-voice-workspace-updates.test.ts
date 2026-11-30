@@ -264,6 +264,50 @@ describe('live workspace skill updates', () => {
     updates.end();
   });
 
+  it('reports a saved CRM failure at the next quiet moment without waiting for a caller question', async () => {
+    vi.useFakeTimers();
+    const queued = { conversationId: 'chat-1', status: 'queued' } as const;
+    const blocked = { ...queued, status: 'running', crmLookupFailed: true } as const;
+    const monitor = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>().mockResolvedValue(blocked);
+    const { io, updates } = updatesFixture(monitor);
+    io.canSpeak.mockReturnValue(false);
+    updates.trackValuation(queued, 'valuation-turn', 4);
+    updates.valuationActivity('other-chat');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(monitor).not.toHaveBeenCalled();
+    updates.valuationActivity('chat-1');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(io.publishValuation.mock.calls).toEqual([[queued], [blocked]]);
+    expect(updates.status()).toMatchObject({ status: 'running', valuationJob: { crmLookupFailed: true } });
+    expect(io.send).not.toHaveBeenCalled();
+    io.canSpeak.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(io.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      response: expect.objectContaining({ instructions: 'Say exactly: “I couldn’t check the property in the CRM.”' }),
+    }));
+    expect(monitor).toHaveBeenCalledExactlyOnceWith('chat-1');
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(io.send).toHaveBeenCalledOnce();
+    updates.end();
+  });
+
+  it('tells the caller that a provider quota failure leaves the brief in Chat', async () => {
+    vi.useFakeTimers();
+    const queued = { conversationId: 'chat-1', status: 'queued' } as const;
+    const failed = { ...queued, status: 'failed', failureReason: 'model_quota' } as const;
+    const monitor = vi.fn<(conversationId: string) => Promise<VoiceValuationJob>>().mockResolvedValue(failed);
+    const { io, updates } = updatesFixture(monitor);
+    updates.trackValuation(queued, 'valuation-turn', 4);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(io.publishValuation.mock.calls).toEqual([[queued], [failed]]);
+    expect(io.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      response: expect.objectContaining({
+        instructions: expect.stringContaining('The model service has reached a usage limit. Your valuation brief is saved in Chat.'),
+      }),
+    }));
+    updates.end();
+  });
+
   it('retries a paused terminal valuation update after caller speech settles', async () => {
     vi.useFakeTimers();
     const queued = { conversationId: 'chat-1', status: 'queued' } as const;

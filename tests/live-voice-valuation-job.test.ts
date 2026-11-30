@@ -120,6 +120,40 @@ function savedValuationProjection() {
   };
 }
 
+it.each([
+  { code: 'QUOTA', status: 402, showsQuota: true },
+  { code: 'QUOTA', status: 429, showsQuota: false },
+  { code: 'UNKNOWN', status: 402, showsQuota: false },
+])('projects a safe reason for provider quota failures ($code $status)', ({ code, status, showsQuota }) => {
+  const { append, snapshot } = savedValuationProjection();
+  append('turn/start', {});
+  append('turn/end', {
+    reason: { kind: 'error', error: { code, status, message: 'Private upstream diagnostics' } },
+  });
+  expect(snapshot()).toEqual({
+    conversationId: 'voice-valuation-test', status: 'failed',
+    ...(showsQuota ? { failureReason: 'model_quota' } : {}),
+  });
+  append('turn/start', {});
+  expect(snapshot()).toEqual({ conversationId: 'voice-valuation-test', status: 'running' });
+});
+
+it('projects the CRM tool failure while the job runs and separates a later model rejection', () => {
+  const { append, snapshot } = savedValuationProjection();
+  append('turn/start', {});
+  append('tool/call', { name: 'estate_valuation_property_search', callId: 'crm' });
+  append('tool/result', { message: { toolCallId: 'crm', isError: true, content: [{ type: 'text', text: 'Private CRM details' }] } });
+  expect(snapshot()).toMatchObject({ status: 'running', crmLookupFailed: true });
+  expect(snapshot()).not.toHaveProperty('failureReason');
+  append('turn/end', { reason: { kind: 'error', error: { code: 'INVALID_REQUEST', status: 400, message: 'Private upstream diagnostics' } } });
+  expect(snapshot()).toMatchObject({ status: 'failed', crmLookupFailed: true, failureReason: 'model_request_rejected' });
+  append('turn/start', {});
+  expect(snapshot()).not.toHaveProperty('crmLookupFailed');
+  append('tool/call', { name: 'estate_valuation_property_search', callId: 'retry' });
+  append('tool/result', { message: { toolCallId: 'retry', content: [{ type: 'text', text: '{"outcome":"no_matches"}' }] } });
+  expect(snapshot()).not.toHaveProperty('crmLookupFailed');
+});
+
 it('projects only answerable continued valuation questions and clears the card when the answer is admitted', () => {
   const { append, snapshot } = savedValuationProjection();
   append('turn/start', {});

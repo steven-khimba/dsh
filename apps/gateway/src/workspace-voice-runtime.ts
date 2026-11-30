@@ -51,6 +51,15 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     return this.liveVoiceNegotiating || this.liveVoiceRuns.size !== 0 || this.liveVoiceTranscripts.size !== 0;
   }
 
+  protected appendWorkspaceSessionEvents(conversationId: string, body: unknown) {
+    const result = this.store.append(conversationId, body);
+    if (this.liveVoice && Array.isArray(body) && body.some((event: unknown) => {
+      if (typeof event !== 'object' || event === null || !('type' in event)) return false;
+      return event.type === 'tool/result' || event.type === 'tool/ptc-dispatch' || event.type === 'turn/end';
+    })) this.liveVoice.valuationActivity(conversationId);
+    return result;
+  }
+
   private createLiveVoiceTranscript(_voiceId: string): LiveVoiceTranscriptSink {
     const available = () => !this.stopping && !this.deleting && !this.maintenanceOperations;
     return createWorkspaceLiveVoiceTranscript({ store: this.store, available, admit: async () => { await this.record(); },

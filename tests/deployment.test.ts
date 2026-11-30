@@ -43,6 +43,40 @@ it('builds every deployable runtime image with browser enforcement', () => {
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+it('emits only an explicitly configured, valid OpenRouter reasoning effort', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'office-model-effort-'));
+  try {
+    writeFileSync(join(directory, 'wrangler.jsonc'), readFileSync('wrangler.jsonc'));
+    const deploymentSettings = {
+      environment: 'production', cloudflareAccountId: 'a'.repeat(32), zoneName: 'fixture.test',
+      appOrigin: 'https://office.fixture.test', workspaceDomain: 'workspaces.fixture.test',
+      databaseId: '11111111-1111-4111-8111-111111111111', databaseName: 'office-fixture',
+      bucketName: 'office-fixture', googleLoginClientId: 'fixture-login',
+      modelProvider: 'openrouter', openrouterModel: 'openai/gpt-6.2-sol',
+    };
+    const moduleUrl = new URL('../scripts/config.mjs', import.meta.url).href;
+    const script = `
+      import { writeFileSync } from 'node:fs';
+      process.chdir(${JSON.stringify(directory)});
+      const { configuration } = await import(${JSON.stringify(moduleUrl)});
+      const base = ${JSON.stringify(deploymentSettings)};
+      async function configuredEffort(openrouterReasoningEffort) {
+        writeFileSync('deployment.production.json', JSON.stringify({ ...base, openrouterReasoningEffort }));
+        const { config } = await configuration('production');
+        return config.vars.OPENROUTER_REASONING_EFFORT ?? null;
+      }
+      const unset = await configuredEffort();
+      const configured = await configuredEffort('medium');
+      let rejected;
+      try { await configuredEffort('invalid'); }
+      catch (error) { rejected = error.issues?.[0]?.path; }
+      console.log(JSON.stringify({ unset, configured, rejected }));
+    `;
+    const result = execFileSync(resolve('node_modules/node/bin/node'), ['--input-type=module', '-e', script], { encoding: 'utf8' });
+    expect(JSON.parse(result)).toEqual({ unset: null, configured: 'medium', rejected: ['openrouterReasoningEffort'] });
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
 it('rejects untrusted or malformed website origin mappings during deployment configuration', () => {
   const directory = mkdtempSync(join(tmpdir(), 'office-website-origin-'));
   try {
