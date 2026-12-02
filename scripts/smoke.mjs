@@ -14,9 +14,9 @@ await mkdir('.data/smoke', { recursive: true });
 await build({ entryPoints: ['apps/gateway/src/workspace-store.ts'], outfile: '.data/smoke/store.mjs', bundle: true, platform: 'node', format: 'esm' });
 const storeModulePath = '../.data/smoke/store.mjs';
 const { WorkspaceStore } = /** @type {{ WorkspaceStore: new (storage: object) => {
- * createSession(input: unknown): unknown, listSessions(): unknown, claimPrompt(input: unknown): unknown,
+ * createSession(input: unknown): unknown, listSessions(runtime?: boolean): StoredSession[], claimPrompt(input: unknown): unknown,
  * completePrompt(input: unknown): unknown, releasePrompt(input: unknown): unknown, append(id: string, input: unknown): unknown,
- * readEvents(id: string, offset: number, limit: number): unknown, session(id: string): unknown,
+ * readEvents(id: string, offset: number, limit: number): unknown, session(id: string, runtime?: boolean): StoredSession | null,
  * todoMessageEvents(id: string, before?: number): { events: unknown[], nextBefore: number | null },
  * openUnit(input: unknown): unknown, mutateUnit(name: string, input: unknown): unknown, loadUnit(name: string): unknown
  * } }} */ (await import(storeModulePath));
@@ -36,6 +36,13 @@ const storage = { sql: { exec: executeSql },
 // Durable Object exec runs immediately, even if the caller doesn't inspect its cursor.
 storage.sql.exec = executeSql;
 const store = new WorkspaceStore(storage);
+/** @typedef {{ header: { voiceTranscript?: boolean, cwd?: string }, revision: string, eventCount: number }} StoredSession */
+let legacyTranscriptIndex = false;
+/** @param {StoredSession | null} value */
+function fixtureSession(value) {
+  return legacyTranscriptIndex && value?.header.voiceTranscript
+    ? { ...value, header: { ...value.header, cwd: undefined }, revision: String(value.eventCount) } : value;
+}
 // Use the real To-Do domain and the same metered WorkspaceStore for the local
 // prepare-card proof. The smoke host remains an unauthenticated fixture; this
 // is not a substitute for testing the production authorisation boundary.
@@ -275,13 +282,13 @@ const handleFixtureRequest = async (req, res) => {
       }
       runLeases.delete(body.sessionId); result = { ok: true };
     }
-    else if (url.pathname === '/sessions') result = req.method === 'POST' ? store.createSession(body) : store.listSessions();
+    else if (url.pathname === '/sessions') result = req.method === 'POST' ? store.createSession(body) : store.listSessions(true).map(fixtureSession);
     else if (url.pathname === '/prompt-receipts/claim') result = store.claimPrompt(body);
     else if (url.pathname === '/prompt-receipts/complete') result = store.completePrompt(body);
     else if (url.pathname === '/prompt-receipts/release') result = store.releasePrompt(body);
     else if (url.pathname.startsWith('/sessions/')) {
       const [, , id, operation] = url.pathname.split('/'); if (!id) throw new Error('Session fixture requires an id.');
-      result = operation === 'append' ? store.append(id, body) : operation === 'events' ? store.readEvents(id, Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit'))) : store.session(id);
+      result = operation === 'append' ? store.append(id, body) : operation === 'events' ? store.readEvents(id, Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit'))) : fixtureSession(store.session(id, true));
     }
     else if (url.pathname === '/units/open') result = store.openUnit(body);
     else if (url.pathname.startsWith('/units/')) result = req.method === 'POST' ? store.mutateUnit(url.pathname.slice(7), body) : store.loadUnit(url.pathname.slice(7));
@@ -301,6 +308,10 @@ const handleFixtureRequest = async (req, res) => {
     else if (url.pathname === '/models') result = { data: [{ id: 'deepseek-flash' }] };
     else if (url.pathname === '/fixture/recovery-state' && recoveryEnabled) result = recoveryState;
     else if (url.pathname === '/fixture/valuation-eircode-state') result = valuationEircodeState;
+    else if (url.pathname === '/fixture/legacy-transcript-index' && process.env.OFFICE_SMOKE_LIVE_VOICE === '1' && req.method === 'POST') {
+      legacyTranscriptIndex = body?.enabled === true;
+      result = { ok: true };
+    }
     else if (url.pathname === '/fixture/run-leases') result = [...runLeases];
     else if (url.pathname === '/fixture/live-voice-storage' && process.env.OFFICE_SMOKE_LIVE_VOICE === '1') {
       const identity = url.searchParams.get('id');

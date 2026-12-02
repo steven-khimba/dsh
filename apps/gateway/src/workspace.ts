@@ -790,7 +790,7 @@ export class Workspace extends WorkspacePropertyRuntime {
       }
       return Response.json({ results: result });
     }
-    if (path === '/sessions' && request.method === 'GET') return Response.json(this.store.listSessions());
+    if (path === '/sessions' && request.method === 'GET') return Response.json(this.store.listSessions(true));
     if (path === '/sessions' && request.method === 'POST') return commitRuntimeSessionCreation(this, body,
       async () => epoch === await this.ctx.storage.get('epoch') && !this.stopping && !this.deleting, value => this.store.createSession(value));
     if (path === '/prompt-receipts/claim' && request.method === 'POST') {
@@ -805,7 +805,7 @@ export class Workspace extends WorkspacePropertyRuntime {
     if (match) {
       const id = decodeURIComponent(match[1]!);
       if (request.method === 'GET' && match[2] === 'summary') return Response.json(this.store.sessionSummary(id));
-      if (request.method === 'GET') return Response.json(match[2] === 'events' ? this.store.readEvents(id, Number(url.searchParams.get('offset') ?? 0), Number(url.searchParams.get('limit') ?? 1000)) : this.store.session(id));
+      if (request.method === 'GET') return Response.json(match[2] === 'events' ? this.store.readEvents(id, Number(url.searchParams.get('offset') ?? 0), Number(url.searchParams.get('limit') ?? 1000)) : this.store.session(id, true));
       if (request.method === 'POST' && match[2] === 'append') {
         if (this.bindingSessions.has(id)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
         await this.prepareTrace(id);

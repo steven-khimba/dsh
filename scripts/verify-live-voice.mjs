@@ -101,6 +101,7 @@ await withFrontendBuildLock(async () => {
 
     const transcriptId = `voice-transcript-${crypto.randomUUID()}`;
     const transcriptMarker = 'SYNTHETIC_SAVED_CALL';
+    assert.ok((await request(`${fixture}/fixture/legacy-transcript-index`, { enabled: true })).ok);
     const oldTranscript = await request(`${fixture}/sessions`, {
       header: { id: transcriptId, version: 4, createdAt: Date.now(), isSeeded: false, voiceTranscript: true },
     });
@@ -110,6 +111,10 @@ await withFrontendBuildLock(async () => {
         id: 'synthetic-transcript-message', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: transcriptMarker }],
       },
     }])).ok);
+    const oldListing = await native('session/list', {});
+    assert.equal(oldListing.result?.ok, true);
+    assert.ok(!JSON.stringify(oldListing.result?.value).includes(transcriptId));
+    assert.ok((await request(`${fixture}/fixture/legacy-transcript-index`, { enabled: false })).ok);
     const callListing = await native('session/list', {});
     assert.ok(JSON.stringify(callListing.result?.value).includes(transcriptId), 'Harness omitted the saved call from its session list.');
     const callHistory = await native('session/page', { address: { kind: 'session', sessionId: transcriptId } });
