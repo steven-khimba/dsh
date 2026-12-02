@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { REALTIME_VOICE_MODEL } from './live-voice-realtime.js';
 import type { LiveVoiceTranscriptEntry, LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
 import type { WorkspaceStore } from './workspace-store.js';
-import { workspaceDirectory } from './workspace-voice-history-metadata.js';
+import { voiceTranscriptSettlement, workspaceDirectory } from './workspace-voice-history-metadata.js';
 
 const entrySchema = z.strictObject({
   speaker: z.enum(['user', 'assistant']),
@@ -61,6 +61,7 @@ function transcriptMessage(entry: LiveVoiceTranscriptEntry, seq: number, time: n
   return {
     seq, time, type: 'assistant/message', surfaceOp: 'append',
     data: {
+      ...voiceTranscriptSettlement(entry.turn),
       message: {
         id: `voice-assistant-${entry.itemId}-${entry.part}`, role: 'assistant',
         source: { kind: 'model', provider: 'openai', model: REALTIME_VOICE_MODEL },

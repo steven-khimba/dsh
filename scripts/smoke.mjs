@@ -16,7 +16,7 @@ const storeModulePath = '../.data/smoke/store.mjs';
 const { WorkspaceStore } = /** @type {{ WorkspaceStore: new (storage: object) => {
  * createSession(input: unknown): unknown, listSessions(runtime?: boolean): StoredSession[], claimPrompt(input: unknown): unknown,
  * completePrompt(input: unknown): unknown, releasePrompt(input: unknown): unknown, append(id: string, input: unknown): unknown,
- * readEvents(id: string, offset: number, limit: number): unknown, session(id: string, runtime?: boolean): StoredSession | null,
+ * readEvents(id: string, offset: number, limit: number, runtime?: boolean): unknown, session(id: string, runtime?: boolean): StoredSession | null,
  * todoMessageEvents(id: string, before?: number): { events: unknown[], nextBefore: number | null },
  * openUnit(input: unknown): unknown, mutateUnit(name: string, input: unknown): unknown, loadUnit(name: string): unknown
  * } }} */ (await import(storeModulePath));
@@ -288,7 +288,7 @@ const handleFixtureRequest = async (req, res) => {
     else if (url.pathname === '/prompt-receipts/release') result = store.releasePrompt(body);
     else if (url.pathname.startsWith('/sessions/')) {
       const [, , id, operation] = url.pathname.split('/'); if (!id) throw new Error('Session fixture requires an id.');
-      result = operation === 'append' ? store.append(id, body) : operation === 'events' ? store.readEvents(id, Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit'))) : fixtureSession(store.session(id, true));
+      result = operation === 'append' ? store.append(id, body) : operation === 'events' ? store.readEvents(id, Number(url.searchParams.get('offset')), Number(url.searchParams.get('limit')), !legacyTranscriptIndex) : fixtureSession(store.session(id, true));
     }
     else if (url.pathname === '/units/open') result = store.openUnit(body);
     else if (url.pathname.startsWith('/units/')) result = req.method === 'POST' ? store.mutateUnit(url.pathname.slice(7), body) : store.loadUnit(url.pathname.slice(7));

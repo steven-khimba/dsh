@@ -101,6 +101,7 @@ await withFrontendBuildLock(async () => {
 
     const transcriptId = `voice-transcript-${crypto.randomUUID()}`;
     const transcriptMarker = 'SYNTHETIC_SAVED_CALL';
+    const assistantMarker = 'SYNTHETIC_SAVED_REPLY';
     assert.ok((await request(`${fixture}/fixture/legacy-transcript-index`, { enabled: true })).ok);
     const oldTranscript = await request(`${fixture}/sessions`, {
       header: { id: transcriptId, version: 4, createdAt: Date.now(), isSeeded: false, voiceTranscript: true },
@@ -109,6 +110,12 @@ await withFrontendBuildLock(async () => {
     assert.ok((await request(`${fixture}/sessions/${transcriptId}/append`, [{
       seq: 0, time: Date.now(), type: 'user/message', surfaceOp: 'append', data: {
         id: 'synthetic-transcript-message', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: transcriptMarker }],
+      },
+    }, {
+      seq: 1, time: Date.now(), type: 'assistant/message', surfaceOp: 'append', data: {
+        interrupted: false, voiceTranscript: { turn: 1, itemId: 'reply', part: 0, order: 1 },
+        message: { id: 'synthetic-transcript-reply', role: 'assistant', source: { kind: 'model', provider: 'openai', model: 'fixture' },
+          content: [{ type: 'text', text: assistantMarker }] },
       },
     }])).ok);
     const oldListing = await native('session/list', {});
@@ -120,6 +127,7 @@ await withFrontendBuildLock(async () => {
     const callHistory = await native('session/page', { address: { kind: 'session', sessionId: transcriptId } });
     assert.equal(callHistory.result?.ok, true);
     assert.ok(JSON.stringify(callHistory.result?.value).includes(transcriptMarker), 'Harness did not return the saved transcript.');
+    assert.ok(JSON.stringify(callHistory.result?.value).includes(assistantMarker), 'Harness did not return the saved assistant reply.');
 
     const created = await native('session/create', { cwd: resolve(dataRoot, 'workspace') });
     assert.equal(created.result?.ok, true);

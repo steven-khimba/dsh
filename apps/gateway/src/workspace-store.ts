@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import { encodeWorkspaceEvents, ensureSqliteIndexes, ensureWorkspaceEventIndexes, insertWorkspaceEvents, MAX_WORKSPACE_EVENT_BYTES } from './workspace-event-storage.js';
-import { readVoiceHistoryMetadata, workspaceSessionSnapshot } from './workspace-voice-history-metadata.js';
+import { isVoiceTranscriptHeader, readVoiceHistoryMetadata, voiceTranscriptRuntimeEvent, workspaceSessionSnapshot } from './workspace-voice-history-metadata.js';
 import { TODO_RECEIPT_CREATED_INDEX_SQL, TODO_RECEIPT_CREATED_SQL, TODO_RECEIPT_DOMAIN_SQL, TODO_RECEIPT_EXPIRY_SQL, TODO_RECEIPT_INDEX_SQL } from './todo-receipts.js';
 
 export interface SqlExecutor { exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[] }; }
@@ -708,10 +708,10 @@ export class WorkspaceStore {
       return [...previous, ...additions];
     });
   }
-  readEvents(id: string, offset = 0, length = 1000) {
-    if (!this.session(id)) throw new Error('Session not found');
+  readEvents(id: string, offset = 0, length = 1000, runtime = false) {
+    const stored = this.session(id); if (!stored) throw new Error('Session not found');
     z.number().int().nonnegative().parse(offset); z.number().int().min(1).max(1000).parse(length);
-    return this.db.sql.exec<{ event: string }>('SELECT event FROM office_events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?', id, offset, length).toArray().map(r => parseJson(r.event));
+    return this.db.sql.exec<{ event: string }>('SELECT event FROM office_events WHERE session_id=? AND seq>=? ORDER BY seq LIMIT ?', id, offset, length).toArray().map(r => runtime && isVoiceTranscriptHeader(stored.header) ? voiceTranscriptRuntimeEvent(parseJson(r.event)) : parseJson(r.event));
   }
   latestTurnBoundaries(id: string): unknown[] {
     return this.db.sql.exec<{ event: string }>(`SELECT event FROM office_events WHERE session_id=? AND seq IN (

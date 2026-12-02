@@ -1,16 +1,37 @@
+import { z } from 'zod';
 import type { SqlExecutor } from './workspace-store.js';
 
 export const workspaceDirectory = '/workspace';
 
+export function isVoiceTranscriptHeader(header: { id: string } & Record<string, unknown>) {
+  return header.voiceTranscript === true && header.id.startsWith('voice-transcript-');
+}
+
 export function workspaceSessionSnapshot(header: { id: string } & Record<string, unknown>, eventCount: number, runtime: boolean) {
+  if (!isVoiceTranscriptHeader(header)) return { header, revision: String(eventCount) };
   // Harness omits saved sessions with no working directory from its list and
   // history reads. Supply the existing workspace mount for older transcripts.
-  if (header.voiceTranscript !== true || !header.id.startsWith('voice-transcript-') || header.cwd !== undefined) {
-    return { header, revision: String(eventCount) };
-  }
-  // The runtime's derived index reuses a stored header while its revision is
-  // equal. Invalidate that projection without appending to the saved call.
-  return { header: { ...header, cwd: workspaceDirectory }, revision: runtime ? `transcript-cwd:${eventCount}` : String(eventCount) };
+  const projected = header.cwd === undefined ? { ...header, cwd: workspaceDirectory } : header;
+  // The derived index also caches event projections. The runtime can refresh
+  // them without appending or renumbering messages in the saved call.
+  return { header: projected, revision: runtime ? `transcript-v2:${eventCount}` : String(eventCount) };
+}
+
+const legacyAssistantTranscript = z.looseObject({
+  type: z.literal('assistant/message'),
+  data: z.looseObject({
+    voiceTranscript: z.looseObject({ turn: z.number().int().nonnegative() }),
+    turn: z.undefined().optional(), step: z.undefined().optional(), stream: z.undefined().optional(),
+  }),
+});
+
+export function voiceTranscriptSettlement(turn: number) {
+  return { turn, step: 0, stream: [] };
+}
+
+export function voiceTranscriptRuntimeEvent(event: unknown): unknown {
+  const legacy = legacyAssistantTranscript.safeParse(event).data;
+  return legacy ? { ...legacy, data: { ...legacy.data, ...voiceTranscriptSettlement(legacy.data.voiceTranscript.turn) } } : event;
 }
 
 export function readVoiceHistoryMetadata(sql: SqlExecutor) {
