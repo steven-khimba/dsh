@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { Script } from 'node:vm';
 
-const EXPECTED_SOURCE_DIGEST = 'ebd5f6a15d57b7ffc771e81b6fec848e189ef1ad5535b0a2cdc0bbd9e6a53285';
+const EXPECTED_SOURCE_DIGEST = 'fac7fbbb220758743f0dbe66a0ba6ef0e8d291e113d865e5ace0b781b7c2ff21';
 const PATCH_SPEC = JSON.stringify({
   version: 2,
   tabs: ['mailbox', 'drafts'],
@@ -70,7 +70,7 @@ export function patchHostedEmailClientSource(source) {
     return assertPatched(source);
   }
   if (digest(source) !== EXPECTED_SOURCE_DIGEST) {
-    throw new Error('dsh-email changed from pinned 1.0.1; review the hosted Email UI projection before building.');
+    throw new Error('dsh-email changed from pinned 1.1.0; review the hosted Email UI projection before building.');
   }
 
   let next = replaceOnce(source, '// Generated: shared optional update controls; edit the original client templates.\n',
