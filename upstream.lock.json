@@ -3,7 +3,7 @@
   "tag": "dsh-v0.2.3-alpha.3",
   "commit": "841f76d3c51966375ebed9b25512ebce4ac02079",
   "npmVersion": "0.2.3-alpha.3",
-  "libreofficeKit": "0.2.4",
+  "libreofficeKit": "0.2.5",
   "license": "MIT",
   "reviewPolicy": "Upgrade deliberately and rerun persistence, native session, document and deployment acceptance checks."
 }

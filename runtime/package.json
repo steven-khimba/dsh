@@ -12,7 +12,7 @@
     "@deepseek-ai/dsh-tool-document": "0.2.3-alpha.3",
     "@deepseek-ai/dsh-tool-workspace-dependencies": "0.2.3-alpha.3",
     "@deepseek-ai/dsh-web-app": "0.2.3-alpha.3",
-    "@deepseek-ai/libreoffice-kit": "0.2.4",
+    "@deepseek-ai/libreoffice-kit": "0.2.5",
     "@dsh-office/estate-agents": "0.1.0",
     "@dsh-office/hosted-office": "0.1.0",
     "http-proxy": "1.18.1",

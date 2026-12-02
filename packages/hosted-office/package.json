@@ -62,9 +62,9 @@
     "@deepseek-ai/dsh-tools": "0.2.3-alpha.3",
     "@deepseek-ai/dsh-typert-protocol": "0.2.3-alpha.3",
     "@deepseek-ai/dsh-workspace": "0.2.3-alpha.3",
-    "@deepseek-ai/libreoffice-kit": "0.2.4",
+    "@deepseek-ai/libreoffice-kit": "0.2.5",
     "@nagi-ovo/dsh-visualize": "file:../../vendor/dsh-visualize-0.1.10-dsh-alpha.3.tgz",
-    "dsh-email": "1.0.1",
+    "dsh-email": "1.1.0",
     "saxes": "6.0.0"
   },
   "engines": {

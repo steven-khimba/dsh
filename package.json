@@ -65,7 +65,7 @@
     "@pdf-lib/fontkit": "1.1.1",
     "ajv": "8.20.0",
     "hono": "4.13.23",
-    "jose": "6.2.18",
+    "jose": "6.2.19",
     "pdf-lib": "1.17.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
@@ -86,6 +86,7 @@
       "undici": "8.13.1"
     },
     "@deepseek-ai/libreoffice-kit": {
+      ".": "0.2.5",
       "fflate": "0.8.3"
     },
     "sharp": "0.35.6",
@@ -97,12 +98,14 @@
     },
     "@typescript-eslint/typescript-estree": {
       "minimatch": "11.0.9"
-    }
+    },
+    "cross-spawn": "7.1.2",
+    "ws": "8.23.1"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261129.1",
+    "@cloudflare/workers-types": "5.20261201.1",
     "@eslint/js": "10.0.1",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@types/node": "26.6.11",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
@@ -110,15 +113,15 @@
     "esbuild": "0.28.2",
     "eslint": "10.16.0",
     "eslint-plugin-react-hooks": "7.1.1",
-    "globals": "17.14.0",
+    "globals": "17.15.0",
     "node": "26.13.1",
     "postcss": "8.5.34",
     "sharp": "0.35.6",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.74.0",
-    "vite": "8.4.0",
+    "vite": "8.4.1",
     "vitest": "5.1.2",
-    "wrangler": "4.169.1",
+    "wrangler": "4.170.0",
     "yaml": "2.9.1"
   }
 }
