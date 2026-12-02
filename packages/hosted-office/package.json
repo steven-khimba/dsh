@@ -62,9 +62,9 @@
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
     "@deepseek-ai/dsh-typert-protocol": "0.2.2-rc.5",
     "@deepseek-ai/dsh-workspace": "0.2.2-rc.5",
-    "@deepseek-ai/libreoffice-kit": "0.2.3",
+    "@deepseek-ai/libreoffice-kit": "0.2.5",
     "@nagi-ovo/dsh-visualize": "https://codeload.github.com/Nagi-ovo/dsh-visualize/tar.gz/6a713a74795fc3043eaad86acf49ac23211ac238",
-    "dsh-email": "0.31.0",
+    "dsh-email": "1.1.0",
     "saxes": "6.0.0"
   },
   "engines": {

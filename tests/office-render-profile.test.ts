@@ -32,12 +32,17 @@ it('mounts the Office renderer beside skill activation', async () => {
     expect(connection.models.find(model => model.id === 'deepseek-flash')?.inputModalities)
       .toEqual(['text', 'image']);
 
-    for (const packageName of [
+    const rendererPackages = [
       '@deepseek-ai/dsh-office-kit',
       '@deepseek-ai/dsh-tool-office',
       '@deepseek-ai/libreoffice-kit',
-      '@deepseek-ai/libreoffice-kit-wasm',
-    ]) expect(import.meta.resolve(`${packageName}/package.json`)).toContain('/node_modules/');
+      process.platform === 'linux'
+        ? `@deepseek-ai/libreoffice-kit-linux-${process.arch}-glibc`
+        : `@deepseek-ai/libreoffice-kit-${process.platform}-${process.arch}`,
+    ];
+    for (const packageName of rendererPackages) {
+      expect(import.meta.resolve(`${packageName}/package.json`)).toContain('/node_modules/');
+    }
   } finally {
     await rm(home, { recursive: true, force: true });
   }

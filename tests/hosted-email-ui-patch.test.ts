@@ -33,7 +33,7 @@ describe('hosted Email workbench availability', () => {
       ? original.replace(/\/\* DSH Office hosted email UI patch sha256=[a-f\d]{64} \*\/\n/u, '')
       : `${original}\n// upstream drift`;
     expect(() => patchHostedEmailClientSource(changed)).toThrow(
-      'changed from pinned 0.31.0',
+      'changed from pinned 1.1.0',
     );
   });
 });

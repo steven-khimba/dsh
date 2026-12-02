@@ -201,7 +201,7 @@ export const rendererArtifactSchema = z.object({
   digest: hexDigest,
   dataBase64: z.string().min(1),
 }).strict().refine(rendererFormatMatches, {
-  message: 'Artifact filename, kind and content type must match the versioned renderer manifest',
+  error: 'Artifact filename, kind and content type must match the versioned renderer manifest',
 });
 
 const pdfActiveNames = new Set([
