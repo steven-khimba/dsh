@@ -23,6 +23,10 @@ interface CreationScope {
 const creationScopes = new WeakMap<object, Map<string, Map<string, CreationScope>>>();
 const nativeSessionId = /^ios-[A-Za-z0-9_-]{43}$/u;
 
+export async function nativeConversationId(workspaceId: string, requestId: string): Promise<string> {
+  return 'ios-' + await hash(['native-conversation-create', workspaceId, requestId].join('\0'));
+}
+
 export async function nativeSessionCreationAllowed(owner: object, id: unknown, admissionId: unknown): Promise<boolean> {
   if (typeof id !== 'string' || !nativeSessionId.test(id)) return true;
   if (typeof admissionId !== 'string') return false;
@@ -59,7 +63,7 @@ export async function createThroughRuntime(owner: object, input: NativeCreateInp
   contextual?: { id: string; commit(body: unknown): unknown; beforeCommit?: () => Promise<boolean> }): Promise<Response> {
   const parsed = nativeCreateBody.safeParse(input);
   if (!parsed.success) return nativeError(400, 'Invalid new conversation request');
-  const id = contextual?.id ?? 'ios-' + await hash(['native-conversation-create', parsed.data.expectedWorkspaceId, parsed.data.requestId].join('\0'));
+  const id = contextual?.id ?? await nativeConversationId(parsed.data.expectedWorkspaceId, parsed.data.requestId);
   if (!await authorised()) return nativeError(401, 'Sign in to continue');
   if (wasDeleted(id)) return nativeError(410, 'This conversation was deleted.', 'conversation_deleted');
   if (durableCount(id) === undefined && atCapacity()) {

@@ -14,7 +14,9 @@ it('recovers an unconfirmed valuation once, continues independently of voice, an
   env.NATIVE_IOS_ORGANISATIONS = 'org-a';
   const connection = workspace as any;
   connection.ctx.waitUntil = vi.fn();
-  vi.spyOn(workspace, 'launch').mockResolvedValue();
+  let markRuntimeReady!: () => void;
+  const ready = new Promise<void>(resolve => { markRuntimeReady = resolve; });
+  const launchRuntime = vi.spyOn(workspace, 'launch').mockReturnValue(ready);
   const native = await issueNativeSession(env, 'alice');
   const headers = { authorization: `Bearer ${native.accessToken}`, 'content-type': 'application/json' };
   const preference = `${env.APP_ORIGIN}/api/mobile/v1/preferences/ai`;
@@ -28,30 +30,19 @@ it('recovers an unconfirmed valuation once, continues independently of voice, an
   const owner = (path: string, body?: unknown, extra?: HeadersInit) => workspace.runtimeRequest(new Request(
     `http://office.internal${path}`, body === undefined ? undefined : { method: 'POST', body: JSON.stringify(body), headers: extra },
   ), 'current');
-  const createdIds = new Set<string>();
-  let createAttempts = 0;
+  const store = (workspace as unknown as { store: WorkspaceStore }).store;
+  const submittedIds = new Set<string>();
   let promptAttempts = 0;
   let admittedPrompts = 0;
   const bridge = vi.fn(async (request: Request) => {
-    const path = new URL(request.url).pathname;
-    if (path === '/__bridge/native-session-create') {
-      const { conversationId: id } = await request.json() as { conversationId: string };
-      const header = { id, createdAt: 1000, cwd: '/workspace' };
-      const nativeCreateAdmissionId = request.headers.get('X-Office-Conversation-Admission');
-      expect((await owner('/native-rename/authority', { conversationId: id, admissionId: nativeCreateAdmissionId })).status).toBe(204);
-      if (!createdIds.has(id)) {
-        expect((await owner('/sessions', { header, nativeCreateAdmissionId })).status).toBe(200);
-        createdIds.add(id);
-      }
-      if (++createAttempts === 1) return new Response(null, { status: 504 });
-      return Response.json({ id, title: 'Untitled conversation', createdAt: 1000, eventCount: 0, revision: '0' });
-    }
-    expect(path).toBe('/api/session/prompt');
+    expect(new URL(request.url).pathname).toBe('/api/session/prompt');
     const { rpcId, payload } = await request.json() as {
       rpcId: string;
       payload: { args: { request: { sessionId: string; requestId: string; mode: string; content: [{ text: string }] } } };
     };
     const saved = payload.args.request;
+    submittedIds.add(saved.sessionId);
+    expect(store.session(saved.sessionId)).toMatchObject({ header: { cwd: '/workspace', version: 4 }, eventCount: 0 });
     expect(saved.mode).toBe('queue');
     expect(saved.content[0].text).toMatch(/^\/property-valuation\n/u);
     expect(saved.content[0].text).toContain('property-valuation skill');
@@ -80,10 +71,14 @@ it('recovers an unconfirmed valuation once, continues independently of voice, an
   const lease = connection.liveVoiceRuns.get(voiceId);
   const launch = connection.startVoiceValuation(voiceId, intake, authority) as Promise<{ conversationId: string; status: string }>;
   const repeated = connection.startVoiceValuation(voiceId, { ...intake, details: 'No visit had taken place' }, authority);
+  await vi.waitFor(() => expect(launchRuntime).toHaveBeenCalledOnce());
+  expect(store.listSessions()).toMatchObject([{ header: { cwd: '/workspace', version: 4 }, eventCount: 0 }]);
+  expect(bridge).not.toHaveBeenCalled();
+  markRuntimeReady();
   await expect(launch).rejects.toThrow('valuation prompt could not be confirmed');
   const { conversationId } = await repeated;
-  expect(createdIds).toEqual(new Set([conversationId]));
-  expect(createAttempts).toBe(3);
+  expect(submittedIds).toEqual(new Set([conversationId]));
+  expect(store.listSessions().map(session => session.header.id)).toEqual([conversationId]);
   expect(promptAttempts).toBe(3);
   expect(admittedPrompts).toBe(1);
   await expect(connection.voiceValuationStatus(voiceId, conversationId)).resolves.toMatchObject({ status: 'queued' });
@@ -95,7 +90,6 @@ it('recovers an unconfirmed valuation once, continues independently of voice, an
   const append = (events: unknown[]) => owner(`/sessions/${conversationId}/append`, events);
   const noisyEvents = Array.from({ length: 110 }, (_, i) => ({ seq: i + 1, time: 2000, type: 'step/end', data: { turn: 1 } }));
   expect((await append([{ seq: 0, time: 2000, type: 'turn/start', data: { turn: 1 } }, ...noisyEvents])).status).toBe(200);
-  const store = (workspace as unknown as { store: WorkspaceStore }).store;
   expect(readVoiceValuationJob(store, conversationId)).toMatchObject({ status: 'running' });
   const filename = 'reports/draft-valuation.docx';
   const artifact = await workspace.putArtifact(filename, new TextEncoder().encode('Example'), wordContentType, 'generated', 'current');

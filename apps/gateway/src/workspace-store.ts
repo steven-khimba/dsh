@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import { encodeWorkspaceEvents, ensureSqliteIndexes, ensureWorkspaceEventIndexes, insertWorkspaceEvents, MAX_WORKSPACE_EVENT_BYTES } from './workspace-event-storage.js';
-import { readVoiceHistoryMetadata } from './workspace-voice-history-metadata.js';
+import { readVoiceHistoryMetadata, voiceTranscriptWorkspaceHeader } from './workspace-voice-history-metadata.js';
 import { TODO_RECEIPT_CREATED_INDEX_SQL, TODO_RECEIPT_CREATED_SQL, TODO_RECEIPT_DOMAIN_SQL, TODO_RECEIPT_EXPIRY_SQL, TODO_RECEIPT_INDEX_SQL } from './todo-receipts.js';
 
 export interface SqlExecutor { exec<T extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): { toArray(): T[] }; }
@@ -297,7 +297,7 @@ export class WorkspaceStore {
   session(id: string) {
     identifier.parse(id);
     const row = this.db.sql.exec<{ id: string; header: string; inherited: number; next_seq: number }>('SELECT * FROM office_sessions WHERE id=?', id).toArray()[0];
-    return row ? { header: sessionHeader.parse(parseJson(row.header)), inheritedEventCount: row.inherited, eventCount: row.next_seq, revision: String(row.next_seq) } : null;
+    return row ? { header: voiceTranscriptWorkspaceHeader(sessionHeader.parse(parseJson(row.header))), inheritedEventCount: row.inherited, eventCount: row.next_seq, revision: String(row.next_seq) } : null;
   }
   sessionSummary(id: string) {
     const session = this.session(id);
@@ -405,7 +405,7 @@ export class WorkspaceStore {
         const titleEvent = row.title_event === null ? undefined : object(parseJson(row.title_event));
         const title = object(titleEvent?.data)?.title;
         return [{
-          header: sessionHeader.parse(parseJson(row.header)), inheritedEventCount: row.inherited, eventCount: row.next_seq,
+          header: voiceTranscriptWorkspaceHeader(sessionHeader.parse(parseJson(row.header))), inheritedEventCount: row.inherited, eventCount: row.next_seq,
           revision: String(row.next_seq), title: typeof title === 'string' ? title : 'Untitled conversation',
         }];
       } catch {

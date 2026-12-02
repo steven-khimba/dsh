@@ -521,7 +521,6 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     const launch = launchVoiceValuation({
       owner: this, store: this.store, workspaceId: authority.workspaceId,
       authorised: () => this.nativeConversationAccessActive(createAuthority, true),
-      forwardCreate: request => this.proxyWithAuthority(request, createAuthority),
       forwardPrompt: request => this.proxyWithAuthority(request, promptAuthority),
     }, voiceId, intake);
     const entry: VoiceValuationLaunch = { core, intake, launch };

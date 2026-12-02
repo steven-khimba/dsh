@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { REALTIME_VOICE_MODEL } from './live-voice-realtime.js';
 import type { LiveVoiceTranscriptEntry, LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
 import type { WorkspaceStore } from './workspace-store.js';
+import { workspaceDirectory } from './workspace-voice-history-metadata.js';
 
 const entrySchema = z.strictObject({
   speaker: z.enum(['user', 'assistant']),
@@ -155,7 +156,7 @@ export function createWorkspaceLiveVoiceTranscript(owner: WorkspaceTranscriptOwn
       const existing = owner.store.session(sessionId);
       if (!existing) {
         owner.store.createSession({
-          header: { id: sessionId, version: 4, createdAt: Date.now(), isSeeded: false, voiceTranscript: true },
+          header: { id: sessionId, version: 4, createdAt: Date.now(), cwd: workspaceDirectory, isSeeded: false, voiceTranscript: true },
           inheritedEventCount: 0,
         });
       } else if (existing.header.voiceTranscript !== true || existing.eventCount !== 0) {

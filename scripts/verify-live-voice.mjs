@@ -78,6 +78,44 @@ await withFrontendBuildLock(async () => {
     }
     assert.ok(ready, 'The local Harness runtime did not become ready.');
 
+    const valuationId = `ios-${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')}`;
+    const workspacePath = resolve(dataRoot, 'workspace');
+    const reservation = await request(`${fixture}/sessions`, {
+      header: { id: valuationId, version: 4, createdAt: Date.now(), cwd: workspacePath, isSeeded: false }, inheritedEventCount: 0,
+    });
+    assert.ok(reservation.ok);
+    const valuationMarker = 'SYNTHETIC_VALUATION_HANDOFF';
+    const handedOff = await native('session/prompt', {
+      sessionId: valuationId, requestId: `reagent-ios:${crypto.randomUUID()}`, mode: 'queue',
+      content: [{ type: 'text', text: valuationMarker }],
+    });
+    assert.equal(handedOff.result?.ok, true, JSON.stringify(handedOff));
+    const valuationStop = Date.now() + 10_000;
+    let valuationEvents = '';
+    while (Date.now() < valuationStop) {
+      valuationEvents = await (await request(`${fixture}/sessions/${valuationId}/events?offset=0&limit=100`)).text();
+      if (valuationEvents.includes('"turn/end"')) break;
+      await delay(25);
+    }
+    assert.ok(valuationEvents.includes(valuationMarker) && valuationEvents.includes('"turn/end"'), 'The saved valuation turn did not finish.');
+
+    const transcriptId = `voice-transcript-${crypto.randomUUID()}`;
+    const transcriptMarker = 'SYNTHETIC_SAVED_CALL';
+    const oldTranscript = await request(`${fixture}/sessions`, {
+      header: { id: transcriptId, version: 4, createdAt: Date.now(), isSeeded: false, voiceTranscript: true },
+    });
+    assert.ok(oldTranscript.ok);
+    assert.ok((await request(`${fixture}/sessions/${transcriptId}/append`, [{
+      seq: 0, time: Date.now(), type: 'user/message', surfaceOp: 'append', data: {
+        id: 'synthetic-transcript-message', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: transcriptMarker }],
+      },
+    }])).ok);
+    const callListing = await native('session/list', {});
+    assert.ok(JSON.stringify(callListing.result?.value).includes(transcriptId), 'Harness omitted the saved call from its session list.');
+    const callHistory = await native('session/page', { address: { kind: 'session', sessionId: transcriptId } });
+    assert.equal(callHistory.result?.ok, true);
+    assert.ok(JSON.stringify(callHistory.result?.value).includes(transcriptMarker), 'Harness did not return the saved transcript.');
+
     const created = await native('session/create', { cwd: resolve(dataRoot, 'workspace') });
     assert.equal(created.result?.ok, true);
     const savedSession = /** @type {{ sessionId?: string } | undefined} */ (created.result?.value);
@@ -132,7 +170,7 @@ await withFrontendBuildLock(async () => {
     const stored = await request(`${fixture}/fixture/live-voice-storage?id=${encodeURIComponent(voiceId)}`);
     assert.equal(stored.ok, true);
     assert.deepEqual(await stored.json(), { sessions: 0, events: 0, receipts: 0, records: 0 });
-    console.log('Temporary Harness voice tenant skill loading, exact W91 Y04D valuation lookup, native To-Do handoff, replay and saved chat isolation verified.');
+    console.log('Harness valuation prompt admission, legacy transcript history, temporary voice isolation, exact Eircode lookup and To-Do handoff verified.');
   } catch (error) {
     console.error(output);
     throw error;

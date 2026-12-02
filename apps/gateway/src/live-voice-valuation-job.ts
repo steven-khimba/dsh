@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { normaliseEircodeInput } from './eircode-format.js';
-import { createThroughRuntime } from './native-conversation-create.js';
+import { nativeConversationId } from './native-conversation-create.js';
 import { submitThroughPromptBridge } from './native-prompt.js';
-import { boundedJson, sha256Hex } from './security.js';
+import { sha256Hex } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
+import { workspaceDirectory } from './workspace-voice-history-metadata.js';
 
 const spokenValuationIntake = z.strictObject({
   subject: z.string().trim().min(1).max(500),
@@ -78,15 +79,14 @@ export type VoiceValuationJob = {
 };
 
 type ValuationStore = Pick<WorkspaceStore,
-  'session' | 'sessionWasDeleted' | 'sessionCapacityReached' | 'readEvents' | 'eventPage' | 'latestTurnBoundaries' | 'propertyResults'>;
+  'session' | 'readEvents' | 'eventPage' | 'latestTurnBoundaries' | 'propertyResults'>;
 type Forward = (request: Request) => Promise<Response>;
 
 interface VoiceValuationOwner {
   owner: object;
-  store: ValuationStore;
+  store: Pick<WorkspaceStore, 'session' | 'sessionWasDeleted' | 'createSession'>;
   workspaceId: string;
   authorised: () => Promise<boolean>;
-  forwardCreate: Forward;
   forwardPrompt: Forward;
 }
 
@@ -135,14 +135,17 @@ function requestUuid(digest: string): string {
 
 export class UnconfirmedVoiceValuationLaunch extends Error {}
 
-async function confirmValuationLaunchStep(send: () => Promise<Response>, message: string): Promise<Response> {
-  // Both native commands are replayable with the exact original request ID.
+async function submitValuationPrompt(send: () => Promise<Response>): Promise<void> {
+  // The prompt bridge reconciles retries with the original durable request ID.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const response = await send().catch(() => undefined);
-    if (response && response.status < 500) return response;
     await response?.body?.cancel();
+    if (response?.ok) return;
+    // Keep diagnostics free of intake text, response bodies and credentials.
+    console.warn('live_voice_valuation_launch', { phase: 'prompt_admission', attempt: attempt + 1, status: response?.status ?? null });
+    if (response && response.status < 500) break;
   }
-  throw new UnconfirmedVoiceValuationLaunch(message);
+  throw new UnconfirmedVoiceValuationLaunch('The valuation prompt could not be confirmed');
 }
 
 /** Use ordinary native conversation and prompt receipts, independent of the voice runtime's cancellation. */
@@ -150,26 +153,20 @@ export async function launchVoiceValuation(owner: VoiceValuationOwner, voiceId: 
   const text = valuationPrompt(intake);
   const digest = await sha256Hex(new TextEncoder().encode(JSON.stringify([owner.workspaceId, voiceId, intake])));
   const requestId = requestUuid(digest);
-  const created = await confirmValuationLaunchStep(() => createThroughRuntime(owner.owner, {
-    requestId, expectedWorkspaceId: owner.workspaceId,
-  },
-    id => owner.store.sessionWasDeleted(id), owner.authorised, owner.forwardCreate,
-    id => owner.store.session(id)?.eventCount, () => owner.store.sessionCapacityReached()),
-  'The private valuation conversation could not be confirmed');
-  if (!created.ok) {
-    await created.body?.cancel();
-    throw new Error('The private valuation conversation could not be opened');
-  }
-  const receipt = z.object({ id: z.string().regex(/^ios-[A-Za-z0-9_-]{43}$/u) }).parse(await boundedJson(created, 2048));
-  const submitted = await confirmValuationLaunchStep(() => submitThroughPromptBridge(owner.owner, {
-    requestId, conversationId: receipt.id, mode: 'queue', text, expectedWorkspaceId: owner.workspaceId,
-  }, owner.authorised, owner.forwardPrompt), 'The valuation prompt could not be confirmed');
-  if (!submitted.ok) {
-    await submitted.body?.cancel();
-    throw new Error('The valuation prompt could not be confirmed');
-  }
-  await submitted.body?.cancel();
-  return { conversationId: receipt.id, status: 'queued' };
+  const conversationId = await nativeConversationId(owner.workspaceId, requestId);
+  if (!await owner.authorised()) throw new Error('The valuation workspace is unavailable');
+  if (owner.store.sessionWasDeleted(conversationId)) throw new Error('The valuation conversation was deleted');
+  // Reserve the ordinary conversation at its storage owner before waiting for
+  // a cold runtime. Harness opens it when the native prompt arrives, without
+  // a separate runtime creation request that can fail before the prompt.
+  if (!owner.store.session(conversationId)) owner.store.createSession({
+    header: { id: conversationId, version: 4, createdAt: Date.now(), cwd: workspaceDirectory, isSeeded: false },
+    inheritedEventCount: 0,
+  });
+  await submitValuationPrompt(() => submitThroughPromptBridge(owner.owner, {
+    requestId, conversationId, mode: 'queue', text, expectedWorkspaceId: owner.workspaceId,
+  }, owner.authorised, owner.forwardPrompt));
+  return { conversationId, status: 'queued' };
 }
 
 const exactPresentation = z.object({

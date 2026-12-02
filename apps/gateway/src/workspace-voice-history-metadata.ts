@@ -1,5 +1,14 @@
 import type { SqlExecutor } from './workspace-store.js';
 
+export const workspaceDirectory = '/workspace';
+
+export function voiceTranscriptWorkspaceHeader(header: { id: string } & Record<string, unknown>) {
+  // Harness omits saved sessions with no working directory from its list and
+  // history reads. Supply the existing workspace mount for older transcripts.
+  return header.voiceTranscript === true && header.id.startsWith('voice-transcript-') && header.cwd === undefined
+    ? { ...header, cwd: workspaceDirectory } : header;
+}
+
 export function readVoiceHistoryMetadata(sql: SqlExecutor) {
   const rows = sql.exec<{ id: string; updated_at: number | null; transcript_status: string | null }>(`
     SELECT session.id,
