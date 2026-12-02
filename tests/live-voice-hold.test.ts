@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { VOICE_BACKGROUND_DELAY_MS, VOICE_HOLD_DELAY_MS } from '../apps/gateway/src/live-voice-tool-wait.js';
+import { LiveVoicePlaybackTelemetry, VOICE_QUERY_TIMEOUT_MS, VOICE_HOLD_DELAY_MS } from '../apps/gateway/src/live-voice-tool-wait.js';
 import type { RuntimeReply } from '../apps/gateway/src/live-voice-workspace-updates.js';
 import { activeTurn, baseConnection } from './live-voice-gateway-fixture.js';
 
@@ -17,7 +17,7 @@ function lookup() {
   }));
   const events = () => provider.send.mock.calls.map(([raw]) => JSON.parse(raw));
   const hold = (playing: boolean) => ({ type: 'working', workspacePending: true, activitySound: playing });
-  return { connection, send, resolveResult, events, hold };
+  return { connection, send, resolveResult, events, hold, runtime };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -51,59 +51,53 @@ describe('hold audio for live voice workspace lookups', () => {
     } finally { await connection.close(false); }
   });
 
-  it('stops hold audio when the caller speaks and continues the accepted work', async () => {
-    const { connection, send, resolveResult, events, hold } = lookup();
+  it('stops hold audio and cancels the lookup when the caller interrupts', async () => {
+    const { connection, send, resolveResult, events, hold, runtime } = lookup();
     try {
       await vi.advanceTimersByTimeAsync(VOICE_HOLD_DELAY_MS);
       connection.interrupt(0, true);
-      expect(send.mock.calls.slice(-2)).toEqual([[hold(false)], [{ type: 'idle' }]]);
-      expect(events().at(-1)?.item.output).toContain('accepted_in_background');
-      expect(connection.detachedToolWork.size).toBe(1);
-      resolveResult({ text: 'The lookup is complete.' });
-      await vi.advanceTimersByTimeAsync(4_000);
-      expect(events().at(-1)?.response.input[0].content[0].text).toContain('The lookup is complete.');
+      expect(send).toHaveBeenCalledWith(hold(false));
+      expect(send).toHaveBeenLastCalledWith({ type: 'idle' });
+      expect(events().at(-1)?.item.output).toBe('{"status":"interrupted"}');
+      expect(runtime.turn.mock.calls[0]?.[0].signal?.aborted).toBe(true);
       expect(connection.detachedToolWork.size).toBe(0);
+      const eventsAfterInterrupt = events();
+      resolveResult({ text: 'Obsolete result.' });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(events()).toEqual(eventsAfterInterrupt);
     } finally { await connection.close(false); }
   });
 
-  it('releases the foreground after 20 seconds and speaks the result after a newer turn', async () => {
-    const { connection, send, resolveResult, events, hold } = lookup();
+  it('returns a timeout rather than claiming that a cold lookup was accepted', async () => {
+    const { connection, send, resolveResult, events, hold, runtime } = lookup();
     try {
-      await vi.advanceTimersByTimeAsync(VOICE_BACKGROUND_DELAY_MS);
-      expect(send.mock.calls.slice(-2)).toEqual([[hold(false)], [{ type: 'idle' }]]);
-      expect(connection.activeTurn).toBeUndefined();
-      expect(events().at(-1)?.item.output).toBe('{"status":"accepted_in_background"}');
-      expect(connection.detachedToolWork.size).toBe(1);
-      connection.queuedTurns.push({ ...activeTurn({ id: 'new-turn', itemId: 'new-user', index: 2 }) });
-      connection.startNextTurn();
-      expect(connection.activeTurn?.id).toBe('new-turn');
-      const newResponse = events().at(-1);
-      resolveResult({ text: 'The valuation file is ready to review.' });
-      await vi.advanceTimersByTimeAsync(4_000);
-      expect(events().at(-1)).toEqual(newResponse);
-      connection.settleTurn(connection.activeTurn, 'completed');
-      await vi.advanceTimersByTimeAsync(4_000);
-      expect(events().at(-1)?.response).toMatchObject({ conversation: 'none', tool_choice: 'none' });
-      expect(events().at(-1)?.response.input[0].content[0].text).toContain('The valuation file is ready to review.');
-    } finally { await connection.close(false); }
-  });
-
-  it('keeps the call open for a background result arriving after the idle limit', async () => {
-    const { connection, resolveResult, events } = lookup();
-    try {
-      await vi.advanceTimersByTimeAsync(VOICE_BACKGROUND_DELAY_MS + 900);
-      const acknowledgement = events().find(event => event.type === 'response.create');
-      expect(acknowledgement?.response.instructions).toContain('You can keep talking');
-      await vi.advanceTimersByTimeAsync(100_000);
-      connection.checkIdle();
-      expect(connection.state).toBe('active');
-      resolveResult({ text: 'The property records are ready.' });
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(VOICE_QUERY_TIMEOUT_MS);
+      expect(send).toHaveBeenCalledWith(hold(false));
+      expect(runtime.turn.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+      expect(events().at(-2)?.item.output).toContain('lookup timed out');
+      expect(events().at(-1)?.response).toMatchObject({ tool_choice: 'none' });
       expect(connection.detachedToolWork.size).toBe(0);
-      connection.checkIdle();
-      expect(connection.state).toBe('active');
+      const eventsAfterTimeout = events();
+      resolveResult({ text: 'Obsolete result.' });
       await vi.advanceTimersByTimeAsync(4_000);
-      expect(events().at(-1)?.response.input[0].content[0].text).toContain('The property records are ready.');
+      expect(events()).toEqual(eventsAfterTimeout);
     } finally { await connection.close(false); }
   });
+});
+
+it('links a native render acknowledgement to its original turn only once', () => {
+  const telemetry = new LiveVoicePlaybackTelemetry();
+  const segment = crypto.randomUUID();
+  const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+  try {
+    telemetry.record(segment, { index: 1, speechEndedAt: Date.now() - 300 });
+    const report = { type: 'playback_rendered', playbackSegment: segment, route: 'speaker', renderDelayMs: 120 } as const;
+    vi.advanceTimersByTime(180);
+    telemetry.report('call-id', 'release-id', report);
+    telemetry.report('call-id', 'release-id', report);
+    expect(log).toHaveBeenCalledExactlyOnceWith('live_voice_playback_rendered', {
+      callId: 'call-id', release: 'release-id', turn: 1, continuation: false,
+      route: 'speaker', clientRenderDelayMs: 120, gatewayPcmToRenderAckMs: 180, speechEndToRenderAckMs: 480,
+    });
+  } finally { log.mockRestore(); }
 });

@@ -21,6 +21,7 @@ export interface DeploymentSettings {
   appOrigin: string;
   databaseName: string;
   liveVoiceOrganisations?: string[];
+  liveVoiceSavedWork?: boolean;
   nativeIOS?: {
     appIdentifier: string;
     organisations: string[];

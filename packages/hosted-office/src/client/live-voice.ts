@@ -122,8 +122,9 @@ function socketUrl(): string {
 
 function mergeHandoffs(current: readonly LiveVoiceHandoff[], incoming: readonly LiveVoiceHandoff[] | undefined): readonly LiveVoiceHandoff[] {
   if (!incoming?.length) return current;
-  const keyed = new Map(current.map(item => [item.destination, item]));
-  for (const item of incoming) keyed.set(item.destination, item);
+  const key = (item: LiveVoiceHandoff) => 'conversationId' in item ? `conversation:${item.conversationId}` : item.destination;
+  const keyed = new Map(current.map(item => [key(item), item]));
+  for (const item of incoming) keyed.set(key(item), item);
   return [...keyed.values()].slice(-4);
 }
 
@@ -132,6 +133,7 @@ export function createComposerLiveVoice(
   contextStore: SnapshotStore<OfficeContext | null>,
   panelInfo: SnapshotStore<{ activePanelId: string | null }>,
   navigate: (destination: string) => Promise<void>,
+  openSession: (sessionId: string) => void,
   prepareTaskDraft: (sessionId: string, prompt: string) => 'applied' | 'preserved' | 'blocked',
 ): (props: Record<string, unknown>) => unknown {
   const { createElement: h } = React;
@@ -481,6 +483,10 @@ export function createComposerLiveVoice(
         return;
       }
       endVoice(false);
+      if ('conversationId' in handoff) {
+        openSession(handoff.conversationId);
+        return;
+      }
       if ('todoTitle' in handoff) {
         window.dispatchEvent(new CustomEvent('dsh-office:review-voice-todo', { detail: { title: handoff.todoTitle } }));
         return;
@@ -496,7 +502,8 @@ export function createComposerLiveVoice(
         view.phase === 'error' ? null : h('span', { className: 'dsh-live-voice__temporary' },
           transcription ? 'Saved transcript' : 'Temporary conversation')),
       view.handoffs.length ? h('nav', { className: 'dsh-live-voice__handoffs', 'aria-label': 'Continue in Reagent' },
-        ...view.handoffs.filter(handoff => !('taskPrompt' in handoff) || sourceSessionId).map(handoff => h('a', { key: `${handoff.destination}-${handoff.label}`, href: handoff.destination,
+        ...view.handoffs.filter(handoff => !('taskPrompt' in handoff) || sourceSessionId).map(handoff => h('a', {
+          key: 'conversationId' in handoff ? `${handoff.destination}-${handoff.conversationId}` : `${handoff.destination}-${handoff.label}`, href: handoff.destination,
           onClick: (event: Event) => navigateHandoff(event, handoff) }, handoff.label))) : null,
       h('div', { className: 'dsh-live-voice__footer' },
         h('p', { className: 'dsh-live-voice__disclosure' }, disclosure),

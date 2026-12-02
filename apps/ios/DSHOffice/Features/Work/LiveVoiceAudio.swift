@@ -1,13 +1,11 @@
 import AVFAudio
 import Foundation
 import OSLog
-import Synchronization
 
 struct LiveVoicePlaybackPosition: Sendable {
     var playedMilliseconds = 0
     var segment: String?
 }
-
 enum LiveVoiceOutputRoute: Equatable, Sendable {
     case receiver, speaker, external
 }
@@ -48,6 +46,7 @@ final class LiveVoiceAudio {
     private var observers: [any NSObjectProtocol] = []
     private var onInvalidated: (@MainActor () -> Void)?
     private var onPlaybackDrained: (@MainActor () -> Void)?
+    private var onPlaybackRendered: (@MainActor (String?, Int, LiveVoicePlaybackRoute) -> Void)?
     private var onOutputRouteChanged: (@MainActor (LiveVoiceOutputRoute) -> Void)?
     private var ownsSession = false
     private var audioGeneration = UUID()
@@ -75,6 +74,10 @@ final class LiveVoiceAudio {
     func setMicrophoneMuted(_ muted: Bool) {
         microphoneMuted = muted
         input?.isVoiceProcessingInputMuted = muted
+    }
+
+    func setPlaybackDucked(_ ducked: Bool) {
+        player?.volume = ducked ? 0.18 : 1
     }
 
     func beginGreetingLatency(_ origin: LiveVoiceGreetingLatencyOrigin) {
@@ -120,6 +123,8 @@ final class LiveVoiceAudio {
 
     func start(
         onInput: @escaping @MainActor (Data) -> Void,
+        onCaptureGap: @escaping @MainActor () -> Void,
+        onPlaybackRendered: @escaping @MainActor (String?, Int, LiveVoicePlaybackRoute) -> Void,
         onPlaybackDrained: @escaping @MainActor () -> Void,
         onInvalidated: @escaping @MainActor () -> Void
     ) throws {
@@ -129,11 +134,12 @@ final class LiveVoiceAudio {
             try activateSession()
             let engine = AVAudioEngine()
             self.engine = engine
-            let capture = try configure(engine)
+            let capture = try configure(engine, onCaptureGap: onCaptureGap)
             engine.prepare()
             try engine.start()
             self.onInvalidated = onInvalidated
             self.onPlaybackDrained = onPlaybackDrained
+            self.onPlaybackRendered = onPlaybackRendered
             consumeCapture(capture, onInput: onInput)
             observeEngineConfiguration(engine)
             observeAudioSession()
@@ -153,7 +159,9 @@ final class LiveVoiceAudio {
         notifyOutputRoute()
     }
 
-    private func configure(_ engine: AVAudioEngine) throws -> AsyncStream<Data> {
+    private func configure(
+        _ engine: AVAudioEngine, onCaptureGap: @escaping @MainActor () -> Void
+    ) throws -> AsyncStream<Data> {
         guard session.isInputAvailable,
               let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: VoicePCM.sampleRate, channels: 1) else {
             throw AudioError.unavailable
@@ -176,7 +184,9 @@ final class LiveVoiceAudio {
         let stream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(8))
         captureStream = stream.continuation
         let tap: @Sendable (AVAudioPCMBuffer, AVAudioTime) -> Void = { buffer, _ in
-            conversion.capture(buffer, into: stream.continuation)
+            conversion.capture(buffer, into: stream.continuation) {
+                Task { @MainActor in onCaptureGap() }
+            }
         }
         let tapFrames = AVAudioFrameCount(hardwareFormat.sampleRate / 10)
         input.installTap(onBus: 0, bufferSize: tapFrames, format: nil, block: tap)
@@ -239,6 +249,7 @@ final class LiveVoiceAudio {
         stopActivitySound()
         onInvalidated = nil
         onPlaybackDrained = nil
+        onPlaybackRendered = nil
         audioGeneration = UUID()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers.removeAll()
@@ -340,6 +351,7 @@ extension LiveVoiceAudio {
         guard generation == playbackGeneration, engine?.isRunning == true else { return }
         if let evidence = playbackEvidence.rendered(at: ProcessInfo.processInfo.systemUptime) {
             LiveVoiceAudioDiagnostics.rendered(evidence, pending: pending.count, route: outputRoute)
+            onPlaybackRendered?(pending.first?.segment, evidence.delayMilliseconds, playbackRoute)
             // This playback callback is a repeatable render proxy. Route, volume, and the physical environment
             // still determine whether a person actually hears the greeting.
             greetingLatency?.finish(.rendered, route: outputRoute)
@@ -468,83 +480,15 @@ extension LiveVoiceAudio {
         default: return .external
         }
     }
-}
 
-final class VoiceCapture: Sendable {
-    // The converter reads this buffer synchronously while the tap still owns it.
-    private struct TapBuffer: @unchecked Sendable {
-        let buffer: AVAudioPCMBuffer
-        var offset: AVAudioFrameCount = 0
-
-        mutating func read(maxFrames: AVAudioFrameCount) -> AVAudioPCMBuffer? {
-            let count = min(maxFrames, buffer.frameLength - offset)
-            guard count > 0 else { return nil }
-            defer { offset += count }
-            if count == buffer.frameLength { return buffer }
-            guard let output = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: count) else { return nil }
-            output.frameLength = count
-            let bytesPerFrame = Int(buffer.format.streamDescription.pointee.mBytesPerFrame)
-            let sourceOffset = Int(offset) * bytesPerFrame
-            let byteCount = Int(count) * bytesPerFrame
-            let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
-            let destination = UnsafeMutableAudioBufferListPointer(output.mutableAudioBufferList)
-            for (inputChannel, outputChannel) in zip(source, destination) {
-                guard let inputData = inputChannel.mData, let outputData = outputChannel.mData else { return nil }
-                outputData.copyMemory(from: inputData.advanced(by: sourceOffset), byteCount: byteCount)
-            }
-            return output
+    private var playbackRoute: LiveVoicePlaybackRoute {
+        guard let output = session.currentRoute.outputs.first else { return .other }
+        switch output.portType {
+        case .builtInSpeaker: return .speaker
+        case .builtInReceiver: return .receiver
+        case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE: return .bluetooth
+        case .headphones, .headsetMic, .usbAudio: return .wired
+        default: return .other
         }
-    }
-
-    private let converter: Mutex<AVAudioConverter>
-
-    init?(input: AVAudioFormat) {
-        guard let format = AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
-            sampleRate: VoicePCM.sampleRate,
-            channels: 1,
-            interleaved: true
-        ), let converter = AVAudioConverter(from: input, to: format) else { return nil }
-        self.converter = Mutex(converter)
-    }
-
-    func capture(_ input: AVAudioPCMBuffer, into stream: AsyncStream<Data>.Continuation) {
-        guard input.frameLength > 0 else { return }
-        let data: Data? = converter.withLock { converter in
-            if input.format != converter.inputFormat {
-                guard let replacement = AVAudioConverter(from: input.format, to: converter.outputFormat) else {
-                    return nil
-                }
-                converter = replacement
-            }
-            return convert(input, using: converter)
-        }
-        guard let data else {
-            stream.finish()
-            return
-        }
-        guard !data.isEmpty else { return }
-        if case .dropped = stream.yield(data) { stream.finish() }
-    }
-
-    private func convert(_ input: AVAudioPCMBuffer, using converter: AVAudioConverter) -> Data? {
-        guard input.format == converter.inputFormat else { return nil }
-        let frames = ceil(Double(input.frameLength) / input.format.sampleRate * VoicePCM.sampleRate)
-        // Leave room for resampling delay when a route provides input in uneven batches.
-        guard frames <= 24_000 else { return nil }
-        let capacity = AVAudioFrameCount(frames) + 256
-        guard let output = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: capacity) else {
-            return nil
-        }
-        let remaining = Mutex(TapBuffer(buffer: input))
-        var error: NSError?
-        let result = converter.convert(to: output, error: &error) { packets, status in
-            let buffer = remaining.withLock { $0.read(maxFrames: packets) }
-            status.pointee = buffer == nil ? .noDataNow : .haveData
-            return buffer
-        }
-        guard result != .error, let samples = output.int16ChannelData?[0] else { return nil }
-        // All supported iOS targets store Int16 in little-endian order.
-        return Data(bytes: samples, count: Int(output.frameLength) * VoicePCM.bytesPerFrame)
     }
 }

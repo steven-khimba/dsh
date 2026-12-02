@@ -85,8 +85,15 @@ await withFrontendBuildLock(async () => {
     });
     assert.ok(reservation.ok);
     const valuationMarker = 'SYNTHETIC_VALUATION_HANDOFF';
+    const valuationRequestId = crypto.randomUUID();
+    assert.ok((await request(`${fixture}/sessions/${valuationId}/append`, [
+      { seq: 0, time: Date.now(), type: 'session/title', data: { title: 'Synthetic valuation' } },
+      { seq: 1, time: Date.now(), type: 'reagent/voice-work-reserved', ignorable: true,
+        data: { version: 1, kind: 'valuation', requestId: valuationRequestId, prompt: valuationMarker } },
+    ])).ok);
+    assert.equal((await request(`${host}/__office/voice-draft-policy`)).status, 204);
     const handedOff = await native('session/prompt', {
-      sessionId: valuationId, requestId: `reagent-ios:${crypto.randomUUID()}`, mode: 'queue',
+      sessionId: valuationId, requestId: `reagent-ios:${valuationRequestId}`, mode: 'queue',
       content: [{ type: 'text', text: valuationMarker }],
     });
     assert.equal(handedOff.result?.ok, true, JSON.stringify(handedOff));

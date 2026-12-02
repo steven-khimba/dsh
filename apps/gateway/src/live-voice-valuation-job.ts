@@ -1,10 +1,8 @@
 import { z } from 'zod';
 import { normaliseEircodeInput } from './eircode-format.js';
-import { nativeConversationId } from './native-conversation-create.js';
 import { submitThroughPromptBridge } from './native-prompt.js';
-import { sha256Hex } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
-import { workspaceDirectory } from './workspace-voice-history-metadata.js';
+import { hasTerminalVoiceWorkEvent, reserveVoiceWork, voiceWorkIdentity, type ReservedVoiceWork } from './live-voice-work-job.js';
 
 const spokenValuationIntake = z.strictObject({
   subject: z.string().trim().min(1).max(500),
@@ -84,7 +82,7 @@ type Forward = (request: Request) => Promise<Response>;
 
 interface VoiceValuationOwner {
   owner: object;
-  store: Pick<WorkspaceStore, 'session' | 'sessionWasDeleted' | 'createSession'>;
+  store: Pick<WorkspaceStore, 'session' | 'sessionWasDeleted' | 'createSession' | 'append' | 'readEvents'>;
   workspaceId: string;
   authorised: () => Promise<boolean>;
   forwardPrompt: Forward;
@@ -129,10 +127,6 @@ export function valuationIntakeCore(intake: VoiceValuationIntake): string {
     .map(value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ')));
 }
 
-function requestUuid(digest: string): string {
-  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-5${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
-}
-
 export class UnconfirmedVoiceValuationLaunch extends Error {}
 
 async function submitValuationPrompt(send: () => Promise<Response>): Promise<void> {
@@ -148,25 +142,41 @@ async function submitValuationPrompt(send: () => Promise<Response>): Promise<voi
   throw new UnconfirmedVoiceValuationLaunch('The valuation prompt could not be confirmed');
 }
 
-/** Use ordinary native conversation and prompt receipts, independent of the voice runtime's cancellation. */
-export async function launchVoiceValuation(owner: VoiceValuationOwner, voiceId: string, intake: VoiceValuationIntake): Promise<VoiceValuationJob> {
-  const text = valuationPrompt(intake);
-  const digest = await sha256Hex(new TextEncoder().encode(JSON.stringify([owner.workspaceId, voiceId, intake])));
-  const requestId = requestUuid(digest);
-  const conversationId = await nativeConversationId(owner.workspaceId, requestId);
-  if (!await owner.authorised()) throw new Error('The valuation workspace is unavailable');
-  if (owner.store.sessionWasDeleted(conversationId)) throw new Error('The valuation conversation was deleted');
-  // Reserve the ordinary conversation at its storage owner before waiting for
-  // a cold runtime. Harness opens it when the native prompt arrives, without
-  // a separate runtime creation request that can fail before the prompt.
-  if (!owner.store.session(conversationId)) owner.store.createSession({
-    header: { id: conversationId, version: 4, createdAt: Date.now(), cwd: workspaceDirectory, isSeeded: false },
-    inheritedEventCount: 0,
+export async function reserveVoiceValuation(
+  owner: Pick<VoiceValuationOwner, 'store' | 'workspaceId'>,
+  voiceId: string,
+  turnId: string,
+  intake: VoiceValuationIntake,
+): Promise<ReservedVoiceWork> {
+  const identity = await voiceWorkIdentity(owner.workspaceId, voiceId, turnId, 'valuation');
+  return reserveVoiceWork(owner, {
+    ...identity,
+    kind: 'valuation',
+    prompt: valuationPrompt(intake),
+    title: `Draft valuation · ${intake.subject}`.slice(0, 160),
   });
+}
+
+export async function submitReservedVoiceValuation(
+  owner: Pick<VoiceValuationOwner, 'owner' | 'workspaceId' | 'authorised' | 'forwardPrompt'>,
+  reservation: ReservedVoiceWork,
+): Promise<void> {
+  if (reservation.kind !== 'valuation') throw new Error('Voice work is not a valuation');
+  if (!await owner.authorised()) throw new Error('The valuation workspace is unavailable');
   await submitValuationPrompt(() => submitThroughPromptBridge(owner.owner, {
-    requestId, conversationId, mode: 'queue', text, expectedWorkspaceId: owner.workspaceId,
+    requestId: reservation.requestId,
+    conversationId: reservation.conversationId,
+    mode: 'queue',
+    text: reservation.prompt,
+    expectedWorkspaceId: owner.workspaceId,
   }, owner.authorised, owner.forwardPrompt));
-  return { conversationId, status: 'queued' };
+}
+
+/** Use ordinary saved conversations and prompt receipts, independent of voice cancellation. */
+export async function launchVoiceValuation(owner: VoiceValuationOwner, voiceId: string, intake: VoiceValuationIntake): Promise<VoiceValuationJob> {
+  const reservation = await reserveVoiceValuation(owner, voiceId, JSON.stringify(intake), intake);
+  await submitReservedVoiceValuation(owner, reservation);
+  return { conversationId: reservation.conversationId, status: 'queued' };
 }
 
 const exactPresentation = z.object({
@@ -321,6 +331,9 @@ function readValuationActivity(store: ValuationStore, conversationId: string) {
 export function readVoiceValuationJob(store: ValuationStore, conversationId: string): VoiceValuationJob {
   const sessionHeader = store.session(conversationId)?.header;
   if (!sessionHeader || sessionHeader.origin === 'subagent') return { conversationId, status: 'failed' };
+  if (hasTerminalVoiceWorkEvent(store.eventPage(conversationId, undefined, 20).events)) {
+    return { conversationId, status: 'failed' };
+  }
   if (sessionHeader.blank) return { conversationId, status: 'queued' };
   const boundaries = store.latestTurnBoundaries(conversationId).map(record);
   const boundary = boundaries[0];

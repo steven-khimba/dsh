@@ -276,8 +276,9 @@ delivery with a fixture. Production diagnostics can inspect delivery from
 existing authorised work.
 
 The pilot allows 40 starts per private workspace each UTC day. A start can
-run live audio for up to ten minutes. Ending capture gives accepted work up to
-two more minutes to settle, subject to continued workspace access. Run
+run live audio for up to ten minutes. Foreground workspace lookups have a
+12-second deadline. Ending capture releases the call while the workspace
+continues any job it has accepted into a saved conversation. Run
 `npm run test:live-voice` for the synthetic Harness integration proof and the
 live voice Playwright spec for the browser control flow.
 
@@ -289,6 +290,11 @@ update, a version mismatch returns a retryable `503`. Existing calls can
 finish on their current handler.
 
 Review the next 20 ordinary pilot calls before widening `liveVoiceOrganisations`.
+
+Generic saved voice tasks require the hosted voice draft policy. Deploy the hosted
+container with that policy before setting `liveVoiceSavedWork` to `true` in the
+deployment settings. The workspace verifies policy support before submitting a
+saved task. Voice valuations use the existing report workflow independently.
 Use `live_voice_release_mismatch`, `live_voice_eircode_recovery`,
 `live_voice_turn_timing` and `live_voice_transcript_status` to check version
 agreement, recovery, speech-end-to-audio timing and saved transcript

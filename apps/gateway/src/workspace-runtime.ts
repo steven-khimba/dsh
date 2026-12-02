@@ -21,8 +21,8 @@ import {
 
 type WorkspaceProxyAuthority =
   | { kind: 'browser'; sessionHash: string; workspaceGrantHash: string }
-  | { kind: 'ios-conversation'; sessionHash: string; accessHash: string; expectedWorkspaceId: string }
-  | { kind: 'ios'; sessionHash: string; accessHash: string };
+  | { kind: 'ios-conversation'; sessionHash: string; accessHash?: string; expectedWorkspaceId: string }
+  | { kind: 'ios'; sessionHash: string; accessHash?: string };
 
 const workspacePrewarmRequest = z.strictObject({ sessionHash: z.string(), accessHash: z.string().optional() });
 

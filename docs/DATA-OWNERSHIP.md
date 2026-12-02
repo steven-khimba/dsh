@@ -64,6 +64,18 @@ action is retained by its existing owner, using that owner’s normal record,
 revision and recovery rules. A reviewed To-Do draft is a normal To-Do once staff
 save it. The draft carries no conversation message reference.
 
+A caller's explicit request to start a valuation or a supported saved research or
+draft task is stored as a typed brief in an ordinary private workspace conversation.
+It uses the usual session, event and prompt receipt stores and follows conversation
+access, deletion and retention. The workspace records the admission before waiting
+for the runtime. An expiring Durable Object recovery entry contains only conversation,
+request and authority references and retry state. It rechecks the bound authority
+before it submits the same request ID to Harness. The temporary voice transcript
+continues to require its own opt-in. The saved brief includes the details needed
+for the requested work. No recording is retained. The draft conversation can read
+authorised facts and produce private artefacts. CRM and other connected services
+remain authoritative for their records and changes. This adds no table or backfill.
+
 When the user explicitly starts live voice with transcription enabled, the
 workspace owner writes the provider's completed user and assistant transcription
 segments asynchronously into a distinct ordinary private conversation in the

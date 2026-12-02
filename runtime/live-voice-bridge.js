@@ -8,6 +8,7 @@ const liveVoicePaths = new Set([
   '/__office/live-voice/end',
   '/__office/live-voice/stop',
 ]);
+const draftPolicyPath = '/__office/voice-draft-policy';
 const maximumBodyBytes = 64 * 1024;
 // Keep the native request alive through ten minutes of capture, the gateway's
 // two-minute settlement grace, and a small transport scheduling margin.
@@ -16,17 +17,19 @@ const turnTimeoutMs = (12 * 60 + 15) * 1_000;
 /** @param {string} pathname */
 export function liveVoiceBridgeTimeout(pathname) {
   if (pathname === '/__office/live-voice/turn') return turnTimeoutMs;
-  if (pathname === '/__office/live-voice/progress') return 3_000;
+  if (pathname === '/__office/live-voice/progress' || pathname === draftPolicyPath) return 3_000;
   if (pathname === '/__office/live-voice/start') return 70_000;
   return 120_000;
 }
 
 /** @param {IncomingMessage} req @param {string} target */
 export function isLiveVoiceBridgeRequest(req, target) {
-  if (req.method !== 'POST' || !req.url?.startsWith('/') || req.url.startsWith('//')) return false;
+  if (!req.url?.startsWith('/') || req.url.startsWith('//')) return false;
   const url = new URL(req.url, target);
-  if (url.origin !== target || url.search || url.hash || !liveVoicePaths.has(url.pathname)) return false;
-  return req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
+  if (url.origin !== target || url.search || url.hash) return false;
+  if (url.pathname === draftPolicyPath) return req.method === 'GET';
+  return req.method === 'POST' && liveVoicePaths.has(url.pathname)
+    && req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
 }
 
 /**
@@ -76,9 +79,8 @@ export async function handleLiveVoiceBridgeRequest(req, res, options) {
       chunks.push(chunk);
     }
     const response = await fetch(`${options.target}${req.url}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', cookie: options.cookie },
-      body: Buffer.concat(chunks),
+      ...(req.method === 'GET' ? { method: 'GET', headers: { cookie: options.cookie } }
+        : { method: 'POST', headers: { 'content-type': 'application/json', cookie: options.cookie }, body: Buffer.concat(chunks) }),
       signal: AbortSignal.any([timeout, disconnected.signal]),
     });
     /** @type {Record<string, string>} */

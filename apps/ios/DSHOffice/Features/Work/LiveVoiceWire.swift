@@ -36,12 +36,15 @@ protocol LiveVoiceAudioServing: AnyObject {
     func setOutputRoute(_ route: LiveVoiceOutputRoute) throws
     func setOutputRouteChangeHandler(_ handler: (@MainActor (LiveVoiceOutputRoute) -> Void)?)
     func setMicrophoneMuted(_ muted: Bool)
+    func setPlaybackDucked(_ ducked: Bool)
     func beginGreetingLatency(_ origin: LiveVoiceGreetingLatencyOrigin)
     func cancelGreetingLatency()
     func startActivitySound()
     func stopActivitySound()
     func start(
         onInput: @escaping @MainActor (Data) -> Void,
+        onCaptureGap: @escaping @MainActor () -> Void,
+        onPlaybackRendered: @escaping @MainActor (String?, Int, LiveVoicePlaybackRoute) -> Void,
         onPlaybackDrained: @escaping @MainActor () -> Void,
         onInvalidated: @escaping @MainActor () -> Void
     ) throws
@@ -56,6 +59,8 @@ extension LiveVoiceAudio: LiveVoiceAudioServing {}
 struct LiveVoiceCommand: Encodable {
     enum Kind: String, Encodable {
         case start, interrupt, end
+        case captureGap = "capture_gap"
+        case playbackRendered = "playback_rendered"
         case addressChoice = "address_choice"
         case microphoneStatus = "microphone_status"
         case valuationAnswer = "valuation_answer"
@@ -79,6 +84,8 @@ struct LiveVoiceCommand: Encodable {
     var playedMs: Int?
     var beforePlayback: Bool?
     var playbackSegment: String?
+    var renderDelayMs: Int?
+    var route: LiveVoicePlaybackRoute?
     var conversationId: String?
     var batchId: String?
     var answers: [LiveVoiceValuationAnswer]?
@@ -91,6 +98,8 @@ struct LiveVoiceCommand: Encodable {
 struct LiveVoiceServerEvent: Decodable {
     enum Kind: String, Decodable {
         case ready, transcript, thinking, working, reply, speaking, idle, draining, done, error
+        case speechCandidate = "speech_candidate"
+        case speechRejected = "speech_rejected"
         case speechStarted = "speech_started"
         case speechStopped = "speech_stopped"
         case addressReview = "address_review"
@@ -104,6 +113,7 @@ struct LiveVoiceServerEvent: Decodable {
     let type: Kind
     let final: Bool?
     let playbackTiming: Bool?
+    let playbackEvidence: Bool?
     let serverTurns: Bool?
     let microphoneStatus: Bool?
     let focusedCapture: Bool?
@@ -123,7 +133,8 @@ struct LiveVoiceServerEvent: Decodable {
     private let rawHandoffs: [LiveVoiceHandoff.Wire]?
 
     enum CodingKeys: String, CodingKey {
-        case type, final, playbackTiming, serverTurns, focusedCapture, workspacePending, activitySound, playbackSegment
+        case type, final, playbackTiming, playbackEvidence, serverTurns, focusedCapture, workspacePending, activitySound
+        case playbackSegment
         case addressReview, valuationJob, microphoneStatus
         case text, conversationId, batchId, accepted, message, intakeId, available
         case focusCaptureState = "state"
@@ -165,6 +176,10 @@ struct LiveVoiceServerEvent: Decodable {
         guard let value else { return false }
         return UUID(uuidString: value) != nil
     }
+}
+
+enum LiveVoicePlaybackRoute: String, Codable {
+    case speaker, receiver, bluetooth, wired, other
 }
 
 enum LiveVoiceFocusCaptureAction: String, Encodable {
@@ -214,14 +229,17 @@ struct LiveVoiceHandoff: Equatable, Identifiable {
 
     struct Wire: Decodable {
         let destination: String
+        let label: String?
         let todoTitle: String?
         let taskPrompt: String?
+        let conversationId: String?
     }
 
     let destination: Destination
     let todoTitle: String?
     let taskPrompt: String?
-    var id: Destination { destination }
+    let conversationId: String?
+    var id: String { conversationId.map { "\(destination.rawValue)/\($0)" } ?? destination.rawValue }
 
     var label: String {
         switch destination {
@@ -233,6 +251,7 @@ struct LiveVoiceHandoff: Equatable, Identifiable {
         case .calendar: "Open Calendar"
         case .scheduled: "Open Scheduled tasks"
         case .todo: todoTitle == nil ? "Open To-Do" : "Review to-do"
+        case .today where conversationId != nil: "Open task in Chat"
         case .today: taskPrompt == nil ? "Open Today" : "Review task in chat"
         }
     }
@@ -241,11 +260,16 @@ struct LiveVoiceHandoff: Equatable, Identifiable {
         guard let destination = Destination(rawValue: wire.destination) else { return nil }
         let todoTitle = wire.todoTitle.flatMap { Self.draft($0, limit: 200) }
         let taskPrompt = wire.taskPrompt.flatMap { Self.draft($0, limit: 1_000) }
+        let conversationId = wire.conversationId.flatMap(Self.validConversationID)
         if wire.todoTitle != nil, destination != .todo || todoTitle == nil { return nil }
         if wire.taskPrompt != nil, destination != .today || taskPrompt == nil { return nil }
+        if wire.conversationId != nil,
+           destination != .today || conversationId == nil || wire.label != "Open task in Chat" { return nil }
+        if conversationId != nil, todoTitle != nil || taskPrompt != nil { return nil }
         self.destination = destination
         self.todoTitle = todoTitle
         self.taskPrompt = taskPrompt
+        self.conversationId = conversationId
     }
 
     private static func draft(_ text: String, limit: Int) -> String? {
@@ -255,6 +279,12 @@ struct LiveVoiceHandoff: Equatable, Identifiable {
             return nil
         }
         return cleaned
+    }
+
+    private static func validConversationID(_ id: String) -> String? {
+        (1...128).contains(id.utf8.count) && id.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        } ? id : nil
     }
 }
 

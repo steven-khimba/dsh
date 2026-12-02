@@ -74,6 +74,28 @@ describe('live voice workspace lifecycle', () => {
     ]);
   });
 
+  it('does not submit an interrupted query after a shared cold start completes', async () => {
+    const { workspace, row } = await createWorkspaceFixture();
+    const connection = workspace as any;
+    let finishLaunch!: () => void;
+    vi.spyOn(workspace, 'launch').mockImplementation(() => new Promise<void>(resolve => { finishLaunch = resolve; }));
+    const checkpoint = vi.fn<(url: string) => Promise<Response>>().mockImplementation(async () => Response.json({}));
+    connection.checkpointRuntime = checkpoint;
+    const voiceId = `voice-${crypto.randomUUID()}`;
+    await connection.startLiveVoiceRun({ voiceId, workspaceId: row.id, organisationId: row.organisation_id }, async () => true);
+    const controller = new AbortController();
+    const turn = connection.liveVoiceRuntimeRequest(
+      'turn', { voiceId, turnId: 'obsolete', text: 'old request' }, controller.signal,
+    );
+    await vi.waitFor(() => expect(workspace.launch).toHaveBeenCalledOnce());
+    controller.abort();
+    finishLaunch();
+    await expect(turn).rejects.toThrow(/abort/iu);
+    expect(checkpoint.mock.calls.map(([url]) => url)).toEqual([
+      'http://container/__office/live-voice/start',
+    ]);
+  });
+
   it('allows a scoped voice Eircode lookup and rejects valuation writes or a revoked lease', async () => {
     const { env, workspace, row } = await createWorkspaceFixture({ runtimeMocks: false });
     const connection = workspace as any;
@@ -242,6 +264,7 @@ describe('live voice workspace lifecycle', () => {
   it('cleans up a failed bridge start without ending a session that never became ready', async () => {
     const { workspace, row } = await createWorkspaceFixture();
     const connection = workspace as any;
+    connection.ctx.waitUntil = vi.fn((task: Promise<unknown>) => { void task.catch(() => undefined); });
     vi.spyOn(workspace, 'launch').mockResolvedValue();
     const checkpoint = vi.fn<(url: string) => Promise<Response>>().mockImplementation(async url => (
       url.endsWith('/start') ? new Response('Unavailable', { status: 503 }) : Response.json({})
@@ -253,11 +276,32 @@ describe('live voice workspace lifecycle', () => {
       .rejects.toThrow(/runtime request failed/u);
 
     await expect(connection.liveVoiceRuntimeRequest('end', { voiceId })).resolves.toEqual({ draining: false });
+    await vi.waitFor(() => expect(checkpoint).toHaveBeenCalledTimes(2));
     expect(checkpoint.mock.calls.map(([url]) => url)).toEqual([
       'http://container/__office/live-voice/start',
       'http://container/__office/live-voice/stop',
     ]);
     expect(connection.liveVoiceRuns.size).toBe(0);
+  });
+
+  it('ends a temporary voice lookup promptly while its runtime is still cold', async () => {
+    const { workspace, row } = await createWorkspaceFixture();
+    const connection = workspace as any;
+    connection.ctx.waitUntil = vi.fn((task: Promise<unknown>) => { void task.catch(() => undefined); });
+    let finishLaunch!: () => void;
+    vi.spyOn(workspace, 'launch').mockImplementation(() => new Promise<void>(resolve => { finishLaunch = resolve; }));
+    const checkpoint = vi.fn<(url: string) => Promise<Response>>().mockResolvedValue(Response.json({}));
+    connection.checkpointRuntime = checkpoint;
+    const voiceId = `voice-${crypto.randomUUID()}`;
+    await connection.startLiveVoiceRun({ voiceId, workspaceId: row.id, organisationId: row.organisation_id }, async () => true);
+    const turn = connection.liveVoiceRuntimeRequest('turn', { voiceId, turnId: 'cold', text: 'look this up' });
+    await vi.waitFor(() => expect(workspace.launch).toHaveBeenCalledOnce());
+
+    await expect(connection.liveVoiceRuntimeRequest('end', { voiceId })).resolves.toEqual({ draining: false });
+    expect(connection.liveVoiceRuns.size).toBe(0);
+    finishLaunch();
+    await expect(turn).rejects.toThrow(/expired/u);
+    expect(checkpoint).not.toHaveBeenCalled();
   });
 
   it('interrupts a pending provider call immediately when the voice lease is stopped', async () => {

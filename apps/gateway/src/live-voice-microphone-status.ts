@@ -17,6 +17,7 @@ export class LiveVoiceMicrophoneStatus {
     failed: (code: string | undefined) => void;
     valuationJobs: boolean;
     chatHistory: boolean;
+    workspaceJobs?: boolean;
   }) {}
 
   request(muted: boolean): void {
@@ -53,7 +54,7 @@ export class LiveVoiceMicrophoneStatus {
 
   private dispatch(): void {
     if (this.pending || this.desired === this.acknowledged) return;
-    const update = microphoneStatusUpdate(this.desired, this.hooks.valuationJobs, this.hooks.chatHistory);
+    const update = microphoneStatusUpdate(this.desired, this.hooks.valuationJobs, this.hooks.chatHistory, this.hooks.workspaceJobs);
     this.pending = { muted: this.desired, eventId: update.event_id };
     this.issuedEventIds.push(update.event_id);
     if (this.issuedEventIds.length > MAX_ISSUED_EVENT_IDS) this.issuedEventIds.shift();

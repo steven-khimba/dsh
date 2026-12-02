@@ -1,5 +1,10 @@
 const TARGET_SAMPLE_RATE = 24_000;
-const SPEECH_THRESHOLD = 0.018;
+const MIN_SPEECH_LEVEL = 0.014;
+const NOISE_MULTIPLIER = 2.8;
+const MAX_SPEECH_LEVEL = 0.05;
+const SPEECH_START_MS = 120;
+const SPEECH_START_GAP_MS = 80;
+const MAX_SPEECH_CANDIDATE_MS = 400;
 const END_OF_SPEECH_MS = 500;
 const PRE_ROLL_MS = 120;
 
@@ -104,7 +109,12 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
   let source: MediaStreamAudioSourceNode | undefined;
   let processor: AudioWorkletNode | undefined;
   let speech = false;
-  let lastSpeechAt = 0;
+  let noiseFloor = 0.004;
+  let candidateSpeechMs = 0;
+  let candidateGapMs = 0;
+  let candidateWindowMs = 0;
+  let trailingSilenceMs = 0;
+  let candidateSamples: Float32Array[] = [];
   let released = false;
   let nextPlaybackAt = 0;
   let activePlaybackSegment: ScheduledPlaybackSegment | undefined;
@@ -170,6 +180,11 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
     if (released) return;
     released = true;
     speech = false;
+    candidateSpeechMs = 0;
+    candidateGapMs = 0;
+    candidateWindowMs = 0;
+    trailingSilenceMs = 0;
+    candidateSamples = [];
     pendingSamples = new Float32Array(0);
     pendingLength = 0;
     preRollSamples = new Float32Array(0);
@@ -257,34 +272,62 @@ export function createLiveVoiceAudio(callbacks: LiveVoiceAudioCallbacks): LiveVo
         preRollSamples.set(samples, preRollLength);
         preRollLength += samples.length;
       };
+      const resetCandidate = () => {
+        candidateSpeechMs = 0;
+        candidateGapMs = 0;
+        candidateWindowMs = 0;
+        candidateSamples = [];
+      };
       processor.port.onmessage = event => {
         if (released || !context) return;
         const samples = event.data instanceof Float32Array ? event.data
           : event.data instanceof ArrayBuffer ? new Float32Array(event.data) : undefined;
         if (!samples) return;
-        const now = performance.now();
-        const audible = rootMeanSquare(samples) >= SPEECH_THRESHOLD;
-        if (audible) {
-          lastSpeechAt = now;
-          if (!speech) {
+        const level = rootMeanSquare(samples);
+        const threshold = Math.min(MAX_SPEECH_LEVEL, Math.max(MIN_SPEECH_LEVEL, noiseFloor * NOISE_MULTIPLIER));
+        const audible = level >= threshold;
+        const durationMs = samples.length / activeContext.sampleRate * 1_000;
+        if (speech) {
+          emit(samples);
+          trailingSilenceMs = audible ? 0 : trailingSilenceMs + durationMs;
+          if (trailingSilenceMs >= END_OF_SPEECH_MS) {
+            speech = false;
+            trailingSilenceMs = 0;
+            if (pendingLength > 0) callbacks.audio(resamplePcm16(pendingSamples.subarray(0, pendingLength), context.sampleRate));
+            pendingLength = 0;
+            preRollLength = 0;
+            callbacks.speechEnded();
+          }
+          return;
+        }
+        if (candidateSamples.length > 0 || audible) {
+          candidateSamples.push(samples.slice());
+          candidateWindowMs += durationMs;
+          if (audible) {
+            candidateSpeechMs += durationMs;
+            candidateGapMs = 0;
+          } else {
+            candidateSpeechMs = Math.max(0, candidateSpeechMs - durationMs);
+            candidateGapMs += durationMs;
+          }
+          if (candidateSpeechMs >= SPEECH_START_MS) {
             speech = true;
+            trailingSilenceMs = 0;
             callbacks.speechStarted();
             if (preRollLength > 0) emit(preRollSamples.subarray(0, preRollLength));
             preRollLength = 0;
+            for (const candidate of candidateSamples) emit(candidate);
+            resetCandidate();
+          } else if (candidateGapMs >= SPEECH_START_GAP_MS || candidateWindowMs >= MAX_SPEECH_CANDIDATE_MS) {
+            resetCandidate();
+            preRollLength = 0;
+            retainPreRoll(samples);
           }
+          return;
         }
-        if (speech) {
-          emit(samples);
-        } else {
-          retainPreRoll(samples);
-        }
-        if (speech && now - lastSpeechAt >= END_OF_SPEECH_MS) {
-          speech = false;
-          if (pendingLength > 0) callbacks.audio(resamplePcm16(pendingSamples.subarray(0, pendingLength), context.sampleRate));
-          pendingLength = 0;
-          preRollLength = 0;
-          callbacks.speechEnded();
-        }
+        retainPreRoll(samples);
+        const adjustment = level < noiseFloor ? 0.08 : 0.015;
+        noiseFloor += (Math.min(level, MIN_SPEECH_LEVEL) - noiseFloor) * adjustment;
       };
       source.connect(processor);
       processor.connect(activeContext.destination);

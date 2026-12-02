@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import {
-  liveVoiceTaskDraft, liveVoiceTodoDraft, liveVoiceWorkflow, liveVoiceWorkflows, type LiveVoiceHandoff,
+  isSavedVoiceWork, liveVoiceTaskDraft, liveVoiceTodoDraft, liveVoiceWorkflow, liveVoiceWorkflows, type LiveVoiceHandoff,
 } from './live-voice-workflows.js';
 
 export interface LiveVoiceQuestionOption { label: string; }
@@ -43,6 +43,12 @@ export const liveVoiceReadTools = [
   'estate_valuation_property_search', 'estate_valuation_check_price_register', 'estate_valuation_search_price_register', 'lookup_eircode',
   'office_help', 'schedule_list', 'schedule_view', 'todo_list', 'todo_preferences', 'todo_get',
 ] as const;
+
+const savedVoiceWorkTools = new Set<string>([...liveVoiceReadTools, 'ask_user_question', 'document_render', 'present']);
+
+export function savedVoiceWorkToolAllowed(sessionId: string, tool: string): boolean {
+  return !isSavedVoiceWork(sessionId) || savedVoiceWorkTools.has(tool);
+}
 
 const output = {
   schema: { type: 'string' } as const,

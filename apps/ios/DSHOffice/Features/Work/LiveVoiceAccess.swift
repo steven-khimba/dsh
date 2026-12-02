@@ -105,8 +105,9 @@ final class LiveVoiceAccess {
         _ session: LiveVoiceSession, capability: LiveVoiceCapability,
         greetingLatencyOrigin: LiveVoiceGreetingLatencyOrigin? = nil
     ) {
+        let isRetry = greetingLatencyOrigin == .retry && session.state == .failed
         guard presentation?.session === session,
-              presentation?.callPending == true || session.state == .failed else { return }
+              presentation?.callPending == true || isRetry else { return }
         presentation?.callPending = false
         session.start(capability: capability, greetingLatencyOrigin: greetingLatencyOrigin)
     }

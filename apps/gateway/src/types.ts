@@ -20,6 +20,8 @@ export interface Env {
   LIVE_VOICE_ORGANISATIONS?: string;
   /** Server-held OpenAI key used only for the temporary live audio transports. */
   LIVE_VOICE_OPENAI_API_KEY?: string;
+  /** Enables durable saved voice work only after the hosted read-only policy is deployed. */
+  LIVE_VOICE_SAVED_WORK?: string;
   /** Comma-separated organisation IDs admitted to the native iPhone release. */
   NATIVE_IOS_ORGANISATIONS?: string;
   /** Apple application identifier, including the team prefix, for Associated Domains. */

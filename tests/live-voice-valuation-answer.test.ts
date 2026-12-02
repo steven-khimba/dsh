@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
-import { issueNativeSession } from '../apps/gateway/src/native-sessions.js';
+import { issueNativeSession, refreshNativeSession } from '../apps/gateway/src/native-sessions.js';
 import { hash } from '../apps/gateway/src/security.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
 import { submitVoiceValuationAnswer } from '../apps/gateway/src/live-voice-valuation-answer.js';
@@ -120,9 +120,12 @@ it('only forwards a current batch owned by the authenticated call', async () => 
   lease.valuations = new Map([['current', { conversationId: saved }]]);
   await expect(connection.answerVoiceValuation({ ...payload, batchId: 'older-question' }, authority)).resolves.toBe(false);
   expect(bridge).not.toHaveBeenCalled();
-  await expect(connection.answerVoiceValuation(payload, { ...authority, accessHash: 'x'.repeat(43) })).resolves.toBe(false);
-  expect(bridge).not.toHaveBeenCalled();
+  // The voice lease is session-bound, so routine access-token rotation does not
+  // strand a question that arrived while the valuation was running.
+  await refreshNativeSession(env, native.refreshToken, crypto.randomUUID());
   await expect(connection.answerVoiceValuation(payload, authority)).resolves.toBe(true);
+  expect(bridge).toHaveBeenCalledOnce();
+  await expect(connection.answerVoiceValuation(payload, { ...authority, sessionHash: 'x'.repeat(43) })).resolves.toBe(false);
   expect(bridge).toHaveBeenCalledOnce();
 
   connection.retireLiveVoice(voiceId, lease);

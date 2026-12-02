@@ -26,6 +26,7 @@ import { installHelpTool } from './help-tool.js';
 import { apply as applyVisualize } from '@nagi-ovo/dsh-visualize';
 import { installDocumentPreviewRuntime } from './document-preview-runtime.js';
 import { installLiveVoiceRuntime } from './live-voice-runtime.js';
+import { savedVoiceWorkToolAllowed } from './live-voice-tools.js';
 import { installNativeSessionRename } from './native-session-rename.js';
 import { installNativeSessionCreate } from './native-session-create.js';
 import { installNativeSessionFork } from './native-session-fork.js';
@@ -90,6 +91,15 @@ export async function apply(ctx: Context) {
     if (!(persistence instanceof RemotePersistence)) throw new Error('Hosted persistence service is unavailable.');
     const liveVoice = installLiveVoiceRuntime(ctx, persistence);
     ctx.effect(() => liveVoice.dispose);
+    ctx.on('tools/pre-execute', (execution, next) => {
+      if (execution.agent && !savedVoiceWorkToolAllowed(execution.agent.session.id, execution.name)) {
+        return Promise.resolve({ kind: 'deny', reason: 'This voice task can research and prepare private drafts. Use the owning workflow to send, publish or change records.' });
+      }
+      return next();
+    });
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/__office/voice-draft-policy', handler: (_req, res) => {
+      res.writeHead(204); res.end();
+    } }));
     const queueRunOperation = (sessionId: string, operation: (signal: AbortSignal) => Promise<void>) => {
       const signal = runtimeOperations.signal;
       const current = (runOperations.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(() => operation(signal));

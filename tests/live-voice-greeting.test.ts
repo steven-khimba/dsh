@@ -21,7 +21,8 @@ describe('native live voice greeting', () => {
     Object.assign(connection.options, { nativeGreeting });
     try {
       await connection.receive({ data: JSON.stringify({ type: 'start', workspaceId: 'a'.repeat(32), organisationId: 'org-a', greet }) });
-      expect(browser.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: 'ready', playbackTiming: true }));
+      expect(browser.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: 'ready', playbackTiming: true,
+        ...(nativeGreeting ? { playbackEvidence: true } : {}) }));
       expect(sendToProvider).toHaveBeenCalledTimes(expected ? 2 : 1);
       if (expected) expect(JSON.parse(sendToProvider.mock.calls[1]![0])).toMatchObject({
         type: 'response.create', response: {
@@ -80,8 +81,8 @@ describe('native live voice greeting', () => {
     expect(attempts).toHaveLength(2);
     expect(attempts[0]!.provider).not.toBe(attempts[1]!.provider);
     expect(attempts.map(attempt => attempt.browser.mock.calls[0]![0])).toEqual([
-      JSON.stringify({ type: 'ready', playbackTiming: true }),
-      JSON.stringify({ type: 'ready', playbackTiming: true }),
+      JSON.stringify({ type: 'ready', playbackTiming: true, playbackEvidence: true }),
+      JSON.stringify({ type: 'ready', playbackTiming: true, playbackEvidence: true }),
     ]);
   });
 

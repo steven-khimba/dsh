@@ -149,7 +149,7 @@ extension LiveVoiceSession {
     }
 
     private func removeQueuedAudio() {
-        frames.removeAll { if case .data = $0 { true } else { false } }
+        outbound.removeAudio()
     }
 
     private func cancelFocusedCaptureTimeout() {

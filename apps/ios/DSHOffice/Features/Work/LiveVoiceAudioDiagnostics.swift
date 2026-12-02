@@ -139,6 +139,10 @@ enum LiveVoiceAudioDiagnostics {
         )
     }
 
+    static func captureGap() {
+        logger.notice("event=capture_gap")
+    }
+
     static func queued(_ evidence: LiveVoicePlaybackEvidence.Queued, pending: Int, route: LiveVoiceOutputRoute) {
         logger.notice(
             """

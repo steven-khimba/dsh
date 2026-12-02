@@ -132,6 +132,7 @@ describe('live voice Eircode address confirmation', () => {
     await connection.activeTurn.toolWork;
     expect(runtime.turn).toHaveBeenCalledExactlyOnceWith({
       voiceId: 'voice-test', turnId: 'commit-one', text: 'Eircode: W91 Y04D. Prepare a valuation.',
+      signal: expect.any(AbortSignal),
     });
     await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(2));
     clearTimeout(connection.activeTurn?.responseTimer);

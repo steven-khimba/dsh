@@ -7,6 +7,7 @@ async function prepareLiveVoiceBrowser(page: Page): Promise<void> {
       microphoneRequests: 0,
       trackStops: 0,
       activeChanges: [] as boolean[],
+      openedSessions: [] as string[],
       socketUrls: [] as string[],
       workletUrls: [] as string[],
       playbackStops: 0,
@@ -129,9 +130,13 @@ test('workspace activity sound follows explicit control without clobbering a new
     __liveVoiceProof: { activityStarts: number };
   }).__liveVoiceProof.activityStarts)).toBe(1);
 
-  await page.evaluate(() => (window as unknown as {
-    __liveVoiceProof: { sendMicrophone?: (samples: Float32Array) => void };
-  }).__liveVoiceProof.sendMicrophone?.(new Float32Array(4_096).fill(0.1)));
+  await page.evaluate(() => {
+    const send = (window as unknown as {
+      __liveVoiceProof: { sendMicrophone?: (samples: Float32Array) => void };
+    }).__liveVoiceProof.sendMicrophone;
+    send?.(new Float32Array(4_096).fill(0.1));
+    send?.(new Float32Array(4_096).fill(0.1));
+  });
   await expect.poll(() => page.evaluate(() => (window as unknown as {
     __liveVoiceProof: { activityStops: number };
   }).__liveVoiceProof.activityStops)).toBe(1);
@@ -154,6 +159,32 @@ test('workspace activity sound follows explicit control without clobbering a new
     sockets: Array<{ message(value: unknown): void }>;
   } }).__liveVoiceProof.sockets[0]?.message({ type: 'done' }));
   await expect(page.getByRole('button', { name: 'Start live voice' })).toBeVisible();
+});
+
+test('saved voice work opens its exact chat and keeps distinct conversation links', async ({ page }) => {
+  await prepareLiveVoiceBrowser(page);
+  await page.goto('/live-voice-proof');
+  await page.getByRole('button', { name: 'Start live voice' }).click();
+  await page.evaluate(() => {
+    const firstId = `voice-work-${'a'.repeat(43)}`;
+    const secondId = `voice-work-${'b'.repeat(43)}`;
+    const socket = (window as unknown as { __liveVoiceProof: {
+      sockets: Array<{ open(): void; message(value: unknown): void }>;
+    } }).__liveVoiceProof.sockets[0];
+    socket?.open();
+    socket?.message({ type: 'ready' });
+    socket?.message({ type: 'reply', handoffs: [
+      { label: 'Open task in Chat', destination: '#today', conversationId: firstId },
+      { label: 'Open task in Chat', destination: '#today', conversationId: secondId },
+    ] });
+  });
+
+  const taskLinks = page.getByRole('link', { name: 'Open task in Chat' });
+  await expect(taskLinks).toHaveCount(2);
+  await taskLinks.nth(1).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as {
+    __liveVoiceProof: { openedSessions: string[] };
+  }).__liveVoiceProof.openedSessions)).toEqual([`voice-work-${'b'.repeat(43)}`]);
 });
 
 test('live voice waits for ready, cancels connecting, and separates End from Stop', async ({ page }) => {
@@ -207,6 +238,7 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
     proof.sockets[1]?.binary();
     proof.advancePlayback?.(0.215);
     proof.sendMicrophone?.(new Float32Array(4_096).fill(0.1));
+    proof.sendMicrophone?.(new Float32Array(4_096).fill(0.1));
   });
   const legacyInterrupt = await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
     sockets: Array<{ sent: unknown[] }>;
@@ -258,16 +290,19 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
     } }).__liveVoiceProof;
     proof.sockets[2]?.message({ type: 'thinking' });
     proof.sendMicrophone?.(new Float32Array(4_096).fill(0.1));
+    proof.sendMicrophone?.(new Float32Array(4_096).fill(0.1));
   });
   const beforePlaybackInterrupt = await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
     sockets: Array<{ sent: unknown[] }>;
   } }).__liveVoiceProof.sockets[2]?.sent.find(value => typeof value === 'object' && value !== null
     && 'beforePlayback' in value && value.beforePlayback === true));
   expect(beforePlaybackInterrupt).toEqual({ type: 'interrupt', playedMs: 0, beforePlayback: true });
-  await page.waitForTimeout(510);
-  await page.evaluate(() => (window as unknown as { __liveVoiceProof: {
-    sendMicrophone?: (samples: Float32Array) => void;
-  } }).__liveVoiceProof.sendMicrophone?.(new Float32Array(4_096)));
+  await page.evaluate(() => {
+    const send = (window as unknown as { __liveVoiceProof: {
+      sendMicrophone?: (samples: Float32Array) => void;
+    } }).__liveVoiceProof.sendMicrophone;
+    for (let index = 0; index < 6; index += 1) send?.(new Float32Array(4_096));
+  });
   await page.evaluate(() => {
     const socket = (window as unknown as { __liveVoiceProof: { sockets: Array<{ message(value: unknown): void; binary(): void }> } }).__liveVoiceProof.sockets[2];
     socket?.message({ type: 'speaking', playbackSegment: 'segment-current' });
@@ -282,6 +317,7 @@ test('live voice waits for ready, cancels connecting, and separates End from Sto
       advancePlayback?: (seconds: number) => void; sendMicrophone?: (samples: Float32Array) => void;
     } }).__liveVoiceProof;
     proof.advancePlayback?.(0.315);
+    proof.sendMicrophone?.(new Float32Array(4_096).fill(0.1));
     proof.sendMicrophone?.(new Float32Array(4_096).fill(0.1));
   });
   const timedInterrupt = await page.evaluate(() => (window as unknown as { __liveVoiceProof: {

@@ -1,13 +1,14 @@
 import { z } from 'zod';
-import { liveVoiceWorkflow, liveVoiceWorkflows } from '@dsh-office/hosted-office/live-voice-workflows';
-import { ANSWER_VALUATION_VOICE_TOOL, CHAT_HISTORY_VOICE_TOOL, HANG_UP_VOICE_TOOL, NAVIGATION_VOICE_TOOL, parseRealtimeVoiceEvent, sendRealtimeToolOutput, START_VALUATION_VOICE_TOOL, WORKSPACE_STATUS_VOICE_TOOL, WORKSPACE_VOICE_TOOL, valuationVoiceTools, type RealtimeVoiceEvent, type RealtimeVoiceOutput } from './live-voice-realtime.js';
+import { liveVoiceWorkflow, liveVoiceWorkflows, normaliseLiveVoiceHandoff } from '@dsh-office/hosted-office/live-voice-workflows';
+import { ANSWER_VALUATION_VOICE_TOOL, CHAT_HISTORY_VOICE_TOOL, HANG_UP_VOICE_TOOL, NAVIGATION_VOICE_TOOL, parseRealtimeVoiceEvent, sendRealtimeToolOutput, START_VALUATION_VOICE_TOOL, START_WORK_VOICE_TOOL, WORKSPACE_STATUS_VOICE_TOOL, WORKSPACE_VOICE_TOOL, valuationVoiceTools, type RealtimeVoiceEvent, type RealtimeVoiceOutput } from './live-voice-realtime.js';
 import { providerFailureCode } from './live-voice-startup.js';
-import { MAX_TURNS, MAX_COMMIT_ATTEMPTS, MAX_PENDING_COMMITS, MAX_SPEECH_BYTES, MAX_CONTEXT_ITEMS, MAX_PLAYBACK_SEGMENTS, PROVIDER_COMMIT_MS, PROVIDER_RESPONSE_IDLE_MS, PROVIDER_RESPONSE_MAX_MS, PROVIDER_WATCHDOG_REFRESH_MS, WORKSPACE_AUDIO_REPLY_CHARS, MAX_HANG_UP_PLAYBACK_MS, buildAddressChoiceTurn, encodeAudio, makeAddressReview, parseLiveVoiceClientEvent, validLiveVoiceAudioFrame, type ActiveTurn, type AddressChoiceEvent, type ClientEvent, type PendingCommit, type Playback, type TurnOutcome } from './live-voice-protocol.js';
-import { LiveVoiceConnectionLifecycle } from './live-voice-lifecycle.js';
-import { LiveVoiceToolWait, logBackgroundWorkspaceResult, logLiveVoiceTurn } from './live-voice-tool-wait.js';
+import { MAX_TURNS, MAX_COMMIT_ATTEMPTS, MAX_PENDING_COMMITS, MAX_SPEECH_BYTES, MAX_CONTEXT_ITEMS, MAX_PLAYBACK_SEGMENTS, PROVIDER_COMMIT_MS, PROVIDER_RESPONSE_IDLE_MS, PROVIDER_RESPONSE_MAX_MS, PROVIDER_WATCHDOG_REFRESH_MS, WORKSPACE_AUDIO_REPLY_CHARS, MAX_HANG_UP_PLAYBACK_MS, buildAddressChoiceTurn, encodeAudio, makeAddressReview, parseLiveVoiceClientEvent, validLiveVoiceAudioFrame, type ActiveTurn, type AddressChoiceEvent, type ClientEvent, type PendingCommit, type TurnOutcome } from './live-voice-protocol.js';
+import { LiveVoiceProviderSpeech } from './live-voice-provider-speech.js';
+import { interruptibleVoiceQuery, LiveVoicePlaybackTelemetry, LiveVoiceToolWait, logDetachedWorkAdmission, logLiveVoiceTurn } from './live-voice-tool-wait.js';
 import { HISTORY_SPOKEN_RESULT, LiveVoiceWorkspaceUpdates, normaliseLiveVoiceRuntimeReply, WORKSPACE_SPOKEN_RESULT, type WorkspaceResult } from './live-voice-workspace-updates.js';
 import { voiceChatHistoryRequest } from './live-voice-chat-history.js';
 import { prepareVoiceValuationIntake, type VoicePropertyLookup } from './live-voice-valuation-job.js';
+import type { VoiceWorkJob } from './live-voice-work-job.js';
 import { confirmVoiceEircodeAddress, prepareVoiceWorkspaceRequest, voiceWorkspaceEircodeCandidate } from './live-voice-workspace-request.js';
 import { ASK_PROPERTY_IDENTIFIER, LiveVoicePropertyIntake, type PropertyDecision } from './live-voice-property-intake.js';
 import { LiveVoiceSpeechEvidence } from './live-voice-speech-evidence.js';
@@ -28,7 +29,7 @@ const SCOPED_TRANSCRIPT_WAIT_MS = 900;
 const SCOPED_PLAYBACK_DRAIN_WAIT_MS = 1_500;
 
 /** One private client connection and one persistent, audio-only provider session. */
-export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
+export class LiveVoiceConnection extends LiveVoiceProviderSpeech {
   private focusedCapture?: LiveVoiceFocusedCapture;
   private propertyIntake?: LiveVoicePropertyIntake;
   private speechEvidence?: LiveVoiceSpeechEvidence;
@@ -36,14 +37,12 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
   private scopedCommitItems?: Set<string>;
   private confirmedProperty?: VoicePropertyLookup;
   private addressReview?: { id: string; turnId: string };
-  private providerSpeech?: { itemId: string; startedAt: number; endedAt?: number; overlapsReply?: boolean };
-  private playbackReportTimer?: ReturnType<typeof setTimeout>;
-  private providerCommitTimer?: ReturnType<typeof setTimeout>;
   private focusedCommitScope?: LiveVoiceFocusedCommitScope;
-  private committedAudioBytes = 0;
-  private committedTurns = 0;
-  private commitAttempts = 0;
   private lastCheckedProperty?: VoicePropertyLookup;
+  private savedWork?: { job: VoiceWorkJob; index: number };
+  private valuationIndex = -1;
+  private playbackTelemetry?: LiveVoicePlaybackTelemetry;
+
   valuationActivity(conversationId: string): void {
     this.workspaceUpdates?.valuationActivity(conversationId);
   }
@@ -62,7 +61,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
       publishValuation: valuationJob => { if (this.state === 'active') this.send({ type: 'valuation_job', valuationJob }); },
       pending: workspacePending => { if (this.state === 'active') this.send({ type: 'working', workspacePending, activitySound: false }); },
       canSpeak: id => this.state === 'active' && !!this.provider && !this.greeting && !this.assistantHangUp
-        && !this.bufferedAudio && !this.playbackReportTimer && !this.pendingCommits.length && !this.queuedTurns.length
+        && !this.bufferedAudio && !this.playbackReportPending && !this.pendingCommits.length && !this.queuedTurns.length
         && Date.now() >= Math.max(this.playbackUntil, this.activityAt + 700)
         && (!this.activeTurn || (this.activeTurn.id === id && !this.activeTurn.responseCommandId
           && !this.activeTurn.workspaceWait?.playingHold)),
@@ -72,7 +71,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
       traceStart: (id, turn) => this.transcript?.response(id, turn),
       traceEnd: (id, complete) => {
         this.transcript?.completeResponse(id, complete);
-        if (this.state === 'active' && !this.activeTurn?.responseCommandId && !this.providerSpeech) this.send({ type: 'idle' });
+        if (this.state === 'active' && !this.activeTurn?.responseCommandId && !this.providerSpeechActive) this.send({ type: 'idle' });
       },
     });
     return this.workspaceUpdates;
@@ -105,6 +104,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     }
     if (input.type === 'start') return this.start(input);
     if (input.type === 'microphone_status') return this.microphoneStatus?.request(input.muted);
+    if (input.type === 'capture_gap') return this.captureGap();
     if (input.type === 'address_choice') return this.chooseAddress(input);
     if (input.type === 'focus_capture') return this.captureEircode(input);
     if (input.type === 'eircode_submit' || input.type === 'eircode_recovery_decline') return this.submitEircode(input);
@@ -121,6 +121,10 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     }
     if (input.type === 'stop') return this.stop();
     if (input.type === 'end') return this.finish('client_end');
+    if (input.type === 'playback_rendered') {
+      this.playbackTelemetry?.report(this.voiceId, this.options.env.RELEASE_ID, input);
+      return;
+    }
     if (input.type === 'commit' && !this.serverTurns) this.commit();
   }
 
@@ -168,9 +172,14 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
       this.focusedCapture?.updated(event.handsFree);
       return;
     }
-    if (event.type === 'cleared') return this.focusedCapture?.cleared();
+    if (event.type === 'cleared') {
+      this.providerInputCleared();
+      this.focusedCapture?.cleared();
+      return;
+    }
     if (event.type === 'inputTranscript' || event.type === 'outputTranscript') {
       const assistant = event.type === 'outputTranscript';
+      if (!assistant && this.rejectedProviderInput(event.itemId)) return;
       this.transcript?.record({
         speaker: assistant ? 'assistant' : 'user', itemId: event.itemId, part: event.contentIndex,
         ...(assistant ? { responseId: event.responseId } : {}), text: event.text,
@@ -187,18 +196,26 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     if (this.workspaceUpdates?.receive(event)) return;
     if (event.type === 'error') return this.providerError(event);
     if (event.type === 'speechStarted' || event.type === 'speechStopped') {
-      this.receiveProviderSpeech(event.type, event.itemId);
+      this.receiveProviderSpeech(event);
       return;
     }
     if (event.type === 'committed') {
-      if (this.commitItems.has(event.itemId)) return;
       const focusedCommit = this.focusedCapture?.awaitsCommit === true;
-      const automaticCommit = this.serverTurns && !focusedCommit && this.providerSpeech?.itemId === event.itemId;
+      if (this.commitItems.has(event.itemId)) {
+        this.deleteRejectedProviderInput(event.itemId);
+        return;
+      }
+      const automaticCommit = this.serverTurns && !focusedCommit && this.providerSpeechItemId === event.itemId;
       const superseded = automaticCommit ? undefined : this.focusedCommits.takeRetired();
+      if (this.serverTurns && !focusedCommit && !superseded && this.providerSpeechItemId !== event.itemId) {
+        this.ignoreProviderInput(event.itemId);
+        this.deleteRejectedProviderInput(event.itemId);
+        return;
+      }
       const manual = superseded !== undefined || !this.serverTurns || focusedCommit
         || (!automaticCommit && this.pendingCommits[0]?.eircodeIntakeId !== undefined);
       const overlapsReply = manual ? !this.serverTurns && (!!this.activeTurn || Date.now() < this.playbackUntil)
-        : this.providerSpeech?.overlapsReply;
+        : this.providerSpeechOverlapsReply;
       const commit = superseded ?? (manual ? this.pendingCommits.shift() : this.acceptProviderCommit(event.itemId));
       if (!commit) return;
       if (!superseded) commit.acknowledge();
@@ -206,6 +223,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
       const acceptFocusedCommit = focusedCommit ? this.focusedCapture?.committed() !== false : true;
       if (!acceptFocusedCommit) { this.committedTurns -= 1; this.commitItems.add(event.itemId); this.evidence.drop(event.itemId); return; }
       if (this.propertyIntake && this.state === 'active') return this.queueScopedCommit(commit, event.itemId, !!overlapsReply);
+      if (automaticCommit) this.confirmProviderSpeech();
       return this.acceptTurn(commit, event.itemId);
     }
     const turn = this.activeTurn;
@@ -230,6 +248,12 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     this.speechEvidence ??= new LiveVoiceSpeechEvidence();
     return this.speechEvidence;
   }
+
+  protected speechPropertyIntakeActive(): boolean { return this.propertyIntake !== undefined; }
+  protected speechFocusedCaptureBlocked(): boolean { return this.focusedCapture?.blocksAutomaticInput === true; }
+  protected speechDropEvidence(itemId: string): void { this.evidence.drop(itemId); }
+  protected speechClearAddressReview(): void { this.clearAddressReview(); }
+  protected speechInterrupt(): void { this.interrupt(0, true, undefined, true); }
 
   private startPropertyIntake(): LiveVoicePropertyIntake {
     this.propertyIntake?.closeOffer();
@@ -259,7 +283,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     });
     if (input.action === 'begin' && this.focusedCommits.hasRetired)
       this.send({ type: 'focus_capture', intakeId: intake.id, state: 'unavailable' });
-    else if (input.action === 'begin') capture.begin(intake.id, !this.providerSpeech && !this.pendingCommits.length
+    else if (input.action === 'begin') capture.begin(intake.id, !this.providerSpeechActive && !this.pendingCommits.length
       && !this.scopedCommitItems?.size && !this.bufferedAudio && !this.greeting);
     else if (input.action === 'end') capture.end();
     else capture.cancel();
@@ -307,57 +331,6 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     return true;
   }
 
-  private receiveProviderSpeech(phase: 'speechStarted' | 'speechStopped', itemId: string): void {
-    if (!this.serverTurns || this.state !== 'active' || this.focusedCapture?.blocksAutomaticInput) return;
-    if (phase === 'speechStopped') {
-      if (this.providerSpeech?.itemId !== itemId || this.providerCommitTimer) return;
-      this.providerSpeech.endedAt = Date.now();
-      this.providerCommitTimer = setTimeout(() => {
-        if (this.propertyIntake) {
-          this.clearProviderSpeech();
-          this.bufferedAudio = false;
-          this.evidence.drop(itemId);
-          this.startNextTurn();
-        } else if (this.provider) this.providerDisconnected(this.provider, 'timed-out');
-      }, PROVIDER_COMMIT_MS);
-      if (!this.propertyIntake) this.send({ type: 'speech_stopped' });
-      return;
-    }
-    if (this.providerSpeech || this.commitItems.has(itemId)) return;
-    this.activityAt = Date.now();
-    this.bufferedAudio = true;
-    this.providerSpeech = { itemId, startedAt: this.activityAt,
-      overlapsReply: !!this.activeTurn || Date.now() < this.playbackUntil };
-    if (this.propertyIntake) return;
-    this.clearAddressReview();
-    clearTimeout(this.playbackReportTimer);
-    // Let the client measure what actually played before starting the next reply.
-    this.playbackReportTimer = setTimeout(() => this.receivePlaybackReport(), 1_500);
-    this.send({ type: 'speech_started' });
-    this.interrupt(0, true, undefined, true);
-  }
-
-  private acceptProviderCommit(itemId: string): PendingCommit | undefined {
-    const speech = this.providerSpeech;
-    if (speech?.itemId !== itemId) return;
-    this.providerSpeech = undefined;
-    clearTimeout(this.providerCommitTimer);
-    this.providerCommitTimer = undefined;
-    this.bufferedAudio = false;
-    if (this.committedTurns >= MAX_TURNS || this.commitAttempts >= MAX_COMMIT_ATTEMPTS) {
-      this.fail('This voice session has reached its turn limit. End it to start a new one.');
-      return;
-    }
-    const outstanding = this.queuedTurns.length + this.detachedToolWork.size + (this.activeTurn ? 1 : 0);
-    if (outstanding >= MAX_PENDING_COMMITS) {
-      this.fail('Please wait for the current voice tasks to finish.');
-      return;
-    }
-    this.committedTurns += 1;
-    return { id: itemId, startedAt: speech.startedAt, speechEndedAt: speech.endedAt,
-      index: ++this.commitAttempts, acknowledged: Promise.resolve(), acknowledge() {} };
-  }
-
   private queueScopedCommit(commit: PendingCommit, itemId: string, overlapsReply: boolean): void {
     const intake = this.propertyIntake!;
     const generation = this.focusedCommits.current;
@@ -393,13 +366,8 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
         return;
       }
       if (overlapsReply && text) {
-        if (this.playbackUntil > Date.now()) {
-          clearTimeout(this.playbackReportTimer);
-          this.playbackReportTimer = setTimeout(() => this.receivePlaybackReport(), 1_500);
-          this.send({ type: 'speech_started' });
-          this.send({ type: 'speech_stopped' });
-        }
-        this.interrupt(0, true, undefined, Boolean(this.playbackReportTimer));
+        if (this.playbackUntil > Date.now()) this.confirmScopedProviderSpeech();
+        else this.interrupt(0, true);
       }
       this.acceptTurn({ ...commit, eircodeIntakeId: intake.id, eircodeGeneration: generation }, itemId, undefined, true);
     }).finally(() => {
@@ -407,14 +375,6 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
       if (this.activeTurn?.itemId !== itemId && !this.queuedTurns.some(turn => turn.itemId === itemId)) this.evidence.drop(itemId);
     });
     this.scopedCommits = ordered.catch(() => this.abort('Live voice could not continue.')).catch(() => undefined);
-  }
-
-  private receivePlaybackReport(playedMs = 0, segment?: string): void {
-    if (!this.playbackReportTimer) return;
-    clearTimeout(this.playbackReportTimer);
-    this.playbackReportTimer = undefined;
-    this.truncatePlayback(this.takePlayback(segment, !segment), playedMs);
-    this.startNextTurn();
   }
 
   private acceptTurn(commit: PendingCommit, itemId: string, text?: string, alreadyTracked = false): void {
@@ -428,7 +388,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
 
   private chooseAddress(input: AddressChoiceEvent): void {
     if (!this.provider || this.state !== 'active' || this.addressReview?.id !== input.addressReviewId
-      || this.bufferedAudio || this.providerSpeech) return;
+      || this.bufferedAudio || this.providerSpeechActive) return;
     if (this.committedTurns >= MAX_TURNS || this.commitAttempts >= MAX_COMMIT_ATTEMPTS) {
       return this.fail('This voice session has reached its turn limit. End it to start a new one.');
     }
@@ -453,7 +413,7 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
 
   protected override startNextTurn(): void {
     if (!this.canRunTurn() || this.activeTurn || !this.provider || this.assistantHangUp
-      || this.playbackReportTimer || this.providerSpeech) return;
+      || this.playbackReportPending || this.providerSpeechActive) return;
     const request = this.queuedTurns.shift();
     if (!request) return;
     this.workspaceUpdates?.pauseAnnouncement();
@@ -577,6 +537,10 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
       playback = { segment: crypto.randomUUID(), turnId, itemId: event.itemId, contentIndex: event.contentIndex, bytes: 0 };
       this.playbackSegments.push(playback);
       if (this.playbackSegments.length > MAX_PLAYBACK_SEGMENTS) this.playbackSegments.shift();
+      if (this.options.nativeGreeting) {
+        this.playbackTelemetry ??= new LiveVoicePlaybackTelemetry();
+        this.playbackTelemetry.record(playback.segment, this.activeTurn?.id === turnId ? this.activeTurn : undefined);
+      }
       this.send({ type: 'speaking', playbackSegment: playback.segment });
       if (!this.browserOpen) return false;
     }
@@ -612,13 +576,13 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
       try { z.strictObject({}).parse(JSON.parse(tool.arguments)); }
       catch { return this.failTurn(turn); }
       turn.items.push(tool.itemId);
-      sendRealtimeToolOutput(this.provider, turn.items, tool.callId, { ...this.updates.status(), scope: 'current_call', notificationDelivery: 'unavailable' });
-      turn.continuation = true;
-      return this.createResponse(turn);
+      void this.finishWorkspaceStatus(turn, tool.callId).catch(() => this.failTurn(turn));
+      return;
     }
     const history = tool.name === CHAT_HISTORY_VOICE_TOOL.name && this.options.runtime.chatHistory;
+    const savedWork = tool.name === START_WORK_VOICE_TOOL.name && this.options.runtime.startWork && this.options.runtime.workStatus;
     if (!history && tool.name !== WORKSPACE_VOICE_TOOL.name && tool.name !== NAVIGATION_VOICE_TOOL.name
-      && !(this.supportsValuationJobs && valuationVoiceTools.some(candidate => candidate.name === tool.name))) {
+      && !savedWork && !(this.supportsValuationJobs && valuationVoiceTools.some(candidate => candidate.name === tool.name))) {
       return this.failTurn(turn);
     }
     if (history) turn.historyContextStart = turn.items.length;
@@ -626,6 +590,9 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     turn.toolPending = true;
     turn.toolCallId = tool.callId;
     turn.toolRoute = history ? 'history' : tool.name === NAVIGATION_VOICE_TOOL.name ? 'navigation' : 'workspace';
+    if (savedWork || tool.name === START_VALUATION_VOICE_TOOL.name || tool.name === ANSWER_VALUATION_VOICE_TOOL.name) {
+      turn.workAdmission = true;
+    }
     turn.toolStartedAt = Date.now();
     if (this.state === 'active') {
       if (turn.toolRoute === 'workspace' && turn.firstAudioAt !== undefined) this.send({ type: 'idle' });
@@ -654,6 +621,24 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     return this.canRunTurn() && (this.activeTurn === turn || this.detachedToolWork.has(turn.id));
   }
 
+  private async finishWorkspaceStatus(turn: ActiveTurn, toolCallId: string): Promise<void> {
+    let status: Record<string, unknown>;
+    const work = this.savedWork;
+    if (work && work.index >= this.valuationIndex) {
+      const workspaceJob = await this.options.runtime.workStatus!({ voiceId: this.voiceId, conversationId: work.job.conversationId }).catch(() => undefined);
+      status = workspaceJob ? { status: workspaceJob.status, workspaceJob }
+        : { status: 'unavailable', error: 'I couldn’t refresh the workspace job. Check its conversation in Chat.' };
+    } else {
+      status = this.updates.status();
+    }
+    if (this.activeTurn !== turn) return;
+    sendRealtimeToolOutput(this.provider, turn.items, toolCallId, turn.interrupted ? { status: 'interrupted' }
+      : { ...status, scope: 'current_call', notificationDelivery: 'unavailable' });
+    if (turn.interrupted || this.state !== 'active') return this.settleTurn(turn, turn.interrupted ? 'interrupted' : 'completed');
+    turn.continuation = true;
+    this.createResponse(turn);
+  }
+
   private async finishVoiceTool(turn: ActiveTurn, tool: Extract<RealtimeVoiceOutput, { kind: 'tool' }>): Promise<void> {
     let result: WorkspaceResult;
     try {
@@ -676,22 +661,23 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
         this.send({ type: 'reply', handoffs: [liveVoiceWorkflow(workflow)] });
         result = { answer: 'The requested screen is available from the on-screen link.', reviewOnScreen: true };
       } else {
-        result = await this.handleWorkspaceTool(turn, input);
+        result = await this.handleWorkspaceTool(turn, input, tool.name === START_WORK_VOICE_TOOL.name);
       }
     } catch {
-      result = { error: tool.name === START_VALUATION_VOICE_TOOL.name
-        ? 'I couldn’t confirm the valuation started. Check Chat before trying again.'
+      result = { error: turn.workAdmission
+        ? 'I couldn’t confirm the request was queued. Check Chat before trying again.'
         : turn.toolRoute === 'history' ? 'I couldn’t read your saved chats just now.' : 'I couldn’t complete the workspace request. You can try again.' };
     }
     turn.workspaceWait?.stop();
-    this.workspaceUpdates?.finish(turn.id, result, this.detachedToolWork.has(turn.id));
+    this.workspaceUpdates?.finish(turn.id, result);
     if (!this.canDeliverTool(turn)) return;
     turn.toolPending = false;
     turn.toolFinishedAt = Date.now();
     turn.toolSucceeded = result.error === undefined;
+    if (result.valuationJob || result.workspaceJob) turn.workAccepted = true;
     if (this.detachedToolWork.has(turn.id)) {
       this.activityAt = turn.toolFinishedAt;
-      logBackgroundWorkspaceResult(turn, turn.toolFinishedAt, this.voiceId);
+      logDetachedWorkAdmission(turn, turn.toolFinishedAt, this.voiceId);
       return;
     }
     if (!this.provider) return this.settleTurn(turn, 'failed');
@@ -720,12 +706,16 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     if (this.confirmedProperty?.address && !code && addressKey(this.confirmedProperty.address) !== addressKey(intake.subject)) {
       return { eircodeCorrection: 'Is this for the address we just confirmed, or a different property?' };
     }
+    if (turn.interrupted || this.activeTurn !== turn) return { error: 'The valuation request was interrupted before it could be queued.' };
     const valuationJob = await this.options.runtime.startValuation!({ voiceId: this.voiceId, turnId: turn.id, intake });
-    if (this.state === 'active' && this.canDeliverTool(turn)) this.updates.trackValuation(valuationJob, turn.id, turn.index);
+    if (this.state === 'active' && this.canDeliverTool(turn)) {
+      this.valuationIndex = turn.index;
+      this.updates.trackValuation(valuationJob, turn.id, turn.index);
+    }
     return { valuationJob };
   }
 
-  private async handleWorkspaceTool(turn: ActiveTurn, input: unknown): Promise<WorkspaceResult> {
+  private async handleWorkspaceTool(turn: ActiveTurn, input: unknown, durable: boolean): Promise<WorkspaceResult> {
     const { candidate, collectEircode, request } = voiceWorkspaceEircodeCandidate(input);
     if (this.confirmedProperty && !turn.addressConfirmed && (candidate || collectEircode)) {
       const correction = await this.checkConfirmedPropertyCorrection(turn);
@@ -741,7 +731,17 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     }
     const prepared = prepareVoiceWorkspaceRequest(input, confirmed);
     if (this.propertyIntake) return { eircodeCorrection: 'I need to confirm the property address before continuing.' };
-    if ('request' in prepared) return this.runVoiceWorkspaceRequest(turn, prepared.request);
+    if ('request' in prepared) {
+      if (!durable) return this.runVoiceWorkspaceRequest(turn, prepared.request);
+      if (turn.interrupted || this.activeTurn !== turn) return { error: 'The request was interrupted before it could be queued.' };
+      const workspaceJob = await this.options.runtime.startWork!({ voiceId: this.voiceId, turnId: turn.id, text: prepared.request });
+      if (this.state === 'active' && this.canDeliverTool(turn)) {
+        if (!this.savedWork || this.savedWork.index <= turn.index) this.savedWork = { job: workspaceJob, index: turn.index };
+        const handoff = normaliseLiveVoiceHandoff({ destination: '#today', conversationId: workspaceJob.conversationId });
+        if (handoff) this.send({ type: 'reply', handoffs: [handoff] });
+      }
+      return { workspaceJob };
+    }
     return 'result' in prepared ? prepared.result : { error: 'The property address needs checking.' };
   }
 
@@ -801,12 +801,17 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
   }
 
   private async runVoiceWorkspaceRequest(turn: ActiveTurn, text: string): Promise<WorkspaceResult> {
-    const work = this.options.runtime.turn({ voiceId: this.voiceId, turnId: turn.id, text });
+    if (turn.interrupted || this.activeTurn !== turn || this.state !== 'active') return { error: 'The lookup was interrupted.' };
+    const lookup = new AbortController();
+    turn.workspaceQuery = lookup;
+    const work = this.options.runtime.turn({ voiceId: this.voiceId, turnId: turn.id, text, signal: lookup.signal });
     this.updates.begin(turn.id, turn.index);
-    if (this.state === 'active') turn.workspaceWait = new LiveVoiceToolWait(
+    turn.workspaceWait = new LiveVoiceToolWait(
       activitySound => { if (this.state === 'active') this.send({ type: 'working', workspacePending: true, activitySound }); },
-      () => this.detachWorkspaceTool(turn, false));
-    const reply = normaliseLiveVoiceRuntimeReply(await work);
+      () => lookup.abort());
+    const value = await interruptibleVoiceQuery(work, lookup.signal);
+    if (!value) return { error: 'The workspace lookup timed out. You can try it again.' };
+    const reply = normaliseLiveVoiceRuntimeReply(value);
     if (this.canDeliverTool(turn) && reply.handoffs?.length) this.send({ type: 'reply', handoffs: reply.handoffs });
     return {
       answer: reply.text.slice(0, WORKSPACE_AUDIO_REPLY_CHARS),
@@ -862,11 +867,12 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     if (this.activeTurn !== turn) return;
     if (outcome !== 'completed' && this.addressReview?.turnId === turn.id) this.clearAddressReview();
     clearTimeout(turn.responseTimer);
+    turn.workspaceQuery?.abort();
     turn.workspaceWait?.stop();
     this.activeTurn = undefined;
     this.speechEvidence?.drop(turn.itemId);
     this.activityAt = Date.now();
-    if (outcome === 'completed' || outcome === 'backgrounded' || outcome === 'interrupted') {
+    if (outcome === 'completed' || outcome === 'interrupted') {
       if (turn.historyContextStart !== undefined) turn.items.splice(turn.historyContextStart, 2); // Keep saved excerpts out of later turns.
       this.contextTurns.push(turn.items);
       while (this.contextTurns.flat().length > MAX_CONTEXT_ITEMS) this.contextTurns.shift();
@@ -906,15 +912,6 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
     turn.responseCancelRequested = turn.responseId ? true : eventId;
   }
 
-  private takePlayback(segment: string | undefined, beforePlayback: boolean): Playback[] {
-    const index = segment ? this.playbackSegments.findIndex(playback => playback.segment === segment)
-      : beforePlayback ? -1 : this.playbackSegments.length - 1;
-    const affected = index < 0 ? [] : this.playbackSegments.splice(index);
-    this.playbackSegments.length = 0;
-    this.playbackUntil = 0;
-    return affected;
-  }
-
   private interrupt(playedMs = 0, beforePlayback = false, segment?: string, deferTruncation = false): void {
     this.workspaceUpdates?.pauseAnnouncement();
     if (beforePlayback) {
@@ -941,39 +938,15 @@ export class LiveVoiceConnection extends LiveVoiceConnectionLifecycle {
       }
       return this.settleTurn(turn, 'interrupted');
     }
-    if (turn?.interrupted && turn.toolRoute === 'workspace' && turn.toolPending && turn.toolWork && turn.toolCallId) {
-      return this.detachWorkspaceTool(turn, true);
+    if (turn?.interrupted && turn.toolRoute === 'workspace' && turn.toolPending && turn.toolCallId) {
+      sendRealtimeToolOutput(this.provider, turn.items, turn.toolCallId, {
+        status: turn.workAdmission ? 'admission_pending' : 'interrupted',
+      });
+      if (turn.workAdmission && turn.toolWork) this.detachedToolWork.set(turn.id, turn.toolWork);
+      else this.workspaceUpdates?.finish(turn.id, { error: 'The workspace lookup was interrupted.' });
+      return this.settleTurn(turn, 'interrupted');
     }
     if (!deferTruncation && (affected.length || beforePlayback)) this.send({ type: 'idle' });
-  }
-
-  private detachWorkspaceTool(turn: ActiveTurn, interrupted: boolean): void {
-    if (this.state !== 'active' || this.activeTurn !== turn || !turn.toolPending || !turn.toolWork || !turn.toolCallId) return;
-    sendRealtimeToolOutput(this.provider, turn.items, turn.toolCallId, { status: 'accepted_in_background', ...(interrupted ? { interrupted: true } : {}) });
-    this.detachedToolWork.set(turn.id, turn.toolWork);
-    this.settleTurn(turn, interrupted ? 'interrupted' : 'backgrounded');
-    if (!interrupted) this.workspaceUpdates?.announceBackground(turn.id);
-  }
-
-  private truncatePlayback(affected: Playback[], playedMs: number): void {
-    for (const [offset, playback] of affected.entries()) {
-      const audioEndMs = offset === 0 ? playedMs : 0;
-      if (audioEndMs >= Math.floor(playback.bytes / 48)) continue;
-      const eventId = crypto.randomUUID();
-      this.ignoredProviderErrors.add(eventId);
-      this.provider?.send(JSON.stringify({
-        type: 'conversation.item.truncate', item_id: playback.itemId, content_index: playback.contentIndex,
-        audio_end_ms: audioEndMs, event_id: eventId,
-      }));
-    }
-  }
-
-  protected override clearProviderSpeech(): void {
-    this.providerSpeech = undefined;
-    clearTimeout(this.providerCommitTimer);
-    this.providerCommitTimer = undefined;
-    clearTimeout(this.playbackReportTimer);
-    this.playbackReportTimer = undefined;
   }
 
   protected override closeProvider(reason: string): void {

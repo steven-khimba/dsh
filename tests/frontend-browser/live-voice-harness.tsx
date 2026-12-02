@@ -29,6 +29,10 @@ const LiveVoice = createComposerLiveVoice(
   context,
   panel,
   async () => undefined,
+  sessionId => {
+    const proof = (window as typeof window & { __liveVoiceProof?: { openedSessions?: string[] } }).__liveVoiceProof;
+    proof?.openedSessions?.push(sessionId);
+  },
   () => 'applied',
 );
 

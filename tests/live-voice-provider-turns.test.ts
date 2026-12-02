@@ -53,7 +53,7 @@ describe('OpenAI turn detection in native live voice', () => {
       .toEqual({ ...start, serverTurns: true });
     expect(parseLiveVoiceClientEvent(JSON.stringify({ ...start, serverTurns: false }))).toBeUndefined();
     const { events, provider } = await connected();
-    expect(events()).toContainEqual({ type: 'ready', playbackTiming: true, serverTurns: true, microphoneStatus: true });
+    expect(events()).toContainEqual({ type: 'ready', playbackTiming: true, playbackEvidence: true, serverTurns: true, microphoneStatus: true });
     expect(provider.messages()[0]).toMatchObject({
       type: 'session.update',
       session: { audio: { input: { turn_detection: {
@@ -152,7 +152,7 @@ describe('OpenAI turn detection in native live voice', () => {
     { native: false, requestProviderTurns: true },
   ])('retains manual detection for legacy iOS and browser calls (%j)', async opts => {
     const { command, events, provider } = await connected(opts);
-    expect(events()).toContainEqual({ type: 'ready', playbackTiming: true });
+    expect(events()).toContainEqual({ type: 'ready', playbackTiming: true, ...(opts.native ? { playbackEvidence: true } : {}) });
     expect(provider.messages()[0]).toMatchObject({ session: { audio: { input: { turn_detection: null } } } });
     await command({ type: 'microphone_status', muted: true });
     expect(provider.messages()).toHaveLength(1);
@@ -167,19 +167,32 @@ describe('OpenAI turn detection in native live voice', () => {
     expect(parseRealtimeVoiceEvent(JSON.stringify({ type, item_id: '' }))).toBeUndefined();
   });
 
+  it('retains bounded provider speech timing without accepting invalid timing', () => {
+    expect(parseRealtimeVoiceEvent(JSON.stringify({
+      type: 'input_audio_buffer.speech_started', item_id: 'utterance-1', audio_start_ms: 420,
+    }))).toEqual({ type: 'speechStarted', itemId: 'utterance-1', audioStartMs: 420 });
+    expect(parseRealtimeVoiceEvent(JSON.stringify({
+      type: 'input_audio_buffer.speech_stopped', item_id: 'utterance-1', audio_end_ms: -1,
+    }))).toEqual({ type: 'speechStopped', itemId: 'utterance-1' });
+  });
+
   it('queues a committed provider turn until the iPhone reports playback', async () => {
     const { command, connection, events, provider } = await connected();
     await connection.receive({ data: new ArrayBuffer(4_800) });
     await command({ type: 'commit' });
     expect(provider.messages().map(event => event.type)).toEqual(['session.update', 'input_audio_buffer.append']);
 
-    provider.emit('input_audio_buffer.speech_started', { item_id: 'utterance-1' });
-    expect(events()).toContainEqual(expect.objectContaining({ type: 'speech_started' }));
-    provider.emit('input_audio_buffer.speech_stopped', { item_id: 'utterance-1' });
-    expect(events()).toContainEqual(expect.objectContaining({ type: 'speech_stopped' }));
+    provider.emit('input_audio_buffer.speech_started', { item_id: 'utterance-1', audio_start_ms: 1_000 });
+    expect(events()).toContainEqual({ type: 'speech_candidate' });
+    expect(events()).not.toContainEqual(expect.objectContaining({ type: 'speech_started' }));
+    provider.emit('input_audio_buffer.speech_stopped', { item_id: 'utterance-1', audio_end_ms: 1_500 });
+    expect(events()).not.toContainEqual(expect.objectContaining({ type: 'speech_stopped' }));
     expect(provider.messages().some(event => event.type === 'response.create')).toBe(false);
 
     provider.emit('input_audio_buffer.committed', { item_id: 'utterance-1' });
+    expect(events()).toContainEqual({ type: 'speech_started' });
+    expect(events()).toContainEqual({ type: 'speech_stopped' });
+    expect(connection.queuedTurns[0]?.providerSpeechMs).toBe(500);
     provider.emit('input_audio_buffer.committed', { item_id: 'utterance-1' });
     expect(provider.messages().some(event => event.type === 'response.create')).toBe(false);
     await command({ type: 'interrupt' });
@@ -200,6 +213,10 @@ describe('OpenAI turn detection in native live voice', () => {
     expect(firstCreate).toBeDefined();
 
     provider.emit('input_audio_buffer.speech_started', { item_id: 'utterance-2' });
+    expect(provider.messages().filter(event => event.type === 'response.cancel')).toHaveLength(0);
+    provider.emit('input_audio_buffer.speech_stopped', { item_id: 'utterance-2' });
+    expect(provider.messages().filter(event => event.type === 'response.cancel')).toHaveLength(0);
+    provider.emit('input_audio_buffer.committed', { item_id: 'utterance-2' });
     const cancellations = provider.messages().filter(event => event.type === 'response.cancel');
     expect(cancellations).toHaveLength(1);
     expect(cancellations[0]).toMatchObject({ type: 'response.cancel', event_id: expect.any(String) });
@@ -211,8 +228,6 @@ describe('OpenAI turn detection in native live voice', () => {
     expect(connection.activeTurn?.itemId).toBe('utterance-1');
     expect(provider.close).not.toHaveBeenCalled();
 
-    provider.emit('input_audio_buffer.speech_stopped', { item_id: 'utterance-2' });
-    provider.emit('input_audio_buffer.committed', { item_id: 'utterance-2' });
     await command({ type: 'interrupt' });
     provider.emit('response.created', { response: {
       id: 'out-of-band', metadata: { voice_turn: 'workspace-announcement' },
@@ -236,12 +251,30 @@ describe('OpenAI turn detection in native live voice', () => {
     expect(provider.messages().filter(event => event.type === 'response.create')).toHaveLength(2);
   });
 
+  it('rejects a provider candidate that never ends and can admit the next utterance', async () => {
+    const { command, events, provider } = await connected();
+    vi.useFakeTimers();
+    try {
+      provider.emit('input_audio_buffer.speech_started', { item_id: 'stuck-candidate' });
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(events()).toContainEqual({ type: 'speech_rejected' });
+      expect(provider.messages()).toContainEqual(expect.objectContaining({ type: 'input_audio_buffer.clear' }));
+      provider.emit('input_audio_buffer.cleared');
+      await vi.advanceTimersByTimeAsync(501);
+      provider.emit('input_audio_buffer.speech_started', { item_id: 'next-utterance' });
+      provider.emit('input_audio_buffer.speech_stopped', { item_id: 'next-utterance' });
+      provider.emit('input_audio_buffer.committed', { item_id: 'next-utterance' });
+      await command({ type: 'interrupt' });
+      expect(provider.messages()).toContainEqual(expect.objectContaining({ type: 'response.create' }));
+    } finally { vi.useRealTimers(); }
+  });
+
   it('ignores unsolicited interruptions and truncates only after OpenAI reports new speech', async () => {
     const { command, events, provider } = await connected();
     provider.emit('input_audio_buffer.speech_started', { item_id: 'utterance-1' });
-    await command({ type: 'interrupt' });
     provider.emit('input_audio_buffer.speech_stopped', { item_id: 'utterance-1' });
     provider.emit('input_audio_buffer.committed', { item_id: 'utterance-1' });
+    await command({ type: 'interrupt' });
     const response = provider.messages().find(event => event.type === 'response.create');
     provider.emit('response.created', { response: { id: 'response-1', metadata: response.response.metadata } });
     provider.emit('response.output_audio.delta', {
@@ -254,6 +287,9 @@ describe('OpenAI turn detection in native live voice', () => {
     expect(provider.messages().some(event => ['response.cancel', 'conversation.item.truncate'].includes(event.type))).toBe(false);
 
     provider.emit('input_audio_buffer.speech_started', { item_id: 'utterance-2' });
+    expect(provider.messages().filter(event => event.type === 'response.cancel')).toHaveLength(0);
+    provider.emit('input_audio_buffer.speech_stopped', { item_id: 'utterance-2' });
+    provider.emit('input_audio_buffer.committed', { item_id: 'utterance-2' });
     expect(provider.messages().filter(event => event.type === 'response.cancel')).toEqual([
       expect.objectContaining({ response_id: 'response-1' }),
     ]);
@@ -264,5 +300,51 @@ describe('OpenAI turn detection in native live voice', () => {
     expect(provider.messages().filter(event => event.type === 'conversation.item.truncate')).toEqual([
       expect.objectContaining({ item_id: 'assistant-1', content_index: 0, audio_end_ms: 25 }),
     ]);
+  });
+
+  it('rejects short provider noise without interrupting an active reply', async () => {
+    const { command, connection, events, provider } = await connected();
+    provider.emit('input_audio_buffer.speech_started', { item_id: 'utterance-1' });
+    provider.emit('input_audio_buffer.speech_stopped', { item_id: 'utterance-1' });
+    provider.emit('input_audio_buffer.committed', { item_id: 'utterance-1' });
+    await command({ type: 'interrupt' });
+    const response = provider.messages().find(event => event.type === 'response.create');
+    provider.emit('response.created', { response: { id: 'response-1', metadata: response.response.metadata } });
+
+    provider.emit('input_audio_buffer.speech_started', {
+      item_id: 'background-noise', audio_start_ms: 4_000,
+    });
+    provider.emit('input_audio_buffer.speech_stopped', {
+      item_id: 'background-noise', audio_end_ms: 4_100,
+    });
+    provider.emit('input_audio_buffer.committed', { item_id: 'background-noise' });
+
+    expect(events()).toContainEqual({ type: 'speech_candidate' });
+    expect(events()).toContainEqual({ type: 'speech_rejected' });
+    expect(provider.messages().filter(event => event.type === 'response.cancel')).toHaveLength(0);
+    expect(provider.messages()).toContainEqual(expect.objectContaining({
+      type: 'conversation.item.delete', item_id: 'background-noise',
+    }));
+    expect(connection.activeTurn.itemId).toBe('utterance-1');
+  });
+
+  it.each([false, true])('clears a capture gap and suppresses its late provider turn (candidate=%s)', async candidate => {
+    const { command, connection, events, provider } = await connected();
+    expect(parseLiveVoiceClientEvent(JSON.stringify({ type: 'capture_gap' }))).toEqual({ type: 'capture_gap' });
+    if (candidate) provider.emit('input_audio_buffer.speech_started', { item_id: 'clipped-input' });
+
+    await command({ type: 'capture_gap' });
+    expect(provider.messages()).toContainEqual(expect.objectContaining({ type: 'input_audio_buffer.clear' }));
+    expect(events()).toContainEqual({ type: 'speech_rejected' });
+    provider.emit('input_audio_buffer.cleared');
+    if (!candidate) provider.emit('input_audio_buffer.speech_started', { item_id: 'clipped-input' });
+    provider.emit('input_audio_buffer.speech_stopped', { item_id: 'clipped-input' });
+    provider.emit('input_audio_buffer.committed', { item_id: 'clipped-input' });
+
+    expect(provider.messages().some(event => event.type === 'response.create')).toBe(false);
+    expect(provider.messages()).toContainEqual(expect.objectContaining({
+      type: 'conversation.item.delete', item_id: 'clipped-input',
+    }));
+    expect(connection.activeTurn).toBeUndefined();
   });
 });

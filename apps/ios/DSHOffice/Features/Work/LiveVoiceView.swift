@@ -47,12 +47,12 @@ struct LiveVoiceView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if session.isActive {
+                if showsCall {
                     activeCall
                 } else {
                     ScrollView {
                         VStack(spacing: 24) {
-                            voiceHeader
+                            if session.state != .idle { voiceHeader }
                             if let job = session.valuationJob {
                                 valuationCard(job)
                             } else if session.state != .completed || session.message != nil {
@@ -69,7 +69,7 @@ struct LiveVoiceView: View {
             .background { OfficeTheme.canvas.ignoresSafeArea() }
             .navigationTitle("Live voice")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarVisibility(session.isActive ? .hidden : .visible, for: .navigationBar)
+            .toolbarVisibility(showsCall ? .hidden : .visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { access.close() }
@@ -82,6 +82,13 @@ struct LiveVoiceView: View {
             if state == .completed { access.completePresentedCall(session) }
         }
     }
+
+    private var isCheckingPrivacy: Bool {
+        if case .checking = privacy { return true }
+        return false
+    }
+
+    private var showsCall: Bool { session.isActive || isCheckingPrivacy }
 
     private var cannotDismiss: Bool {
         session.isActive && session.state != .ending
@@ -105,28 +112,14 @@ struct LiveVoiceView: View {
             statusText.font(.title2.weight(.semibold))
             if let message = session.message {
                 Text(message).foregroundStyle(OfficeTheme.secondaryText)
-            } else if session.state == .idle {
-                Text(idlePrivacyMessage)
-                    .foregroundStyle(OfficeTheme.secondaryText)
-                    .accessibilityIdentifier("work.liveVoice.privacy")
             }
         }
         .multilineTextAlignment(.center)
     }
 
-    private var idlePrivacyMessage: String {
-        if case .ready(let capability) = privacy, capability.transcriptionEnabled == true {
-            return "Speech-to-text helps Reagent understand and recover Eircodes. "
-                + "Saving is enabled, so your spoken exchange is transcribed and saved privately in Reagent. "
-                + "The audio remains temporary. You can review or delete the transcript like a conversation."
-        }
-        return "Speech-to-text helps Reagent understand and recover Eircodes during the call. "
-            + "It stays temporary unless saving is enabled, and audio remains temporary. Saved work stays in Reagent."
-    }
-
     static func headline(for session: LiveVoiceSession) -> String {
         switch session.state {
-        case .idle: "Talk to Reagent"
+        case .idle: "Connecting…"
         case .connecting: "Ringing…"
         case .greeting: "Reagent answered"
         case .listening: session.isMicrophoneMuted ? "Microphone muted" : "Listening"
@@ -142,18 +135,18 @@ struct LiveVoiceView: View {
     private var privacyControls: some View {
         switch privacy {
         case .checking:
-            ProgressView("Checking voice availability…")
+            EmptyView()
         case .ready(let capability):
-            Button {
-                let origin = session.state == .failed
-                    ? LiveVoiceGreetingLatencyOrigin.retry : .explicitCall
-                access.startPresentedCall(session, capability: capability, greetingLatencyOrigin: origin)
-            } label: {
-                Label(session.state == .failed ? "Try again" : "Call Reagent", systemImage: "phone")
-                    .frame(minHeight: OfficeTheme.minimumTarget)
+            if session.state == .failed {
+                Button {
+                    access.startPresentedCall(session, capability: capability, greetingLatencyOrigin: .retry)
+                } label: {
+                    Label("Try again", systemImage: "phone")
+                        .frame(minHeight: OfficeTheme.minimumTarget)
+                }
+                .officeProminentAction()
+                .accessibilityIdentifier("work.liveVoice.start")
             }
-            .officeProminentAction()
-            .accessibilityIdentifier("work.liveVoice.start")
         case .review(let disclosure):
             privacyDisclosure(disclosure)
         case .unavailable:
@@ -204,8 +197,8 @@ struct LiveVoiceView: View {
                     privacy = .failed
                 }
             } else {
-                session.cancelGreetingLatency()
                 privacy = .ready(capability)
+                access.startPresentedCall(session, capability: capability)
             }
         } catch {
             session.cancelGreetingLatency()
@@ -333,7 +326,7 @@ private extension LiveVoiceView {
     }
 
     var statusText: some View {
-        Text(Self.headline(for: session))
+        Text(isCheckingPrivacy ? "Connecting…" : Self.headline(for: session))
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("work.liveVoice.status")
     }
@@ -479,7 +472,9 @@ private extension LiveVoiceView {
                 .disabled(!microphoneAvailable)
                 outputControl
             }
-            Button(role: .destructive) { session.end() } label: {
+            Button(role: .destructive) {
+                if isCheckingPrivacy { access.close() } else { session.end() }
+            } label: {
                 Label("End call", systemImage: "phone.down.fill")
                     .frame(maxWidth: .infinity)
             }

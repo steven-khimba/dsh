@@ -26,8 +26,8 @@ func activeVoice(
     let session = LiveVoiceSession(audio: audio, organisationID: "coonan", workspaceID: "workspace") { socket }
     session.start(supportsValuationJobs: supportsValuationJobs)
     let ready = supportsMicrophoneStatus
-        ? #"{"type":"ready","playbackTiming":true,"serverTurns":true,"microphoneStatus":true}"#
-        : #"{"type":"ready","playbackTiming":true,"serverTurns":true}"#
+        ? #"{"type":"ready","playbackTiming":true,"playbackEvidence":true,"serverTurns":true,"microphoneStatus":true}"#
+        : #"{"type":"ready","playbackTiming":true,"playbackEvidence":true,"serverTurns":true}"#
     await socket.deliver(.string(ready))
     do {
         try await until("listening") { session.state == .listening }
@@ -69,6 +69,8 @@ struct CapturedVoiceCommand: Decodable {
     let playedMs: Int?
     let beforePlayback: Bool?
     let playbackSegment: String?
+    let renderDelayMs: Int?
+    let route: String?
     let conversationId: String?
     let batchId: String?
     let answers: [LiveVoiceValuationAnswer]?
@@ -128,6 +130,8 @@ final class VoiceAudioFixture: LiveVoiceAudioServing {
     var ringbackFails = false
     var position = LiveVoicePlaybackPosition()
     private var onInput: (@MainActor (Data) -> Void)?
+    private var onCaptureGap: (@MainActor () -> Void)?
+    private var onPlaybackRendered: (@MainActor (String?, Int, LiveVoicePlaybackRoute) -> Void)?
     private var onPlaybackDrained: (@MainActor () -> Void)?
     private var onInvalidated: (@MainActor () -> Void)?
     private(set) var playedFrames: [Data] = []
@@ -137,6 +141,7 @@ final class VoiceAudioFixture: LiveVoiceAudioServing {
     private(set) var outputRoute = LiveVoiceOutputRoute.speaker
     private(set) var isActivitySoundPlaying = false
     private(set) var isMicrophoneMuted = false
+    private(set) var isPlaybackDucked = false
     private(set) var greetingLatencyOrigins: [LiveVoiceGreetingLatencyOrigin] = []
     private(set) var greetingLatencyCancellations = 0
     private var greetingLatencyActive = false
@@ -164,6 +169,8 @@ final class VoiceAudioFixture: LiveVoiceAudioServing {
 
     func setMicrophoneMuted(_ muted: Bool) { isMicrophoneMuted = muted }
 
+    func setPlaybackDucked(_ ducked: Bool) { isPlaybackDucked = ducked }
+
     func beginGreetingLatency(_ origin: LiveVoiceGreetingLatencyOrigin) {
         cancelGreetingLatency()
         greetingLatencyOrigins.append(origin)
@@ -182,16 +189,26 @@ final class VoiceAudioFixture: LiveVoiceAudioServing {
 
     func start(
         onInput: @escaping @MainActor (Data) -> Void,
+        onCaptureGap: @escaping @MainActor () -> Void,
+        onPlaybackRendered: @escaping @MainActor (String?, Int, LiveVoicePlaybackRoute) -> Void,
         onPlaybackDrained: @escaping @MainActor () -> Void,
         onInvalidated: @escaping @MainActor () -> Void
     ) throws {
         startedWhileRinging = isRinging
         self.onInput = onInput
+        self.onCaptureGap = onCaptureGap
+        self.onPlaybackRendered = onPlaybackRendered
         self.onPlaybackDrained = onPlaybackDrained
         self.onInvalidated = onInvalidated
     }
 
     func capture(_ pcm: Data) { onInput?(pcm) }
+
+    func captureGap() { onCaptureGap?() }
+
+    func reportRendered(segment: String?, delay: Int, route: LiveVoicePlaybackRoute) {
+        onPlaybackRendered?(segment, delay, route)
+    }
 
     func interrupt() { onInvalidated?() }
 
@@ -221,10 +238,13 @@ final class VoiceAudioFixture: LiveVoiceAudioServing {
         cancelGreetingLatency()
         stopRingback()
         onInput = nil
+        onCaptureGap = nil
+        onPlaybackRendered = nil
         onPlaybackDrained = nil
         onInvalidated = nil
         isPlaying = false
         isMicrophoneMuted = false
+        isPlaybackDucked = false
     }
 }
 

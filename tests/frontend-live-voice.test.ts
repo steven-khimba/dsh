@@ -126,8 +126,6 @@ describe('live voice browser audio', () => {
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
     vi.stubGlobal('window', { AudioContext: TestAudioContext });
     vi.stubGlobal('AudioWorkletNode', TestAudioWorkletNode);
-    let now = 1_000;
-    vi.stubGlobal('performance', { now: () => now });
     const callbacks = { audio: vi.fn(), speechStarted: vi.fn(), speechEnded: vi.fn(), interrupted: vi.fn() };
     const audio = createLiveVoiceAudio(callbacks);
 
@@ -136,14 +134,31 @@ describe('live voice browser audio', () => {
     await audio.start();
     const quiet = new Float32Array(4_096);
     port.onmessage?.({ data: quiet } as MessageEvent<Float32Array>);
+    const steadyBackground = new Float32Array(4_096).fill(0.01);
+    for (let index = 0; index < 80; index += 1) {
+      port.onmessage?.({ data: steadyBackground } as MessageEvent<Float32Array>);
+    }
+    const moderateBackground = new Float32Array(4_096).fill(0.016);
+    port.onmessage?.({ data: moderateBackground } as MessageEvent<Float32Array>);
+    port.onmessage?.({ data: moderateBackground } as MessageEvent<Float32Array>);
+    expect(callbacks.speechStarted).not.toHaveBeenCalled();
     const loud = new Float32Array(4_096).fill(0.1);
+    // One short loud sound is held as a candidate and rejected before it can
+    // interrupt playback or create a turn.
+    port.onmessage?.({ data: loud } as MessageEvent<Float32Array>);
+    port.onmessage?.({ data: quiet } as MessageEvent<Float32Array>);
+    expect(callbacks.speechStarted).not.toHaveBeenCalled();
+    expect(callbacks.audio).not.toHaveBeenCalled();
+
+    // Sustained speech is admitted with its bounded pre-roll.
+    port.onmessage?.({ data: loud } as MessageEvent<Float32Array>);
     port.onmessage?.({ data: loud } as MessageEvent<Float32Array>);
     audio.startActivitySound();
     expect(createBufferSource).not.toHaveBeenCalled();
-    now += 499;
-    port.onmessage?.({ data: quiet } as MessageEvent<Float32Array>);
+    for (let index = 0; index < 5; index += 1) {
+      port.onmessage?.({ data: quiet } as MessageEvent<Float32Array>);
+    }
     expect(callbacks.speechEnded).not.toHaveBeenCalled();
-    now += 1;
     port.onmessage?.({ data: quiet } as MessageEvent<Float32Array>);
     audio.release();
 

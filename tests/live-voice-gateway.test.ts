@@ -316,10 +316,11 @@ describe('live voice connection races', () => {
     ]);
     expect(runtime.turn).toHaveBeenCalledWith({
       voiceId: 'voice-test', turnId: 'commit-one', text: 'Value 14 Example Road using current workspace facts',
+      signal: expect.any(AbortSignal),
     });
-    expect(send).toHaveBeenCalledWith({
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith({
       type: 'reply', handoffs: [{ label: 'Open Properties', destination: '#properties' }],
-    });
+    }));
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ text: expect.anything() }));
     await vi.waitFor(() => expect(provider.send).toHaveBeenCalledTimes(2));
     const output = JSON.parse(provider.send.mock.calls[0]![0]);
@@ -540,7 +541,7 @@ describe('live voice connection races', () => {
     expect(startNextTurn).toHaveBeenCalledOnce();
   });
 
-  it('lets an accepted verified handoff finish during graceful End without another response', async () => {
+  it('cancels a foreground lookup promptly when the caller ends the call', async () => {
     type PropertyHandoffReply = {
       text: string;
       handoffs: Array<{ label: 'Open Properties'; destination: '#properties' }>;
@@ -560,18 +561,17 @@ describe('live voice connection races', () => {
     }));
     await vi.waitFor(() => expect(runtime.turn).toHaveBeenCalledOnce());
     connection.finish('client_end');
-    release({ text: 'Prepared for review', handoffs: [{ label: 'Open Properties', destination: '#properties' }] });
     await connection.finalising;
-    expect(send).toHaveBeenCalledWith({
-      type: 'reply', handoffs: [{ label: 'Open Properties', destination: '#properties' }],
-    });
+    expect(runtime.turn.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    release({ text: 'Prepared for review', handoffs: [{ label: 'Open Properties', destination: '#properties' }] });
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reply' }));
     expect(provider.send.mock.calls.map(([raw]) => JSON.parse(raw).type)).toContain('conversation.item.create');
     expect(provider.send.mock.calls.map(([raw]) => JSON.parse(raw).type)).not.toContain('response.create');
     expect(runtime.end).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledWith(false);
   });
 
-  it('starts a correction while an interrupted workspace lookup finishes in the background', async () => {
+  it('starts a correction immediately and ignores the interrupted lookup result', async () => {
     const workspace = deferred<{
       text: string;
       handoffs: Array<{ label: 'Open Properties'; destination: '#properties' }>;
@@ -604,12 +604,12 @@ describe('live voice connection races', () => {
       content_index: 0, delta: btoa(String.fromCharCode(1, 0, 2, 0)),
     }));
     expect(browser.send).toHaveBeenCalledWith(new Uint8Array([1, 0, 2, 0]));
-    expect(connection.detachedToolWork.size).toBe(1);
+    expect(connection.detachedToolWork.size).toBe(0);
 
     const placeholders = provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
       .filter(event => event.type === 'conversation.item.create');
     expect(placeholders).toHaveLength(1);
-    expect(JSON.parse(placeholders[0].item.output)).toEqual({ status: 'accepted_in_background', interrupted: true });
+    expect(JSON.parse(placeholders[0].item.output)).toEqual({ status: 'interrupted' });
     const providerEvents = provider.send.mock.calls.map(([raw]) => JSON.parse(raw));
     expect(providerEvents.findIndex(event => event.type === 'conversation.item.create'))
       .toBeLessThan(providerEvents.findIndex(event => event.type === 'response.create'
@@ -621,8 +621,8 @@ describe('live voice connection races', () => {
       text: 'The lookup finished',
       handoffs: [{ label: 'Open Properties', destination: '#properties' }],
     });
-    await vi.waitFor(() => expect(connection.detachedToolWork.size).toBe(0));
-    expect(send).toHaveBeenCalledWith({
+    await Promise.resolve();
+    expect(send).not.toHaveBeenCalledWith({
       type: 'reply', handoffs: [{ label: 'Open Properties', destination: '#properties' }],
     });
     expect(provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
@@ -633,31 +633,32 @@ describe('live voice connection races', () => {
     clearTimeout(connection.activeTurn?.responseTimer);
   });
 
-  it('waits for detached workspace work before completing End', async () => {
-    const workspace = deferred<{ text: string }>();
+  it('waits for a detached durable admission before completing End', async () => {
+    const workspace = deferred<{ conversationId: string; status: 'queued' }>();
+    const startWork = vi.fn(() => workspace.promise);
     const close = vi.fn(async () => undefined);
     const oldTurn = activeTurn({ responseId: 'old-response' });
     const { connection, runtime } = baseConnection({ activeTurn: oldTurn, send: vi.fn(), close });
-    runtime.turn.mockReturnValue(workspace.promise);
+    Object.assign(runtime, { startWork, workStatus: startWork });
     connection.receiveProvider(JSON.stringify({
       type: 'response.done', response: { id: 'old-response', status: 'completed', output: [{
-        id: 'old-tool-item', type: 'function_call', call_id: 'old-call', name: 'ask_reagent_workspace',
-        arguments: '{"request":"Look up the saved property facts"}',
+        id: 'old-tool-item', type: 'function_call', call_id: 'old-call', name: 'start_reagent_work',
+        arguments: '{"request":"Prepare a property facts draft"}',
       }] },
     }));
-    await vi.waitFor(() => expect(runtime.turn).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(startWork).toHaveBeenCalledOnce());
     connection.interrupt(0, true);
     connection.finish('client_end');
     await Promise.resolve();
     expect(runtime.end).not.toHaveBeenCalled();
     expect(connection.detachedToolWork.size).toBe(1);
-    workspace.resolve({ text: 'The lookup finished' });
+    workspace.resolve({ conversationId: `voice-work-${'a'.repeat(43)}`, status: 'queued' });
     await connection.finalising;
     expect(runtime.end).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledWith(false);
   });
 
-  it('suppresses a detached late handoff after Stop and clears its bookkeeping', async () => {
+  it('suppresses a late lookup handoff after Stop', async () => {
     const workspace = deferred<{
       text: string;
       handoffs: Array<{ label: 'Open Properties'; destination: '#properties' }>;
@@ -685,14 +686,12 @@ describe('live voice connection races', () => {
     expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reply' }));
   });
 
-  it('drains a committed turn acknowledged after End through its verified handoff', async () => {
+  it('admits a durable request committed before End', async () => {
     const send = vi.fn();
     const close = vi.fn(async () => undefined);
     const { connection, provider, runtime } = baseConnection({ bufferedAudio: true, send, close });
-    runtime.turn.mockResolvedValue({
-      text: 'Prepared for review',
-      handoffs: [{ label: 'Open Properties', destination: '#properties' }],
-    });
+    const startWork = vi.fn().mockResolvedValue({ conversationId: `voice-work-${'a'.repeat(43)}`, status: 'queued' });
+    Object.assign(runtime, { startWork, workStatus: startWork });
     connection.commit();
     const commitEvent = provider.send.mock.calls.map(([raw]) => JSON.parse(raw))
       .find(event => event.type === 'input_audio_buffer.commit');
@@ -709,18 +708,16 @@ describe('live voice connection races', () => {
     }));
     connection.receiveProvider(JSON.stringify({
       type: 'response.done', response: { id: 'late-response', status: 'completed', output: [{
-        id: 'late-tool-item', type: 'function_call', call_id: 'late-call', name: 'ask_reagent_workspace',
+        id: 'late-tool-item', type: 'function_call', call_id: 'late-call', name: 'start_reagent_work',
         arguments: '{"request":"Prepare the property review"}',
       }] },
     }));
     await connection.finalising;
     expect(commitEvent.event_id).toEqual(expect.any(String));
-    expect(runtime.turn).toHaveBeenCalledWith({
+    expect(startWork).toHaveBeenCalledWith({
       voiceId: 'voice-test', turnId: commitEvent.event_id, text: 'Prepare the property review',
     });
-    expect(send).toHaveBeenCalledWith({
-      type: 'reply', handoffs: [{ label: 'Open Properties', destination: '#properties' }],
-    });
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'reply' }));
     expect(runtime.end).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledWith(false);
   });

@@ -56,9 +56,8 @@ export class Workspace extends WorkspacePropertyRuntime {
       throw new Error('Workspace artifact storage is incompatible. Delete and recreate this workspace.');
     }
     if (!artifactColumns.has('created_at_ms')) ctx.storage.sql.exec('ALTER TABLE office_artifacts ADD COLUMN created_at_ms INTEGER');
-    // Historical rows only recorded epoch seconds. Preserve that known
-    // precision deterministically and also finish any interrupted prior
-    // upgrade where the column exists but its backfill did not complete.
+    // Historical rows only recorded epoch seconds. Preserve that precision and
+    // finish any interrupted upgrade where the backfill did not complete.
     ctx.storage.sql.exec('UPDATE office_artifacts SET created_at_ms=created_at*1000 WHERE created_at_ms IS NULL');
   }
   listArtifacts(): Omit<ArtifactHead, 'key'>[] {
@@ -509,6 +508,7 @@ export class Workspace extends WorkspacePropertyRuntime {
       const archive = await this.traces();
       await this.scheduleTraceDrain();
       if (!await authorised()) return 'unauthorised' as const;
+      await this.cancelLiveVoiceWorkAdmission(id);
       await archive.deleteSession(id);
       await clearConversationValuationHandoffs(this.ctx.storage, id);
       deleteTodoSessionReferences(this.store, id);
@@ -577,7 +577,7 @@ export class Workspace extends WorkspacePropertyRuntime {
     // barrier and cleared the runtime epoch.
     this.deleteSchedules('wakeScheduledTask');
     this.deleteSchedules('maintainTodoReceipts');
-    await Promise.all([this.clearLiveVoiceTranscriptRecovery(), this.clearNativeValuationLiveActivities()]);
+    await Promise.all([this.clearLiveVoiceTranscriptRecovery(), this.clearLiveVoiceWorkAdmissions(), this.clearNativeValuationLiveActivities()]);
     this.deleteSchedules('drainTraceArchive'); await this.ctx.storage.delete('trace:v1:retry-delay');
     await this.ctx.storage.delete(Workspace.todoMaintenanceKey);
     const owner = await this.env.DB.prepare('SELECT organisation_id FROM workspaces WHERE id=?').bind(workspaceId).first<{ organisation_id: string }>();

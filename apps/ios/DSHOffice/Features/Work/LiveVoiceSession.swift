@@ -16,15 +16,16 @@ final class LiveVoiceSession {
     private let openSocket: @MainActor () async throws -> any LiveVoiceSocket
     private let startCommand: LiveVoiceCommand
     @ObservationIgnored private var reader: Task<Void, Never>?
-    @ObservationIgnored private var writer: Task<Void, Never>?
+    @ObservationIgnored let outbound = LiveVoiceOutboundWriter()
     @ObservationIgnored private var timeout: Task<Void, Never>?
     @ObservationIgnored var focusedCaptureTimeout: Task<Void, Never>?
     @ObservationIgnored private var socket: (any LiveVoiceSocket)?
     @ObservationIgnored var attempt: UUID?
-    @ObservationIgnored var frames: [URLSessionWebSocketTask.Message] = []
-    private var providerSpeechActive = false
+    var providerSpeechCandidate = false
+    var providerSpeechActive = false
     private var addressChoicePending = false
     @ObservationIgnored private var playbackTiming = false
+    @ObservationIgnored var supportsPlaybackEvidence = false
     @ObservationIgnored private(set) var supportsMicrophoneStatus = false
     @ObservationIgnored private var playbackSegment: String?
     @ObservationIgnored private var acceptsPlayback = false
@@ -221,8 +222,7 @@ final class LiveVoiceSession {
         focusedCaptureTimeout = nil
         reader?.cancel()
         reader = nil
-        writer?.cancel()
-        writer = nil
+        outbound.reset()
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
         releaseAudio()
@@ -232,8 +232,10 @@ final class LiveVoiceSession {
         audio.stopActivitySound()
         audio.setOutputRouteChangeHandler(nil)
         audio.stop()
-        frames.removeAll()
+        outbound.reset()
+        providerSpeechCandidate = false
         providerSpeechActive = false
+        audio.setPlaybackDucked(false)
         acceptsPlayback = false
         isPlayingReply = false
         isMicrophoneMuted = false
@@ -246,6 +248,7 @@ final class LiveVoiceSession {
         requestsValuationJobs = false
         playbackSegment = nil
         playbackTiming = false
+        supportsPlaybackEvidence = false
         supportsMicrophoneStatus = false
         workspacePending = false
         activitySound = nil
@@ -278,32 +281,24 @@ final class LiveVoiceSession {
 
     private func enqueue(_ frame: URLSessionWebSocketTask.Message, id: UUID) {
         guard attempt == id, let socket else { return }
-        guard frames.count < 16 else {
-            finish(id, failure: "The live voice connection is too slow. Accepted work may still finish.")
-            return
+        let accepted = outbound.enqueue(frame, gap: encodedCaptureGap(), socket: socket) { [weak self] in
+            self?.connectionFailed(id)
         }
-        frames.append(frame)
-        guard writer == nil else { return }
-        writer = Task { [weak self] in
-            do {
-                while !Task.isCancelled, let next = self?.nextFrame(id) { try await socket.send(next) }
-            } catch {
-                self?.connectionFailed(id)
-            }
-        }
+        if !accepted { finish(id, failure: "The live voice connection is too slow. Accepted work may still finish.") }
     }
 
-    private func nextFrame(_ id: UUID) -> URLSessionWebSocketTask.Message? {
-        guard attempt == id else { return nil }
-        guard !frames.isEmpty else {
-            writer = nil
-            return nil
-        }
-        return frames.removeFirst()
+    private func reportCaptureGap(_ id: UUID) {
+        guard attempt == id, let socket, let gap = encodedCaptureGap() else { return }
+        outbound.reportGap(gap, socket: socket) { [weak self] in self?.connectionFailed(id) }
+    }
+
+    private func encodedCaptureGap() -> URLSessionWebSocketTask.Message? {
+        guard let data = try? JSONEncoder().encode(LiveVoiceCommand(type: .captureGap)) else { return nil }
+        return .string(String(decoding: data, as: UTF8.self))
     }
 }
 
-private extension LiveVoiceSession {
+extension LiveVoiceSession {
     func receive(_ frame: URLSessionWebSocketTask.Message, id: UUID) -> Bool {
         guard attempt == id else { return false }
         switch frame {
@@ -321,8 +316,9 @@ private extension LiveVoiceSession {
         switch event.type {
         case .ready:
             if state == .connecting { ready(event, id: id) }
-        case .speechStarted:
-            beginProviderSpeech(id)
+        case .speechCandidate: beginProviderSpeechCandidate(id)
+        case .speechRejected: rejectProviderSpeechCandidate(id)
+        case .speechStarted: beginProviderSpeech(id)
         case .speechStopped:
             guard providerSpeechActive else { return }
             providerSpeechActive = false
@@ -387,7 +383,7 @@ private extension LiveVoiceSession {
     func addHandoffs(_ additions: [LiveVoiceHandoff]) {
         guard state != .connecting else { return }
         for handoff in additions {
-            handoffs.removeAll { $0.destination == handoff.destination }
+            handoffs.removeAll { $0.id == handoff.id }
             handoffs.append(handoff)
         }
         handoffs = Array(handoffs.suffix(4))
@@ -423,6 +419,7 @@ private extension LiveVoiceSession {
             return
         }
         playbackTiming = event.playbackTiming == true
+        supportsPlaybackEvidence = event.playbackEvidence == true
         supportsMicrophoneStatus = event.microphoneStatus == true
         if greeting == .requested {
             guard startAudio(id) else { return }
@@ -457,6 +454,10 @@ private extension LiveVoiceSession {
         do {
             try audio.start(onInput: { [weak self] pcm in
                 self?.input(pcm, id: id)
+            }, onCaptureGap: { [weak self] in
+                self?.reportCaptureGap(id)
+            }, onPlaybackRendered: { [weak self] segment, delay, route in
+                self?.reportPlaybackRendered(segment: segment, delay: delay, route: route, id: id)
             }, onPlaybackDrained: { [weak self] in
                 self?.playbackDrained(id)
             }, onInvalidated: { [weak self] in
@@ -509,9 +510,11 @@ private extension LiveVoiceSession {
 
     func beginProviderSpeech(_ id: UUID) {
         guard [.listening, .working, .speaking].contains(state), !providerSpeechActive else { return }
+        providerSpeechCandidate = false
         providerSpeechActive = true
+        audio.setPlaybackDucked(false)
         audio.stopActivitySound()
-        handoffs.removeAll()
+        handoffs.removeAll { $0.conversationId == nil }
         message = nil
         eventFailure = nil
         let beforePlayback = playbackTiming && state == .working && !audio.isPlaying
@@ -528,4 +531,5 @@ private extension LiveVoiceSession {
         playbackSegment = nil
         if attempt == id { state = .listening }
     }
+
 }

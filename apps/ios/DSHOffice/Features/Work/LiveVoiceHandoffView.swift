@@ -74,7 +74,9 @@ struct LiveVoiceHandoffLink: View {
                 unavailable
             }
         case .today:
-            if let prompt = handoff.taskPrompt {
+            if let conversationID = handoff.conversationId {
+                savedConversation(conversationID)
+            } else if let prompt = handoff.taskPrompt {
                 LiveVoiceChatReview(model: features.work, prompt: prompt)
             } else {
                 TodayView(model: features.today, workModel: features.work,
@@ -83,6 +85,16 @@ struct LiveVoiceHandoffLink: View {
         default:
             unavailable
         }
+    }
+
+    private func savedConversation(_ id: String) -> some View {
+        let conversation = ConversationSummary(
+            id: id, title: "Reagent task", createdAt: 0, eventCount: 0, revision: ""
+        )
+        return ConversationHistoryView(
+            model: ConversationHistoryModel(conversation: conversation, repository: features.work.repository),
+            composeModel: features.work.composeModel(for: id), resultRepository: features.work.resultRepository
+        )
     }
 
     private var unavailable: some View {

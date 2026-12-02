@@ -181,12 +181,14 @@ export abstract class LiveVoiceConnectionLifecycle {
       }),
       valuationJobs: this.supportsValuationJobs,
       chatHistory: Boolean(this.options.runtime.chatHistory),
+      workspaceJobs: Boolean(this.options.runtime.startWork && this.options.runtime.workStatus),
     }) : undefined;
     this.activityAt = Date.now();
     if (this.maximumTimer) clearTimeout(this.maximumTimer);
     this.maximumTimer = setTimeout(() => this.finish('time_limit'), MAX_ACTIVE_MS);
     this.logSocket('provider', 'ready');
     this.send({ type: 'ready', playbackTiming: true,
+      ...(this.options.nativeGreeting ? { playbackEvidence: true } : {}),
       ...(this.serverTurns ? { serverTurns: true, microphoneStatus: true } : {}),
       ...(this.supportsFocusedCapture ? { focusedCapture: true } : {}) });
     if (this.state === 'active' && input.greet && this.options.nativeGreeting) this.startGreeting(provider);
@@ -256,6 +258,7 @@ export abstract class LiveVoiceConnectionLifecycle {
     return configureVoiceProvider(socket, sessionUpdate({
       transcription: true, serverTurns: this.serverTurns, valuationJobs: this.supportsValuationJobs,
       chatHistory: Boolean(this.options.runtime.chatHistory),
+      workspaceJobs: Boolean(this.options.runtime.startWork && this.options.runtime.workStatus),
     }), (event, code) => {
       if (this.provider === socket) this.logSocket('provider', event, code, 'configure');
     });
@@ -280,6 +283,7 @@ export abstract class LiveVoiceConnectionLifecycle {
     this.state = 'ending';
     this.gracefulEnding = true;
     this.activeTurn?.workspaceWait?.stop();
+    this.activeTurn?.workspaceQuery?.abort();
     this.generation += 1;
     this.playbackSegments.length = 0;
     if (this.bufferedAudio) this.transcript?.markIncomplete();

@@ -3,7 +3,7 @@ import { LiveVoiceConnection, liveVoiceEnabled, reserveLiveVoiceAdmission, type 
 import { nativeVoiceAIAllowed } from './native-ai.js';
 import { nativeError } from './native-errors.js';
 import { isNativeLiveVoiceRequest, nativeLiveVoiceAuthority, nativeLiveVoiceConsentRequired } from './native-live-voice.js';
-import { nativeWorkspaceAccessActive } from './native-prompt.js';
+import { nativeWorkspaceAccessActive, submitThroughPromptBridge } from './native-prompt.js';
 import { boundedBody } from './security.js';
 import type { PropertySessionBinding } from './workspace-store.js';
 import { WorkspaceRuntime } from './workspace-runtime.js';
@@ -15,19 +15,28 @@ import {
 } from './live-voice-transcript-store.js';
 import { workspaceProgress } from './live-voice-workspace-updates.js';
 import { submitVoiceValuationAnswer } from './live-voice-valuation-answer.js';
-import { launchVoiceValuation, readVoiceValuationJob, UnconfirmedVoiceValuationLaunch, valuationIntakeCore, voiceValuationIntake, type VoiceValuationAnswer, type VoiceValuationIntake, type VoiceValuationJob } from './live-voice-valuation-job.js';
+import { readVoiceValuationJob, reserveVoiceValuation, valuationPrompt, voiceValuationIntake, type VoiceValuationAnswer, type VoiceValuationIntake, type VoiceValuationJob } from './live-voice-valuation-job.js';
 import { readVoiceChatHistory, type VoiceChatHistoryRequest } from './live-voice-chat-history.js';
+import {
+  failReservedVoiceWork, findRecentReservedVoiceWork, genericVoiceWorkPrompt, hasAdmittedVoiceWorkEvent,
+  markReservedVoiceWorkAdmitted, readReservedVoiceWork, readVoiceWorkJob, reserveVoiceWork, submitBrowserVoiceWork,
+  voiceWorkIdentity,
+  type VoiceWorkJob,
+} from './live-voice-work-job.js';
+import {
+  prepareVoiceWorkAdmissionAttempts, reconcileVoiceWorkAdmissionAttempts, sameVoiceWorkAdmission,
+  voiceWorkAdmission, voiceWorkAdmissionCallback, voiceWorkAdmissions,
+  type VoiceWorkAdmission, type VoiceWorkDisposition,
+} from './live-voice-work-admission.js';
 import {
   liveVoiceExpectedReleaseHeader, liveVoiceOwnerAccepts, liveVoiceReleaseHeaders, liveVoiceReleaseId,
   liveVoiceRetryAfterSeconds, logLiveVoiceReleaseMismatch,
 } from './live-voice-admission.js';
 
 interface VoiceValuationLaunch {
-  core: string;
   intake: VoiceValuationIntake;
   launch: Promise<VoiceValuationJob>;
   conversationId?: string;
-  unconfirmed?: true;
 }
 
 const transcriptRecoveryIntent = z.strictObject({
@@ -53,6 +62,7 @@ export interface LiveVoiceLease {
   runtimeReady?: true;
   runtimeStart?: Promise<void>;
   valuations?: Map<string, VoiceValuationLaunch>;
+  work?: Map<string, VoiceWorkJob>;
   history?: { recentMatchId?: string; allowedConversationIds: Set<string> };
   startInput: {
     voiceId: string;
@@ -70,6 +80,7 @@ type LiveVoiceAuthority = { kind: 'browser'; sessionHash: string; workspaceGrant
 export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
   protected static readonly liveVoiceTranscriptRecoveryKey = 'liveVoiceTranscriptRecovery';
   private static readonly liveVoiceTranscriptRecoveryOverflowKey = 'liveVoiceTranscriptRecoveryOverflowV1';
+  private static readonly liveVoiceWorkAdmissionKey = 'liveVoiceWorkAdmissionsV1';
   private liveVoice?: LiveVoiceConnection;
   private liveVoiceNativeSession?: { hash: string; revoked: boolean };
   private liveVoiceNegotiating = false;
@@ -77,6 +88,9 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
   private readonly liveVoiceTranscripts = new Set<LiveVoiceTranscriptSink>();
   private liveVoiceTranscriptRecoveryQueue: Promise<void> = Promise.resolve();
   private liveVoiceTranscriptCompatibilityBootstrapped = false;
+  private liveVoiceWorkAdmissionQueue: Promise<void> = Promise.resolve();
+  private readonly liveVoiceWorkAdmissionsInFlight = new Set<string>();
+  private liveVoiceReservationQueue: Promise<void> = Promise.resolve();
   protected readonly liveVoiceRuns = new Map<string, LiveVoiceLease>();
 
   protected get hasLiveVoiceActivity(): boolean {
@@ -276,6 +290,179 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     });
   }
 
+  private serialiseLiveVoiceWorkAdmissions<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.liveVoiceWorkAdmissionQueue.then(operation);
+    this.liveVoiceWorkAdmissionQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private serialiseLiveVoiceReservation<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.liveVoiceReservationQueue.then(operation, operation);
+    this.liveVoiceReservationQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private async storedLiveVoiceWorkAdmissions(): Promise<VoiceWorkAdmission[]> {
+    const raw = await this.ctx.storage.get(WorkspaceVoiceRuntime.liveVoiceWorkAdmissionKey);
+    const parsed = voiceWorkAdmissions.safeParse(raw ?? []);
+    if (!parsed.success) {
+      console.warn('live_voice_work_status', { status: 'admission_journal_invalid' });
+      return [];
+    }
+    return parsed.data;
+  }
+
+  private async persistLiveVoiceWorkAdmissions(intents: readonly VoiceWorkAdmission[]): Promise<void> {
+    const parsed = voiceWorkAdmissions.parse(intents);
+    if (parsed.length) await this.ctx.storage.put(WorkspaceVoiceRuntime.liveVoiceWorkAdmissionKey, parsed);
+    else await this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceWorkAdmissionKey);
+  }
+
+  private async maintainLiveVoiceWorkAdmissionSchedule(intents: readonly VoiceWorkAdmission[]): Promise<void> {
+    const scheduled = await this.listSchedules(voiceWorkAdmissionCallback);
+    if (!intents.length) {
+      if (scheduled.length) this.deleteSchedules(voiceWorkAdmissionCallback);
+      return;
+    }
+    const notBefore = Math.min(...intents.map(intent => intent.notBefore));
+    const scheduledAt = scheduled[0]?.time === undefined ? undefined : scheduled[0].time * 1_000;
+    if (scheduled.length === 1 && scheduledAt !== undefined && Math.abs(scheduledAt - notBefore) < 1_000) return;
+    if (scheduled.length) this.deleteSchedules(voiceWorkAdmissionCallback);
+    await this.schedule(Math.max(1, Math.ceil((notBefore - Date.now()) / 1_000)), voiceWorkAdmissionCallback);
+  }
+
+  private armLiveVoiceWorkAdmission(intent: VoiceWorkAdmission): Promise<void> {
+    return this.serialiseLiveVoiceWorkAdmissions(async () => {
+      if (this.deleting || this.deletionCleanup) throw new Error('Workspace is being deleted');
+      const current = await this.storedLiveVoiceWorkAdmissions();
+      const existing = current.find(row => row.conversationId === intent.conversationId);
+      if (existing && !sameVoiceWorkAdmission(existing, intent)) {
+        throw new Error('Voice work admission identity conflict');
+      }
+      const next = existing ? current : [...current, voiceWorkAdmission.parse(intent)];
+      await this.persistLiveVoiceWorkAdmissions(next);
+      await this.maintainLiveVoiceWorkAdmissionSchedule(next);
+    });
+  }
+
+  private disarmLiveVoiceWorkAdmission(conversationId: string): Promise<void> {
+    return this.serialiseLiveVoiceWorkAdmissions(async () => {
+      const current = await this.storedLiveVoiceWorkAdmissions();
+      const next = current.filter(intent => intent.conversationId !== conversationId);
+      if (next.length === current.length) return;
+      await this.persistLiveVoiceWorkAdmissions(next);
+      await this.maintainLiveVoiceWorkAdmissionSchedule(next);
+    });
+  }
+
+  protected cancelLiveVoiceWorkAdmission(conversationId: string): Promise<void> {
+    return this.disarmLiveVoiceWorkAdmission(conversationId);
+  }
+
+  private liveVoiceWorkAdmissionExists(conversationId: string): Promise<boolean> {
+    return this.serialiseLiveVoiceWorkAdmissions(async () =>
+      (await this.storedLiveVoiceWorkAdmissions()).some(intent => intent.conversationId === conversationId));
+  }
+
+  private liveVoiceWorkAdmissionCurrent(intent: VoiceWorkAdmission): Promise<boolean> {
+    return this.serialiseLiveVoiceWorkAdmissions(async () =>
+      (await this.storedLiveVoiceWorkAdmissions()).some(saved => sameVoiceWorkAdmission(saved, intent)));
+  }
+
+  private async submitReservedVoiceWork(intent: VoiceWorkAdmission): Promise<VoiceWorkDisposition> {
+    const reservation = readReservedVoiceWork(this.store, intent.conversationId);
+    if (!reservation) return this.store.sessionWasDeleted(intent.conversationId) || intent.attempts >= 20 ? 'discard' : 'retry';
+    if (reservation.requestId !== intent.requestId) return 'discard';
+    const authorised = async () => await this.liveVoiceWorkAdmissionCurrent(intent) && (intent.kind === 'ios'
+      ? await this.nativeWorkspaceAuthorised(intent.sessionHash)
+      : await this.browserAuthorised(intent.sessionHash, intent.workspaceGrantHash));
+    if (!await authorised()) return 'discard';
+    const authority = intent.kind === 'ios'
+      ? { kind: 'ios' as const, sessionHash: intent.sessionHash }
+      : { kind: 'browser' as const, sessionHash: intent.sessionHash, workspaceGrantHash: intent.workspaceGrantHash };
+    if (reservation.kind === 'workspace') {
+      const policy = await this.proxyWithAuthority(
+        new Request('http://office.internal/__office/voice-draft-policy'), authority,
+      ).catch(() => undefined);
+      if (!policy) return 'retry';
+      const status = policy.status;
+      await policy.body?.cancel();
+      if (status === 401 || status === 403) return 'discard';
+      if (status !== 204) return 'retry';
+    }
+    if (reservation.kind === 'valuation' && intent.kind !== 'ios') return 'discard';
+    const response = await (intent.kind === 'ios'
+      ? submitThroughPromptBridge(this, {
+        requestId: reservation.requestId,
+        conversationId: reservation.conversationId,
+        mode: 'queue',
+        text: reservation.prompt,
+        expectedWorkspaceId: (await this.record()).id,
+      }, authorised, request => this.proxyWithAuthority(request, authority))
+      : submitBrowserVoiceWork(reservation, async request => await this.liveVoiceWorkAdmissionCurrent(intent)
+        ? this.proxyWithAuthority(request, authority) : new Response('Voice work was cancelled', { status: 409 })))
+      .catch(() => undefined);
+    if (!response) return 'retry';
+    const status = response.status;
+    await response.body?.cancel();
+    if (response.ok) {
+      markReservedVoiceWorkAdmitted(this.store, intent.conversationId, intent.requestId);
+      return 'complete';
+    }
+    return status === 401 || status === 403 || status === 404 || status === 409 ? 'discard' : 'retry';
+  }
+
+  /** Durable callback that admits a saved voice request after a cold runtime is ready. */
+  async recoverLiveVoiceWorkAdmissions(): Promise<void> {
+    let selected: VoiceWorkAdmission[] = [];
+    await this.serialiseLiveVoiceWorkAdmissions(async () => {
+      this.deleteSchedules(voiceWorkAdmissionCallback);
+      if (this.deleting || this.deletionCleanup) {
+        await this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceWorkAdmissionKey);
+        return;
+      }
+      const now = Date.now();
+      const current = await this.storedLiveVoiceWorkAdmissions();
+      const prepared = prepareVoiceWorkAdmissionAttempts(current, this.liveVoiceWorkAdmissionsInFlight, now);
+      selected = prepared.selected;
+      // Persist and arm the next retry before crossing the cold runtime boundary.
+      // If this isolate is replaced while launch is pending, the accepted saved
+      // request still has an independent wake-up owner.
+      await this.persistLiveVoiceWorkAdmissions(prepared.watchdog);
+      await this.maintainLiveVoiceWorkAdmissionSchedule(prepared.watchdog);
+      for (const intent of selected) this.liveVoiceWorkAdmissionsInFlight.add(intent.conversationId);
+    });
+    if (!selected.length) return;
+    const results = await Promise.all(selected.map(async intent => ({ intent, disposition: intent.attempts >= 20
+      ? 'discard' as const : await this.submitReservedVoiceWork(intent).catch(() => 'retry' as const) })));
+    try {
+      await this.serialiseLiveVoiceWorkAdmissions(async () => {
+        const current = await this.storedLiveVoiceWorkAdmissions();
+        const resolved = new Map(results.map(result => [result.intent.conversationId, result]));
+        const { remaining, discarded } = reconcileVoiceWorkAdmissionAttempts(current, resolved);
+        for (const intent of discarded) failReservedVoiceWork(this.store, intent.conversationId, intent.requestId);
+        await this.persistLiveVoiceWorkAdmissions(remaining);
+        await this.maintainLiveVoiceWorkAdmissionSchedule(remaining);
+      });
+    } finally {
+      for (const intent of selected) this.liveVoiceWorkAdmissionsInFlight.delete(intent.conversationId);
+    }
+  }
+
+  private bootstrapLiveVoiceWorkAdmissions(): Promise<void> {
+    return this.serialiseLiveVoiceWorkAdmissions(async () => {
+      const intents = await this.storedLiveVoiceWorkAdmissions();
+      await this.maintainLiveVoiceWorkAdmissionSchedule(intents);
+    });
+  }
+
+  protected clearLiveVoiceWorkAdmissions(): Promise<void> {
+    return this.serialiseLiveVoiceWorkAdmissions(async () => {
+      this.deleteSchedules(voiceWorkAdmissionCallback);
+      await this.ctx.storage.delete(WorkspaceVoiceRuntime.liveVoiceWorkAdmissionKey);
+    });
+  }
+
   private bootstrapLegacyLiveVoiceTranscriptRecovery(): Promise<void> {
     return this.serialiseLiveVoiceTranscriptRecovery(async () => {
       let intents = await this.storedLiveVoiceTranscriptRecoveryIntents();
@@ -303,12 +490,18 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
 
   override async initialise(id: string): Promise<void> {
     await super.initialise(id);
-    await this.bootstrapLegacyLiveVoiceTranscriptRecovery();
+    await Promise.all([
+      this.bootstrapLegacyLiveVoiceTranscriptRecovery(),
+      this.bootstrapLiveVoiceWorkAdmissions(),
+    ]);
   }
 
   override async alarm(alarmProps?: Parameters<WorkspaceRuntime['alarm']>[0]): Promise<void> {
     await super.alarm(alarmProps);
-    await this.bootstrapLegacyLiveVoiceTranscriptRecovery();
+    await Promise.all([
+      this.bootstrapLegacyLiveVoiceTranscriptRecovery(),
+      this.bootstrapLiveVoiceWorkAdmissions(),
+    ]);
   }
 
   override async revokeBrowserSessions(includeNativeVoice = false): Promise<void> {
@@ -417,12 +610,16 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
       };
       const runtime: LiveVoiceRuntime = {
         start: input => { voiceId = input.voiceId; return this.startLiveVoiceRun(input, grant); },
-        turn: input => this.liveVoiceRuntimeRequest('turn', { ...input, intakeQuestions: true }),
+        turn: ({ signal, ...input }) => this.liveVoiceRuntimeRequest('turn', { ...input, intakeQuestions: true }, signal),
         chatHistory: input => this.readSavedVoiceChat(input.voiceId, input.request),
         progress: async input => workspaceProgress.parse(await this.liveVoiceRuntimeRequest('progress', input)),
         end: input => this.liveVoiceRuntimeRequest('end', input), stop: input => this.liveVoiceRuntimeRequest('stop', input).then(() => undefined),
+        ...(this.env.LIVE_VOICE_SAVED_WORK === 'true' ? {
+          startWork: input => this.startVoiceWork(input.voiceId, input.turnId, input.text, authority),
+          workStatus: input => this.voiceWorkStatus(input.voiceId, input.conversationId),
+        } : {}),
         ...(native ? {
-          startValuation: input => this.startVoiceValuation(input.voiceId, input.intake, authority),
+          startValuation: input => this.startVoiceValuation(input.voiceId, input.turnId, input.intake, authority),
           valuationStatus: input => this.voiceValuationStatus(input.voiceId, input.conversationId),
           answerValuation: input => this.answerVoiceValuation(input, authority),
         } : {}),
@@ -487,48 +684,64 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     if (result.status !== 'found' && request.mode !== 'conversation') delete history.recentMatchId;
     return result;
   }
-  private async startVoiceValuation(voiceId: string, rawIntake: unknown, authority: Extract<LiveVoiceAuthority, { kind: 'ios' }>): Promise<VoiceValuationJob> {
-    const intake = voiceValuationIntake.parse(rawIntake);
+  private async startVoiceValuation(
+    voiceId: string, turnId: string, rawIntake: unknown, authority: Extract<LiveVoiceAuthority, { kind: 'ios' }>,
+  ): Promise<VoiceValuationJob> {
     const lease = await this.assertLiveVoiceLease(voiceId);
+    return this.serialiseLiveVoiceReservation(() =>
+      this.startVoiceValuationLocked(voiceId, turnId, rawIntake, authority, lease));
+  }
+
+  private async startVoiceValuationLocked(
+    voiceId: string,
+    turnId: string,
+    rawIntake: unknown,
+    authority: Extract<LiveVoiceAuthority, { kind: 'ios' }>,
+    lease: LiveVoiceLease,
+  ): Promise<VoiceValuationJob> {
+    const intake = voiceValuationIntake.parse(rawIntake);
+    await this.assertLiveVoiceLease(voiceId, lease);
     const jobs = lease.valuations ??= new Map<string, VoiceValuationLaunch>();
     // Repeated confirmation with the same intake observes the same saved job.
     const key = JSON.stringify(intake);
     const existing = jobs.get(key);
-    if (existing && !existing.unconfirmed) {
+    if (existing) {
       const job = await existing.launch;
       await this.assertLiveVoiceLease(voiceId, lease);
       return this.readReadyVoiceValuation(job.conversationId, voiceId, lease);
     }
-    const core = valuationIntakeCore(intake);
-    const related = existing ? undefined : [...jobs.values()].findLast(job => job.core === core);
-    if (related) {
-      const previous = await related.launch.catch(() => undefined);
-      await this.assertLiveVoiceLease(voiceId, lease);
-      if (related.unconfirmed) return this.startVoiceValuation(voiceId, related.intake, authority);
-      if (previous) {
-        const state = await this.readReadyVoiceValuation(previous.conversationId, voiceId, lease);
-        if (state.status === 'queued' || state.status === 'running' || state.status === 'needs_input') return state;
-      }
-      if (jobs.get(key)) return this.startVoiceValuation(voiceId, intake, authority);
+    for (const candidate of findRecentReservedVoiceWork(this.store, {
+      kind: 'valuation', prompt: valuationPrompt(intake),
+    })) {
+      const state = readVoiceValuationJob(this.store, candidate.conversationId);
+      if (state.status !== 'queued' && state.status !== 'running' && state.status !== 'needs_input') continue;
+      if (state.status === 'queued' && !hasAdmittedVoiceWorkEvent(
+        this.store, candidate.conversationId, candidate.requestId,
+      ) && !await this.liveVoiceWorkAdmissionExists(candidate.conversationId)) continue;
+      const launch = Promise.resolve(state);
+      jobs.set(key, { intake, launch, conversationId: candidate.conversationId });
+      return state;
     }
-    const createAuthority = {
-      kind: 'ios-conversation' as const, expectedWorkspaceId: authority.workspaceId,
-      sessionHash: authority.sessionHash, accessHash: authority.accessHash,
-    };
-    const promptAuthority = { kind: 'ios' as const, sessionHash: authority.sessionHash, accessHash: authority.accessHash };
-    // Once launched by an authorised call, this is an ordinary native prompt.
-    // Its own admission and model requests check native account authority.
-    const launch = launchVoiceValuation({
-      owner: this, store: this.store, workspaceId: authority.workspaceId,
-      authorised: () => this.nativeConversationAccessActive(createAuthority, true),
-      forwardPrompt: request => this.proxyWithAuthority(request, promptAuthority),
-    }, voiceId, intake);
-    const entry: VoiceValuationLaunch = { core, intake, launch };
+    const identity = await voiceWorkIdentity(authority.workspaceId, voiceId, turnId, 'valuation');
+    await this.armLiveVoiceWorkAdmission({
+      ...identity, kind: 'ios', sessionHash: authority.sessionHash, notBefore: Date.now(), attempts: 0,
+    });
+    let reservation;
+    try {
+      reservation = await reserveVoiceValuation(
+        { store: this.store, workspaceId: authority.workspaceId }, voiceId, turnId, intake,
+      );
+    } catch (error) {
+      await this.disarmLiveVoiceWorkAdmission(identity.conversationId);
+      throw error;
+    }
+    const launch = Promise.resolve<VoiceValuationJob>({
+      conversationId: reservation.conversationId, status: 'queued',
+    });
+    const entry: VoiceValuationLaunch = { intake, launch };
+    entry.conversationId = reservation.conversationId;
     jobs.set(key, entry);
-    this.ctx.waitUntil(launch.then(job => { entry.conversationId = job.conversationId; }, (error: unknown) => {
-      if (error instanceof UnconfirmedVoiceValuationLaunch) entry.unconfirmed = true;
-      else jobs.delete(key);
-    }));
+    this.ctx.waitUntil(this.recoverLiveVoiceWorkAdmissions());
     return launch;
   }
 
@@ -540,6 +753,62 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     return this.readReadyVoiceValuation(conversationId, voiceId, lease);
   }
 
+  private async startVoiceWork(
+    voiceId: string, turnId: string, text: string, authority: LiveVoiceAuthority,
+  ): Promise<VoiceWorkJob> {
+    const lease = await this.assertLiveVoiceLease(voiceId);
+    return this.serialiseLiveVoiceReservation(() =>
+      this.startVoiceWorkLocked(voiceId, turnId, text, authority, lease));
+  }
+
+  private async startVoiceWorkLocked(
+    voiceId: string, turnId: string, text: string, authority: LiveVoiceAuthority, lease: LiveVoiceLease,
+  ): Promise<VoiceWorkJob> {
+    const prompt = genericVoiceWorkPrompt(text);
+    const workspace = await this.record();
+    await this.assertLiveVoiceLease(voiceId, lease);
+    const jobs = lease.work ??= new Map<string, VoiceWorkJob>();
+    for (const candidate of findRecentReservedVoiceWork(this.store, { kind: 'workspace', prompt })) {
+      const state = readVoiceWorkJob(this.store, candidate.conversationId);
+      if (state.status !== 'queued' && state.status !== 'running' && state.status !== 'needs_input') continue;
+      if (state.status === 'queued' && !hasAdmittedVoiceWorkEvent(
+        this.store, candidate.conversationId, candidate.requestId,
+      ) && !await this.liveVoiceWorkAdmissionExists(candidate.conversationId)) continue;
+      jobs.set(candidate.conversationId, state);
+      return state;
+    }
+    const identity = await voiceWorkIdentity(workspace.id, voiceId, turnId, 'workspace');
+    const existing = jobs.get(identity.conversationId);
+    if (existing) return readVoiceWorkJob(this.store, existing.conversationId);
+    await this.armLiveVoiceWorkAdmission(authority.kind === 'ios' ? {
+      ...identity, kind: 'ios', sessionHash: authority.sessionHash, notBefore: Date.now(), attempts: 0,
+    } : {
+      ...identity, kind: 'browser', sessionHash: authority.sessionHash,
+      workspaceGrantHash: authority.workspaceGrantHash, notBefore: Date.now(), attempts: 0,
+    });
+    try {
+      reserveVoiceWork({ store: this.store, workspaceId: workspace.id }, {
+        ...identity,
+        kind: 'workspace',
+        prompt,
+        title: 'Reagent voice request',
+      });
+    } catch (error) {
+      await this.disarmLiveVoiceWorkAdmission(identity.conversationId);
+      throw error;
+    }
+    const job: VoiceWorkJob = { conversationId: identity.conversationId, status: 'queued' };
+    jobs.set(identity.conversationId, job);
+    this.ctx.waitUntil(this.recoverLiveVoiceWorkAdmissions());
+    return job;
+  }
+
+  private async voiceWorkStatus(voiceId: string, conversationId: string): Promise<VoiceWorkJob> {
+    const lease = await this.assertLiveVoiceLease(voiceId);
+    if (!lease.work?.has(conversationId)) throw new Error('This call did not start that workspace work');
+    return readVoiceWorkJob(this.store, conversationId);
+  }
+
   private async answerVoiceValuation(
     input: { voiceId: string; conversationId: string; batchId: string; answers: VoiceValuationAnswer[] },
     authority: Extract<LiveVoiceAuthority, { kind: 'ios' }>,
@@ -548,7 +817,7 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     if (job.status !== 'needs_input' || !job.questions) return false;
     return submitVoiceValuationAnswer(input.conversationId, input.batchId, job.questions, input.answers,
       request => this.proxyWithAuthority(request, {
-        kind: 'ios', sessionHash: authority.sessionHash, accessHash: authority.accessHash,
+        kind: 'ios', sessionHash: authority.sessionHash,
       }));
   }
 
@@ -601,7 +870,9 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
       throw error;
     }
   }
-  private async liveVoiceRuntimeRequest<T>(operation: 'turn' | 'progress' | 'end' | 'stop', input: Record<string, unknown>): Promise<T> {
+  private async liveVoiceRuntimeRequest<T>(
+    operation: 'turn' | 'progress' | 'end' | 'stop', input: Record<string, unknown>, callerSignal?: AbortSignal,
+  ): Promise<T> {
     const voiceId = z.string().refine(isLiveVoiceIdentity).parse(input.voiceId);
     const lease = this.liveVoiceRuns.get(voiceId);
     if (!lease) throw new Error('Live voice session is unavailable');
@@ -611,12 +882,12 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
       if (this.stopping || this.deleting || this.maintenanceOperations) throw new Error('Workspace is stopping');
       if (operation === 'progress' && !lease.runtimeReady) throw new Error('Workspace is starting');
       if (!lease.runtimeReady && operation === 'end') {
-        await lease.runtimeStart?.catch(() => undefined);
-        if (!lease.runtimeReady) {
-          if (lease.epoch) await this.liveVoiceRuntimeBridge('stop', input, lease).catch(() => undefined);
-          this.retireLiveVoice(voiceId, lease);
-          return { draining: false } as T;
-        }
+        const startup = lease.runtimeStart;
+        this.retireLiveVoice(voiceId, lease);
+        if (startup || lease.epoch) this.ctx.waitUntil((startup ?? Promise.resolve()).catch(() => undefined).then(async () => {
+          if (lease.epoch) await this.liveVoiceRuntimeBridge('stop', { voiceId }, lease).catch(() => undefined);
+        }));
+        return { draining: false } as T;
       }
       if (!lease.epoch && stopping) {
         return undefined as T;
@@ -630,19 +901,23 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
           await startup.catch(() => undefined);
         }
       }
+      callerSignal?.throwIfAborted();
       if (operation === 'turn') await this.startLiveVoiceRuntime(voiceId, lease);
-      return await this.liveVoiceRuntimeBridge<T>(operation, input, lease);
+      callerSignal?.throwIfAborted();
+      return await this.liveVoiceRuntimeBridge<T>(operation, input, lease, callerSignal);
     } finally {
       if (stopping) this.retireLiveVoice(voiceId, lease);
     }
   }
   private async liveVoiceRuntimeBridge<T>(
     operation: keyof typeof requestTimeoutSeconds, input: Record<string, unknown>, lease: LiveVoiceLease,
+    callerSignal?: AbortSignal,
   ): Promise<T> {
     const voiceId = z.string().refine(isLiveVoiceIdentity).parse(input.voiceId);
     const stopping = operation === 'stop';
     const timeout = AbortSignal.timeout(requestTimeoutSeconds[operation] * 1_000);
-    const signal = operation === 'start' || stopping ? timeout : AbortSignal.any([timeout, lease.lifetime.signal]);
+    const signal = operation === 'start' || stopping ? timeout
+      : AbortSignal.any([timeout, lease.lifetime.signal, ...(callerSignal ? [callerSignal] : [])]);
     if (!stopping) await this.assertLiveVoiceLease(voiceId, lease);
     const epoch = stopping ? await this.ctx.storage.get<string>('epoch') : lease.epoch;
     if (!lease.epoch || lease.epoch !== epoch || this.stopping || this.deleting || this.maintenanceOperations) {

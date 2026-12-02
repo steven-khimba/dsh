@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import { describe, expect, it, vi } from 'vitest';
-import { installLiveVoiceTools } from '../packages/hosted-office/src/live-voice-tools.js';
+import { installLiveVoiceTools, savedVoiceWorkToolAllowed } from '../packages/hosted-office/src/live-voice-tools.js';
 import { normaliseLiveVoiceHandoff } from '../packages/hosted-office/src/live-voice-workflows.js';
 
 describe('temporary voice workflow handoffs', () => {
@@ -29,6 +29,27 @@ describe('temporary voice workflow handoffs', () => {
       .toEqual({ label: 'Review task in chat', destination: '#today', taskPrompt });
     expect(normaliseLiveVoiceHandoff({ destination: '#email', taskPrompt })).toBeUndefined();
     expect(normaliseLiveVoiceHandoff({ destination: '#today', taskPrompt, todoTitle: 'Unrelated task' })).toBeUndefined();
+  });
+
+  it('accepts only canonical saved voice task conversations', () => {
+    const conversationId = `voice-work-${'a'.repeat(43)}`;
+    expect(normaliseLiveVoiceHandoff({ destination: '#today', conversationId }))
+      .toEqual({ label: 'Open task in Chat', destination: '#today', conversationId });
+    expect(normaliseLiveVoiceHandoff({ destination: '#today', conversationId: 'voice-task' })).toBeUndefined();
+    expect(normaliseLiveVoiceHandoff({ destination: '#properties', conversationId })).toBeUndefined();
+    expect(normaliseLiveVoiceHandoff({ destination: '#today', conversationId, taskPrompt: 'Run it again.' }))
+      .toBeUndefined();
+  });
+
+  it('allows private document preparation in saved voice work and denies business writes and delegated execution', () => {
+    const conversationId = `voice-work-${'a'.repeat(43)}`;
+    for (const name of ['crm_record_get', 'document_render', 'present', 'ask_user_question']) {
+      expect(savedVoiceWorkToolAllowed(conversationId, name)).toBe(true);
+    }
+    for (const name of ['crm_record_update', 'email_send', 'schedule_create', 'bash', 'run_code', 'subagent']) {
+      expect(savedVoiceWorkToolAllowed(conversationId, name)).toBe(false);
+      expect(savedVoiceWorkToolAllowed('ordinary-chat', name)).toBe(true);
+    }
   });
 
   it('restricts voice to reviewed reads and emits a reviewable draft without saving', async () => {

@@ -791,6 +791,7 @@ moduleWindow.__ModuleLoader__.load({
                       : destination === '#today' ? 'today' : 'properties';
             await openAccountDestination(ctx, section, destination, AbortSignal.timeout(5_000));
           },
+          sessionId => { ctx.uiWorkspace.openSession(sessionId); },
           (sessionId, prompt) => {
             const binding = ctx.sessions.binding(sessionId);
             return binding

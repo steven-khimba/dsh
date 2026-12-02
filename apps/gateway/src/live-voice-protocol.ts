@@ -3,6 +3,7 @@ import type { VoiceChatHistoryRequest, VoiceChatHistoryResult } from './live-voi
 import { voiceValuationAnswer, type VoiceValuationAnswer, type VoiceValuationIntake, type VoiceValuationJob } from './live-voice-valuation-job.js';
 import type { LiveVoiceTranscriptSink } from './live-voice-transcript-capture.js';
 import type { LiveVoiceToolWait } from './live-voice-tool-wait.js';
+import type { VoiceWorkJob } from './live-voice-work-job.js';
 import type { RuntimeReply, workspaceProgress } from './live-voice-workspace-updates.js';
 import type { Env } from './types.js';
 
@@ -40,6 +41,12 @@ const clientEvent = z.discriminatedUnion('type', [
     focusedCapture: z.literal(true).optional(),
   }).strict(),
   z.object({ type: z.literal('commit') }).strict(),
+  z.object({ type: z.literal('capture_gap') }).strict(),
+  z.strictObject({
+    type: z.literal('playback_rendered'), playbackSegment: z.uuid(),
+    renderDelayMs: z.number().int().min(0).max(10_000),
+    route: z.enum(['speaker', 'receiver', 'bluetooth', 'wired', 'other']),
+  }),
   z.strictObject({ type: z.literal('microphone_status'), muted: z.boolean() }),
   z.object({
     type: z.literal('interrupt'), playedMs: z.number().int().min(0).max(120_000).optional(),
@@ -67,9 +74,11 @@ export type ClientEvent = z.infer<typeof clientEvent>;
 export type AddressChoiceEvent = Extract<ClientEvent, { type: 'address_choice' }>;
 export type AddressReview = { id: string; address: string };
 export type LiveVoiceEvent = {
-  type: 'ready' | 'thinking' | 'reply' | 'speaking' | 'idle' | 'draining' | 'done' | 'error' | 'working' | 'speech_started' | 'speech_stopped' | 'address_review_closed';
+  type: 'ready' | 'thinking' | 'reply' | 'speaking' | 'idle' | 'draining' | 'done' | 'error' | 'working'
+    | 'speech_candidate' | 'speech_rejected' | 'speech_started' | 'speech_stopped' | 'address_review_closed';
   text?: string;
   playbackTiming?: true;
+  playbackEvidence?: true;
   serverTurns?: true;
   microphoneStatus?: true;
   focusedCapture?: true;
@@ -86,9 +95,11 @@ export type LiveVoiceEvent = {
 
 export interface LiveVoiceRuntime {
   start(input: { voiceId: string; workspaceId: string; organisationId: string; sourceSessionId?: string }): Promise<void | 'daily-limit'>;
-  turn(input: { voiceId: string; turnId: string; text: string }): Promise<RuntimeReply>;
+  turn(input: { voiceId: string; turnId: string; text: string; signal?: AbortSignal }): Promise<RuntimeReply>;
   chatHistory?(input: { voiceId: string; request: VoiceChatHistoryRequest }): Promise<VoiceChatHistoryResult>;
   progress?(input: { voiceId: string; turnId: string }): Promise<z.infer<typeof workspaceProgress>>;
+  startWork?(input: { voiceId: string; turnId: string; text: string }): Promise<VoiceWorkJob>;
+  workStatus?(input: { voiceId: string; conversationId: string }): Promise<VoiceWorkJob>;
   startValuation?(input: { voiceId: string; turnId: string; intake: VoiceValuationIntake }): Promise<VoiceValuationJob>;
   valuationStatus?(input: { voiceId: string; conversationId: string }): Promise<VoiceValuationJob>;
   answerValuation?(input: { voiceId: string; conversationId: string; batchId: string; answers: VoiceValuationAnswer[] }): Promise<boolean>;
@@ -160,6 +171,7 @@ export type PendingCommit = {
   addressCorrection?: true;
   addressConfirmed?: true;
   speechEndedAt?: number;
+  providerSpeechMs?: number;
   typedEircode?: string;
   eircodeIntakeId?: string;
   eircodeGeneration?: number;
@@ -190,6 +202,9 @@ export type ActiveTurn = AcceptedTurn & {
   watchdogRefreshedAt?: number;
   toolPending?: boolean;
   workspaceWait?: LiveVoiceToolWait;
+  workspaceQuery?: AbortController;
+  workAdmission?: true;
+  workAccepted?: true;
   addressLookup?: AbortController;
   toolRoute?: 'navigation' | 'workspace' | 'history';
   historyContextStart?: number;
@@ -205,5 +220,5 @@ export type ActiveTurn = AcceptedTurn & {
   continuation?: boolean;
   items: string[];
 };
-export type TurnOutcome = 'completed' | 'backgrounded' | 'interrupted' | 'failed' | 'closed' | 'timed-out';
+export type TurnOutcome = 'completed' | 'interrupted' | 'failed' | 'closed' | 'timed-out';
 export type VoiceEndTrigger = 'client_end' | 'client_disconnected' | 'provider_disconnected' | 'idle_limit' | 'time_limit' | 'audio_limit' | 'assistant_hang_up';

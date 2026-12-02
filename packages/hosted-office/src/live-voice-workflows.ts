@@ -12,9 +12,14 @@ const workflowDestinations = {
 
 export const liveVoiceWorkflows = Object.keys(workflowDestinations) as Array<keyof typeof workflowDestinations>;
 
+export function isSavedVoiceWork(id: string): boolean {
+  return /^voice-work-[A-Za-z0-9_-]{43}$/u.test(id);
+}
+
 export type LiveVoiceHandoff = (typeof workflowDestinations)[keyof typeof workflowDestinations]
   | { label: 'Review to-do'; destination: '#todo'; todoTitle: string }
-  | { label: 'Review task in chat'; destination: '#today'; taskPrompt: string };
+  | { label: 'Review task in chat'; destination: '#today'; taskPrompt: string }
+  | { label: 'Open task in Chat'; destination: '#today'; conversationId: string };
 
 export function liveVoiceWorkflow(name: keyof typeof workflowDestinations): LiveVoiceHandoff {
   return workflowDestinations[name];
@@ -38,6 +43,11 @@ export function normaliseLiveVoiceHandoff(value: unknown): LiveVoiceHandoff | un
   if (typeof value !== 'object' || value === null || !('destination' in value)) return undefined;
   const workflow = Object.values(workflowDestinations).find(item => item.destination === value.destination);
   if (!workflow) return undefined;
+  if ('conversationId' in value) {
+    if (workflow.destination !== '#today' || 'taskPrompt' in value || 'todoTitle' in value
+      || typeof value.conversationId !== 'string' || !isSavedVoiceWork(value.conversationId)) return undefined;
+    return { label: 'Open task in Chat', destination: '#today', conversationId: value.conversationId };
+  }
   if ('taskPrompt' in value) {
     if (workflow.destination !== '#today' || 'todoTitle' in value) return undefined;
     const taskPrompt = liveVoiceTaskDraft(value.taskPrompt);

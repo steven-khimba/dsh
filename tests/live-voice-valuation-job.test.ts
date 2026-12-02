@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
 import { prepareVoiceValuationIntake, readVoiceValuationJob } from '../apps/gateway/src/live-voice-valuation-job.js';
-import { issueNativeSession } from '../apps/gateway/src/native-sessions.js';
+import { hasAdmittedVoiceWorkEvent, readReservedVoiceWork } from '../apps/gateway/src/live-voice-work-job.js';
+import { issueNativeSession, refreshNativeSession } from '../apps/gateway/src/native-sessions.js';
 import { hash, sha256Hex } from '../apps/gateway/src/security.js';
 import type { WorkspaceStore } from '../apps/gateway/src/workspace-store.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
@@ -9,7 +10,7 @@ import { createWorkspaceFixture } from './workspace-fixture.js';
 const wordContentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const intake = { subject: 'W91 X0T2', purpose: 'Probate', inspectionScope: 'Desktop review', details: 'No inspection' };
 
-it('recovers an unconfirmed valuation once, continues independently of voice, and returns its exact Word result', async () => {
+it('durably queues a valuation before cold startup, survives token rotation, and returns its exact Word result', async () => {
   const { workspace, row, env, db } = await createWorkspaceFixture();
   env.NATIVE_IOS_ORGANISATIONS = 'org-a';
   const connection = workspace as any;
@@ -42,7 +43,7 @@ it('recovers an unconfirmed valuation once, continues independently of voice, an
     };
     const saved = payload.args.request;
     submittedIds.add(saved.sessionId);
-    expect(store.session(saved.sessionId)).toMatchObject({ header: { cwd: '/workspace', version: 4 }, eventCount: 0 });
+    expect(store.session(saved.sessionId)).toMatchObject({ header: { cwd: '/workspace', version: 4 }, eventCount: 2 });
     expect(saved.mode).toBe('queue');
     expect(saved.content[0].text).toMatch(/^\/property-valuation\n/u);
     expect(saved.content[0].text).toContain('property-valuation skill');
@@ -62,46 +63,73 @@ it('recovers an unconfirmed valuation once, continues independently of voice, an
         response: JSON.stringify({ result: { ok: true, value: { accepted: true } } }),
       })).status).toBe(200);
     }
-    if (++promptAttempts <= 2) return new Response(null, { status: 503 });
+    promptAttempts += 1;
     return Response.json({ rpcId, result: { ok: true, value: { accepted: true } } });
   });
   Object.defineProperty(workspace, 'containerFetch', { value: bridge });
   const voiceId = `voice-${crypto.randomUUID()}`;
   await connection.startLiveVoiceRun({ voiceId, workspaceId: row.id, organisationId: row.organisation_id }, async () => true);
   const lease = connection.liveVoiceRuns.get(voiceId);
-  const launch = connection.startVoiceValuation(voiceId, intake, authority) as Promise<{ conversationId: string; status: string }>;
-  const repeated = connection.startVoiceValuation(voiceId, { ...intake, details: 'No visit had taken place' }, authority);
+  const launch = connection.startVoiceValuation(voiceId, 'valuation-turn', intake, authority) as Promise<{ conversationId: string; status: string }>;
+  const repeated = connection.startVoiceValuation(
+    voiceId, 'valuation-turn', intake, authority,
+  );
+  const first = await launch;
+  expect(first).toMatchObject({ status: 'queued' });
   await vi.waitFor(() => expect(launchRuntime).toHaveBeenCalledOnce());
-  expect(store.listSessions()).toMatchObject([{ header: { cwd: '/workspace', version: 4 }, eventCount: 0 }]);
+  expect(store.listSessions()).toMatchObject([{ header: { cwd: '/workspace', version: 4 }, eventCount: 2 }]);
   expect(bridge).not.toHaveBeenCalled();
+  const redialVoiceId = `voice-${crypto.randomUUID()}`;
+  await connection.startLiveVoiceRun({
+    voiceId: redialVoiceId, workspaceId: row.id, organisationId: row.organisation_id,
+  }, async () => true);
+  const redialLease = connection.liveVoiceRuns.get(redialVoiceId);
+  await expect(connection.startVoiceValuation(redialVoiceId, 'redial-turn', intake, authority)).resolves.toEqual(first);
+  expect(store.listSessions()).toHaveLength(1);
+  // The call lease follows the device session. Routine access-token rotation
+  // while a cold workspace starts must not invalidate its already authorised work.
+  await refreshNativeSession(env, native.refreshToken, crypto.randomUUID());
   markRuntimeReady();
-  await expect(launch).rejects.toThrow('valuation prompt could not be confirmed');
   const { conversationId } = await repeated;
+  expect(conversationId).toBe(first.conversationId);
+  await vi.waitFor(() => expect(bridge).toHaveBeenCalledOnce());
+  const reserved = readReservedVoiceWork(store, conversationId)!;
+  await vi.waitFor(() => expect(hasAdmittedVoiceWorkEvent(store, conversationId, reserved.requestId)).toBe(true));
+  await connection.cancelLiveVoiceWorkAdmission(conversationId);
+  const resumedVoiceId = `voice-${crypto.randomUUID()}`;
+  await connection.startLiveVoiceRun({
+    voiceId: resumedVoiceId, workspaceId: row.id, organisationId: row.organisation_id,
+  }, async () => true);
+  const resumedLease = connection.liveVoiceRuns.get(resumedVoiceId);
+  await expect(connection.startVoiceValuation(resumedVoiceId, 'later-redial', intake, authority)).resolves.toEqual(first);
   expect(submittedIds).toEqual(new Set([conversationId]));
   expect(store.listSessions().map(session => session.header.id)).toEqual([conversationId]);
-  expect(promptAttempts).toBe(3);
+  expect(promptAttempts).toBe(1);
   expect(admittedPrompts).toBe(1);
   await expect(connection.voiceValuationStatus(voiceId, conversationId)).resolves.toMatchObject({ status: 'queued' });
   await expect(connection.voiceValuationStatus(voiceId, 'unrelated')).rejects.toThrow(/did not start/u);
 
   // The normal saved workspace run has no dependency on this voice lease.
   connection.retireLiveVoice(voiceId, lease);
+  connection.retireLiveVoice(redialVoiceId, redialLease);
+  connection.retireLiveVoice(resumedVoiceId, resumedLease);
   expect((await owner('/run/start', { sessionId: conversationId })).status).toBe(200);
   const append = (events: unknown[]) => owner(`/sessions/${conversationId}/append`, events);
-  const noisyEvents = Array.from({ length: 110 }, (_, i) => ({ seq: i + 1, time: 2000, type: 'step/end', data: { turn: 1 } }));
-  expect((await append([{ seq: 0, time: 2000, type: 'turn/start', data: { turn: 1 } }, ...noisyEvents])).status).toBe(200);
+  const firstSeq = store.session(conversationId)!.eventCount;
+  const noisyEvents = Array.from({ length: 110 }, (_, i) => ({ seq: firstSeq + i + 1, time: 2000, type: 'step/end', data: { turn: 1 } }));
+  expect((await append([{ seq: firstSeq, time: 2000, type: 'turn/start', data: { turn: 1 } }, ...noisyEvents])).status).toBe(200);
   expect(readVoiceValuationJob(store, conversationId)).toMatchObject({ status: 'running' });
   const filename = 'reports/draft-valuation.docx';
   const artifact = await workspace.putArtifact(filename, new TextEncoder().encode('Example'), wordContentType, 'generated', 'current');
   expect((await owner('/result-refs/present', {
     sessionId: conversationId, event: {
-      seq: 111, time: 2001, type: 'deliverables/presented',
+      seq: firstSeq + 111, time: 2001, type: 'deliverables/presented',
       data: { turn: 1, callId: 'deliver-valuation', files: [{ path: `/workspace/${filename}`, exact: true }] },
     }, artifacts: [{ artifactId: artifact.id, filename, contentType: wordContentType,
       bytes: artifact.bytes, digest: artifact.digest, artifactVersion: artifact.version }],
   })).status).toBe(200);
   expect(readVoiceValuationJob(store, conversationId)).toMatchObject({ status: 'running' });
-  expect((await append([{ seq: 112, time: 2002, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }])).status).toBe(200);
+  expect((await append([{ seq: firstSeq + 112, time: 2002, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }])).status).toBe(200);
   const [result] = await workspace.propertyResults(conversationId);
   expect(readVoiceValuationJob(store, conversationId)).toEqual({
     conversationId, status: 'completed', filename, referenceId: result!.referenceId,
@@ -110,12 +138,12 @@ it('recovers an unconfirmed valuation once, continues independently of voice, an
 
   // A later turn needs its own deliverable and must not reuse the earlier report as proof.
   expect((await append([
-    { seq: 113, time: 3000, type: 'turn/start', data: { turn: 2 } },
-    { seq: 114, time: 3001, type: 'tool/call', data: { turn: 2, name: 'ask_user_question', callId: 'question' } },
-    { seq: 115, time: 3002, type: 'tool/result', data: { message: {
+    { seq: firstSeq + 113, time: 3000, type: 'turn/start', data: { turn: 2 } },
+    { seq: firstSeq + 114, time: 3001, type: 'tool/call', data: { turn: 2, name: 'ask_user_question', callId: 'question' } },
+    { seq: firstSeq + 115, time: 3002, type: 'tool/result', data: { message: {
       toolCallId: 'question', content: [{ type: 'text', text: '{"pending":true}' }],
     } } },
-    { seq: 116, time: 3003, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
+    { seq: firstSeq + 116, time: 3003, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
   ])).status).toBe(200);
   expect(readVoiceValuationJob(store, conversationId)).toEqual({ conversationId, status: 'needs_input' });
 });

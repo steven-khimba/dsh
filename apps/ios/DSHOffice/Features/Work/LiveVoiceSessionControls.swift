@@ -21,10 +21,7 @@ extension LiveVoiceSession {
         isMicrophoneMuted = muted
         audio.setMicrophoneMuted(muted)
         if muted {
-            frames.removeAll { frame in
-                if case .data = frame { return true }
-                return false
-            }
+            outbound.removeAudio()
             endFocusedCapture(cancel: true)
         }
         if supportsMicrophoneStatus, let id = attempt {

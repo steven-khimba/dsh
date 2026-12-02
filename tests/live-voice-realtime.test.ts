@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CHAT_HISTORY_VOICE_TOOL,
   HANG_UP_VOICE_TOOL,
+  START_WORK_VOICE_TOOL,
   parseRealtimeVoiceEvent,
   REALTIME_VOICE_URL,
   sessionUpdate,
@@ -14,7 +15,7 @@ describe('live voice Realtime protocol', () => {
       session: {
         model: 'gpt-realtime-2.1',
         reasoning: { effort: 'high' },
-        audio: { input: { turn_detection: { type: 'semantic_vad', eagerness: 'medium',
+        audio: { input: { noise_reduction: { type: 'near_field' }, turn_detection: { type: 'semantic_vad', eagerness: 'medium',
           create_response: false, interrupt_response: false } } },
       },
     });
@@ -58,9 +59,17 @@ describe('live voice Realtime protocol', () => {
         instructions: expect.stringMatching(/estate agency work[\s\S]*unrelated request[\s\S]*do not answer it or call tools for it/u),
         tools: expect.arrayContaining([expect.objectContaining({
           name: 'ask_reagent_workspace',
-          description: expect.stringContaining('for estate agency work'),
+          description: expect.stringContaining('foreground lookup'),
         })]),
       },
+    });
+  });
+
+  it('only offers a durable workspace task when an admission and status route are available', () => {
+    expect(sessionUpdate().session).toMatchObject({ tools: expect.not.arrayContaining([START_WORK_VOICE_TOOL]) });
+    expect(sessionUpdate({ workspaceJobs: true }).session).toMatchObject({
+      tools: expect.arrayContaining([START_WORK_VOICE_TOOL]),
+      instructions: expect.stringContaining('only when the caller clearly asks'),
     });
   });
 

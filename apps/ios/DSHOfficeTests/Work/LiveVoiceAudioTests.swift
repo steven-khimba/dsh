@@ -1,6 +1,7 @@
 @testable import DSHOffice
 import AVFAudio
 import Foundation
+import Synchronization
 import XCTest
 
 @MainActor
@@ -125,6 +126,29 @@ final class LiveVoiceAudioTests: XCTestCase {
         for await data in stream.stream { converted.append(data) }
         XCTAssertEqual(converted.count, 2)
         XCTAssertTrue(converted.allSatisfy { !$0.isEmpty && $0.count.isMultiple(of: 2) })
+    }
+
+    func testCaptureOverflowReportsOneGapAndContinues() async throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let capture = try XCTUnwrap(VoiceCapture(input: format))
+        let stream = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let gaps = Mutex(0)
+        let buffer = try inputBuffer(format: format, frames: 4_800)
+
+        capture.capture(buffer, into: stream.continuation) { gaps.withLock { $0 += 1 } }
+        capture.capture(buffer, into: stream.continuation) { gaps.withLock { $0 += 1 } }
+        capture.capture(buffer, into: stream.continuation) { gaps.withLock { $0 += 1 } }
+        var iterator = stream.stream.makeAsyncIterator()
+        let first = await iterator.next()
+        XCTAssertNotNil(first)
+        capture.capture(buffer, into: stream.continuation) { gaps.withLock { $0 += 1 } }
+        stream.continuation.finish()
+
+        let resumed = await iterator.next()
+        let ended = await iterator.next()
+        XCTAssertNotNil(resumed)
+        XCTAssertNil(ended)
+        XCTAssertEqual(gaps.withLock { $0 }, 1)
     }
 
     private func inputBuffer(format: AVAudioFormat, frames: AVAudioFrameCount) throws -> AVAudioPCMBuffer {
