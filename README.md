@@ -50,7 +50,7 @@ npm run db:local
 npm run dev
 ```
 
-CI, the runtime base image and the project runner pin Node 26.13.1. The production image and CI pin Python 3.15.2. Docker must be available for Cloudflare's local Container runtime. No provider credentials are bundled. Copy `.dev.vars.example` to `.dev.vars` and set public client IDs in local Wrangler configuration to exercise real login locally.
+CI, the runtime base image and the project runner pin Node 26.14.0. The production image and CI pin Python 3.15.2. Docker must be available for Cloudflare's local Container runtime. No provider credentials are bundled. Copy `.dev.vars.example` to `.dev.vars` and set public client IDs in local Wrangler configuration to exercise real login locally.
 
 Run `npm run db:local` once per fresh local D1 database.
 

@@ -7,7 +7,7 @@
     "node": ">=26.13.1"
   },
   "allowScripts": {
-    "node@26.13.1": true
+    "node@26.14.0": true
   },
   "workspaces": [
     "packages/hosted-office",
@@ -99,7 +99,9 @@
     "@typescript-eslint/typescript-estree": {
       "minimatch": "11.0.9"
     },
+    "@modelcontextprotocol/server": "2.3.0",
     "cross-spawn": "7.1.2",
+    "tar": "8.0.2",
     "ws": "8.23.1"
   },
   "devDependencies": {
@@ -114,7 +116,7 @@
     "eslint": "10.16.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.15.0",
-    "node": "26.13.1",
+    "node": "26.14.0",
     "postcss": "8.5.34",
     "sharp": "0.35.6",
     "typescript": "npm:@typescript/typescript6@6.0.2",

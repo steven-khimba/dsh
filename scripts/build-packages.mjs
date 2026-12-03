@@ -9,6 +9,7 @@ import { patchPanelPrefetch } from '../runtime/patch-panel-prefetch.mjs';
 import { patchOfficeComposer } from '../runtime/patch-office-composer.mjs';
 import { patchPresentedResults } from '../runtime/patch-presented-results.mjs';
 import { patchHostedEmailUi } from '../runtime/patch-hosted-email-ui.mjs';
+import { patchUpstreamSkillArchives } from '../runtime/patch-upstream-skill-archives.mjs';
 import { transformScheduleViewClient } from '../runtime/patch-schedule-view.mjs';
 import { buildFrontend } from './build-frontend.mjs';
 import { exportWorkspaceShell } from './export-workspace-shell.mjs';
@@ -37,6 +38,7 @@ async function producePackages() {
   await patchOfficeComposer();
   await patchPresentedResults();
   await patchHostedEmailUi();
+  await patchUpstreamSkillArchives();
   await buildFrontend();
   const node = resolve('node_modules/node/bin/node');
   const tsc = resolve('node_modules/@typescript/native/bin/tsc');
