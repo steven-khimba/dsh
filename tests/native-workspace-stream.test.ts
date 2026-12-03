@@ -98,15 +98,22 @@ describe('native conversation stream', () => {
     expect(JSON.stringify(thinking)).not.toContain('private reasoning');
     mux(socket, { type: 'assistant-stream', frame: {
       type: 'chunk', attemptId: 'attempt-1', revision: 3, index: 1, time: 5_000,
-      chunk: { type: 'text-delta', index: 1, text: 'Answer' },
+      chunk: { type: 'tool-call-delta', index: 1, arguments: 'private arguments' },
     } });
-    expect(await nextFrame(reader)).toMatchObject({
-      type: 'assistant', phase: 'delta', text: 'Answer',
+    const thought = await nextFrame(reader);
+    expect(thought).toMatchObject({
+      type: 'assistant', phase: 'delta', text: '', truncated: false,
       activity: { id: 'activity:thinking:attempt-1', state: 'completed', title: 'Thought', durationMs: 4_000 },
     });
+    expect(JSON.stringify(thought)).not.toContain('private arguments');
+    mux(socket, { type: 'assistant-stream', frame: {
+      type: 'chunk', attemptId: 'attempt-1', revision: 4, index: 2, time: 5_500,
+      chunk: { type: 'text-delta', index: 2, text: 'Answer' },
+    } });
+    expect(await nextFrame(reader)).toMatchObject({ type: 'assistant', phase: 'delta', text: 'Answer' });
 
     mux(socket, { type: 'event', event: {
-      seq: 0, time: 6_000, type: 'tool/call', surfaceOp: 'append',
+      seq: 0, time: 6_000, type: 'tool/call',
       data: { callId: 'private-call', name: 'web_search', arguments: '{"secret":"query"}' },
     } });
     const started = await nextFrame(reader);
@@ -117,7 +124,7 @@ describe('native conversation stream', () => {
       }],
     });
     mux(socket, { type: 'event', event: {
-      seq: 1, time: 7_000, type: 'tool/result', surfaceOp: 'append',
+      seq: 1, time: 7_000, type: 'tool/result',
       data: { message: { source: { callId: 'private-call' }, content: [{ type: 'text', text: 'private result' }] } },
     } });
     const completed = await nextFrame(reader);

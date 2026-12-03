@@ -27,6 +27,7 @@ struct ConversationHistoryView: View {
     }
 
     var body: some View {
+        let title = valuationTitle
         Group {
             if model.isAccessUnavailable {
                 ContentUnavailableView(
@@ -45,7 +46,7 @@ struct ConversationHistoryView: View {
                 ProgressView().accessibilityLabel("Loading conversation history")
             }
         }
-        .navigationTitle(model.conversation.displayTitle)
+        .navigationTitle(title.text)
         .navigationBarTitleDisplayMode(.inline)
         .task {
             if !model.hasLoaded { await model.load() }
@@ -58,7 +59,7 @@ struct ConversationHistoryView: View {
         .toolbar {
             if !model.isAccessUnavailable {
                 ToolbarItem(placement: .principal) {
-                    ConversationNavigationTitle(title: model.conversation.displayTitle,
+                    ConversationNavigationTitle(title: title.text, subtitle: title.subtitle,
                                                 isReconnecting: model.isReconnecting)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -198,17 +199,16 @@ struct ConversationHistoryView: View {
         let items = model.transcriptItems
         if model.displayedBefore != nil {
             Button("Load earlier history") { Task { await model.load(reset: false) } }
-                .frame(minHeight: OfficeTheme.minimumTarget)
-                .disabled(model.isLoading)
+                .frame(minHeight: OfficeTheme.minimumTarget).disabled(model.isLoading)
         }
         ForEach(ConversationTranscriptBlock.group(items)) { block in
             switch block {
-            case let .item(item):
+            case let .item(item, suppressedProgress):
                 TimelineItemView(
                     item: item,
                     resultTransfer: resultTransfer,
                     captureMessage: captureAction(for: item),
-                    webURL: webURL
+                    webURL: webURL, suppressedProgress: suppressedProgress
                 )
             case let .activity(items):
                 ConversationActivityTimeline(items: items)
@@ -319,6 +319,17 @@ struct ConversationHistoryView: View {
     }
 }
 
+private extension ConversationHistoryView {
+    var valuationTitle: (text: String, subtitle: String?) {
+        let brief = model.displayedItems.lazy.compactMap { item -> ConversationValuationBrief? in
+            guard case let .message(_, _, .user, text, false, _, _, _, _) = item else { return nil }
+            return ConversationValuationBrief(message: text)
+        }.first
+        let title = ConversationValuationBrief.displayTitle(model.conversation.displayTitle, hasBrief: brief != nil)
+        return (title, brief?.subtitle)
+    }
+}
+
 struct ConversationMessageRow: View {
     let role: TimelineRole
     let text: String
@@ -332,14 +343,17 @@ struct ConversationMessageRow: View {
     private var isUser: Bool { role == .user }
 
     var body: some View {
-        VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
+        let brief = isUser && !textTruncated ? ConversationValuationBrief(message: text) : nil
+        let isBubble = isUser && brief == nil
+        VStack(alignment: isBubble ? .trailing : .leading, spacing: 4) {
             if !isUser {
                 Text("Reagent").font(.subheadline.weight(.semibold)).foregroundStyle(OfficeTheme.accent)
             }
-            message
-                .padding(.horizontal, isUser ? 14 : 0)
-                .padding(.vertical, isUser ? 10 : 0)
-                .background(isUser ? OfficeTheme.accentWash : .clear, in: RoundedRectangle(cornerRadius: 16))
+            message(brief: brief)
+                .padding(.horizontal, isUser ? 12 : 0)
+                .padding(.vertical, isUser ? 8 : 0)
+                .background(isBubble ? OfficeTheme.accentWash : (isUser ? OfficeTheme.surface : .clear),
+                            in: RoundedRectangle(cornerRadius: OfficeTheme.controlRadius))
             if let captureMessage {
                 Button(action: captureMessage) {
                     Image(systemName: "checkmark.circle")
@@ -353,8 +367,8 @@ struct ConversationMessageRow: View {
                 .accessibilityHint("Creates a to-do linked to this exact message")
             }
         }
-        .padding(.leading, isUser ? 38 : 0)
-        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+        .padding(.leading, isBubble ? 38 : 0)
+        .frame(maxWidth: .infinity, alignment: isBubble ? .trailing : .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(isUser ? "You" : "Reagent")
         .accessibilityHint(time.map { date in
@@ -362,10 +376,16 @@ struct ConversationMessageRow: View {
         } ?? "")
     }
 
-    private var message: some View {
+    private func message(brief: ConversationValuationBrief?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if !text.isEmpty {
-                Text(text).textSelection(.enabled)
+                if role == .assistant {
+                    ConversationAssistantMessage(text: text)
+                } else if let brief {
+                    ConversationValuationBriefView(brief: brief, originalRequest: text)
+                } else {
+                    Text(text).textSelection(.enabled)
+                }
             }
             if voiceTranscriptIncomplete {
                 Text("Incomplete voice segment").font(.caption).foregroundStyle(OfficeTheme.secondaryText)

@@ -138,6 +138,53 @@ struct ConversationStopTests {
         #expect(activity.sequence == 5)
     }
 
+    @MainActor
+    @Test func keepsDurableActivityWhenTheForegroundStreamStops() async throws {
+        let fixture = StopFollowFixture(outcomes: [])
+        let model = makeHistory(fixture)
+        await model.load()
+        let follow = Task { await model.followWhileActive() }
+        defer { follow.cancel() }
+        await fixture.waitForOpen()
+        try await fixture.deliver(frame("""
+            {"type":"snapshot","epoch":"one","revision":1,"conversationId":"work","cursor":2,
+             "hasMore":true,"nextBefore":1,"items":[{"kind":"activity","sequence":2,
+              "activity":{"id":"search","kind":"webSearch","state":"completed","title":"Web search"}}]}
+            """))
+        try await fixture.deliver(frame("""
+            {"type":"assistant","epoch":"one","revision":2,"phase":"start","attemptId":"draft","startedAfterSequence":2}
+            """))
+        follow.cancel()
+        await follow.value
+
+        #expect(model.followState == nil)
+        #expect(model.displayedBefore == 1)
+        #expect(model.transcriptItems.map(\.id) == ["activity:2:search"])
+        #expect(model.stoppableTurn == nil)
+    }
+
+    @MainActor
+    @Test func researchProgressAloneDoesNotHideAnUnavailableAnswer() async throws {
+        let fixture = StopFollowFixture(outcomes: [])
+        let model = makeHistory(fixture)
+        let follow = Task { await model.followWhileActive() }
+        defer { follow.cancel() }
+        await fixture.waitForOpen()
+        try await fixture.deliver(frame("""
+            {"type":"snapshot","epoch":"one","revision":1,"conversationId":"work","cursor":3,"hasMore":false,
+             "items":[
+              {"kind":"message","sequence":0,"role":"user","text":"Research a valuation","textTruncated":false,
+               "attachments":[],"hasUnsupportedContent":false},
+              {"kind":"activity","sequence":2,"activity":{
+                "id":"activity:hosted:2:web_fetch","kind":"webSearch","state":"completed","title":"Web page fetch"}},
+              {"kind":"message","sequence":2,"role":"assistant","text":"_Web page fetch requested…_",
+               "textTruncated":false,"attachments":[],"hasUnsupportedContent":true},
+              {"kind":"unsupported","sequence":3}
+             ]}
+            """))
+        #expect(model.hasUnavailableTranscriptTail)
+    }
+
     @Test func stopPostsTheExactWorkspaceAndTurnAndRejectsAnUnacknowledgedReceipt() async throws {
         let origin = try #require(URL(string: "https://office.example"))
         let tokens = StopTestTokens()

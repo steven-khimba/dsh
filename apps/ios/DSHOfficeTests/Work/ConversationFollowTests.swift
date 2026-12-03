@@ -90,6 +90,83 @@ struct ConversationFollowTests {
         #expect(state.assistant?.text == "Checking CRM")
     }
 
+    @Test func nativeSourceSectionRequiresASafeListOfLinks() {
+        let answer = ConversationAssistantContent("""
+            The **draft** is ready.
+
+            Sources:
+            - [Price Register](<https://example.com/register>)
+            """)
+        #expect(answer.body == "The **draft** is ready.")
+        #expect(answer.sources.map(\.title) == ["Price Register"])
+        #expect(answer.sources.first?.url.host == "example.com")
+        let unsafe = "Sources:\n- [Open](file:///private/file)"
+        #expect(ConversationAssistantContent(unsafe).body == unsafe)
+        #expect(ConversationAssistantContent.markdown(unsafe).runs.allSatisfy { $0.link == nil })
+        #expect(ConversationAssistantContent("Sources:\n- Still to be supplied").sources.isEmpty)
+        let windows = ConversationAssistantContent(
+            "Reply first.\r\nNext line.\r\n\r\nSources:\r\n- [Price Register](https://example.com)"
+        )
+        #expect(windows.body == "Reply first.\nNext line.")
+        #expect(windows.sources.count == 1)
+    }
+
+    @Test func nativeTimelineSuppressesOnlyProgressWithAMatchingActivity() {
+        let fetch = "_Web page fetch requested…_"
+        let search = "_Web search requested…_"
+        let text = "I’ll review the register.\n\n" + fetch + "\n\n" + search
+        #expect(ConversationWebProgress.remove([.fetch], from: text) == "I’ll review the register.\n\n" + search)
+        #expect(ConversationWebProgress.remove([], from: text) == text)
+        #expect(ConversationWebProgress.remove([.fetch], from: fetch).isEmpty)
+        let pending = ConversationWebProgress.liveContent(fetch + fetch + search)
+        #expect(pending.steps == [.fetch, .search])
+        #expect(pending.text.isEmpty)
+        let partial = ConversationWebProgress.liveContent(fetch + "_Web search")
+        #expect(partial.steps == [.fetch])
+        #expect(partial.text.isEmpty)
+        let answer = ConversationWebProgress.liveContent(fetch + search + "Visible reply.")
+        #expect(answer.steps == [.fetch, .search])
+        #expect(answer.text == "Visible reply.")
+        let quoted = "Visible reply. " + fetch
+        #expect(ConversationWebProgress.liveContent(quoted).text == quoted)
+    }
+
+    @Test func valuationBriefUnderstandsNativeVoiceAndPropertyLaunches() throws {
+        let voice = try #require(ConversationValuationBrief(message: """
+            /property-valuation
+            Prepare the draft property valuation report requested during my live Reagent call.
+            {"subject":"House in Naas","purpose":"Probate","inspectionScope":"Desktop","verifiedAddress":"Naas"}
+            """))
+        #expect(voice.subject == "House in Naas")
+        #expect(voice.subtitle == "Naas")
+        #expect(voice.inspectionScope == "Desktop")
+
+        let property = try #require(ConversationValuationBrief(message: """
+            /property-valuation
+            Prepare a private valuation draft using the selected CRM property.
+            {"purpose":"Probate"}
+            """))
+        #expect(property.purpose == "Probate")
+        #expect(property.subtitle == nil)
+        let untitled = ConversationSummary(id: "work", title: "Untitled conversation",
+                                           createdAt: 0, eventCount: 0, revision: "0")
+        #expect(ConversationValuationBrief.displayTitle(untitled.displayTitle, hasBrief: true) == "Property valuation")
+        #expect(ConversationValuationBrief.displayTitle(untitled.displayTitle, hasBrief: false) == "New chat")
+        #expect(ConversationValuationBrief.displayTitle("Oriel inspection", hasBrief: true) == "Oriel inspection")
+
+        let detachedPrompt = "Prepare a private standalone valuation draft using the supplied subject."
+            + " Do not search CRM for a property."
+        let detached = try #require(ConversationValuationBrief(message: """
+            /property-valuation
+            \(detachedPrompt)
+            {"purpose":"Sale","suppliedSubject":{"address":"Naas","eircode":"W91 A000","propertyType":"House"}}
+            """))
+        #expect(detached.subtitle == "Naas")
+        #expect(detached.eircode == "W91 A000")
+        #expect(detached.propertyType == "House")
+        #expect(ConversationValuationBrief(message: "/property-valuation\nCustom notes\n{\"purpose\":\"Sale\"}") == nil)
+    }
+
     @Test func rejectsABaselineForAnotherConversationAndOverlongSSELines() throws {
         #expect(throws: ConversationStreamError.invalidFrame) {
             try ConversationFollowState(conversationId: "other", snapshot: frame(snapshot))

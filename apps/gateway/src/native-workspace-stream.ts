@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { Handler } from 'hono';
 import { privateWorkspace } from './db.js';
 import {
-  projectNativeTimeline, type NativeActivity, type NativeTimelineItem,
+  isNativeToolActivityEvent, projectNativeTimeline, type NativeActivity, type NativeTimelineItem,
 } from './native-workspace-history.js';
 import { nativeError } from './native-errors.js';
 import { readNativeWorkspaceAccess } from './native-prompt.js';
@@ -223,12 +223,14 @@ function projectDurable(
   if (!value) return undefined;
   const replace = replacement(value);
   const source = record(record(value.data)?.source);
-  const activityAppend = activities && (value.type === 'subagent/catalog'
+  const activityAppend = activities && (isNativeToolActivityEvent(value) || value.type === 'subagent/catalog'
     || (value.type === 'user/message' && source?.kind === 'subagent-settled'));
   const append = value.surfaceOp === 'append' || value.type === 'deliverables/presented' || activityAppend;
   if (!append && !replace) return undefined;
+  const surface = replace && (value.type === 'tool/call' || value.type === 'tool/result')
+    ? value : { ...value, surfaceOp: 'append' };
   const projected = projectNativeTimeline([
-    ...activityContext, { ...value, surfaceOp: 'append' },
+    ...activityContext, surface,
   ], references, undefined, { activities, showRunningActivities: true }).filter(item => item.sequence === value.seq);
   if (!projected.length) {
     if (!replace) return undefined;
@@ -246,7 +248,7 @@ function safeActivityCall(event: unknown): { callId: string; event: unknown } | 
   const data = record(value?.data);
   const callId = typeof data?.callId === 'string' && data.callId.length > 0 && data.callId.length <= 256
     ? data.callId : undefined;
-  if (value?.type !== 'tool/call' || value.surfaceOp !== 'append' || !callId) return undefined;
+  if (!isNativeToolActivityEvent(value) || value.type !== 'tool/call' || !callId) return undefined;
   return {
     callId,
     event: { seq: value.seq, time: value.time, type: 'tool/call', surfaceOp: 'append', data: { callId, name: data?.name } },
@@ -255,7 +257,7 @@ function safeActivityCall(event: unknown): { callId: string; event: unknown } | 
 
 function safeActivityResultCallId(event: unknown): string | undefined {
   const value = record(event);
-  if (value?.type !== 'tool/result' || value.surfaceOp !== 'append') return undefined;
+  if (!isNativeToolActivityEvent(value) || value.type !== 'tool/result') return undefined;
   const message = record(record(value.data)?.message);
   const callId = record(message?.source)?.callId ?? message?.toolCallId;
   return typeof callId === 'string' && callId.length > 0 && callId.length <= 256 ? callId : undefined;
@@ -484,12 +486,14 @@ export function nativeConversationSse(socket: WebSocket, options: NativeConversa
         publish({ type: 'assistant', phase: 'delta', attemptId, text: '', truncated: active.truncated, activity });
         return true;
       }
-      if (chunk?.type !== 'text-delta' || typeof chunk.text !== 'string' || !chunk.text) return true;
+      const toolStarting = chunk?.type === 'tool-call-delta';
+      const fragment = chunk?.type === 'text-delta' && typeof chunk.text === 'string' ? chunk.text : '';
+      if (!fragment && !(toolStarting && active.thinking)) return true;
       const remaining = Math.max(0, maximumAssistantCharacters - active.characters);
-      const text = chunk.text.slice(0, Math.min(remaining, maximumAssistantDeltaCharacters));
-      const truncated = text.length !== chunk.text.length;
+      const text = fragment.slice(0, Math.min(remaining, maximumAssistantDeltaCharacters));
+      const truncated = text.length !== fragment.length;
       active.characters += text.length;
-      if (!text && active.truncated) return true;
+      if (!text && active.truncated && !active.thinking) return true;
       active.truncated ||= truncated;
       let activity: NativeActivity | undefined;
       if (options.activities && active.thinking) {

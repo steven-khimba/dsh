@@ -149,8 +149,14 @@ interface ActivityCall {
   activity?: NativeActivity;
 }
 
+export function isNativeToolActivityEvent(event: UnknownRecord | undefined):
+  event is UnknownRecord & { type: 'tool/call' | 'tool/result' } {
+  return (event?.type === 'tool/call' || event?.type === 'tool/result')
+    && (event.surfaceOp === undefined || event.surfaceOp === 'append');
+}
+
 function activityCall(event: UnknownRecord): ActivityCall | undefined {
-  if (event.type !== 'tool/call' || event.surfaceOp !== 'append') return undefined;
+  if (event.type !== 'tool/call' || !isNativeToolActivityEvent(event)) return undefined;
   const seq = sequence(event.seq);
   const data = record(event.data);
   const callId = boundedString(data?.callId, 256);
@@ -166,7 +172,7 @@ function activityCall(event: UnknownRecord): ActivityCall | undefined {
 }
 
 function activityResultCallId(event: UnknownRecord): string | undefined {
-  if (event.type !== 'tool/result' || event.surfaceOp !== 'append') return undefined;
+  if (event.type !== 'tool/result' || !isNativeToolActivityEvent(event)) return undefined;
   const data = record(event.data);
   const message = record(data?.message);
   return boundedString(record(message?.source)?.callId, 256)
@@ -339,7 +345,7 @@ function toolActivities(events: readonly { value: UnknownRecord; seq: number }[]
     }
     if (value.type === 'turn/end') {
       for (const call of calls.values()) {
-        if (!call.activity || !items.has(call.activity.id)) continue;
+        if (!call.activity) continue;
         items.set(call.activity.id, {
           kind: 'activity', sequence: seq, time: eventTime(value.time),
           activity: { ...call.activity, state: 'interrupted' },
@@ -347,7 +353,7 @@ function toolActivities(events: readonly { value: UnknownRecord; seq: number }[]
       }
       calls.clear();
       for (const child of subagents.values()) {
-        if (child.activity.detail !== 'Research comparable sales' || !items.has(child.activity.id)) continue;
+        if (child.activity.detail !== 'Research comparable sales') continue;
         items.set(child.activity.id, {
           kind: 'activity', sequence: seq, time: eventTime(value.time),
           activity: { ...child.activity, state: 'interrupted' },

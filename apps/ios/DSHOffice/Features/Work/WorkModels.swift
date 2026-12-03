@@ -60,7 +60,7 @@ protocol ConversationHistoryServing: Sendable {
             ),
             ConversationSummary(
                 id: "conversation-5", title: "Property valuation",
-                createdAt: 1_795_507_200_000, eventCount: 7, revision: "7"
+                createdAt: 1_795_507_200_000, eventCount: 10, revision: "10"
             ),
         ]
 
@@ -124,7 +124,7 @@ protocol ConversationHistoryServing: Sendable {
             }
             if conversationId == "conversation-5" {
                 return ConversationHistoryPage(
-                    conversationId: conversationId, revision: "7", eventCount: 7,
+                    conversationId: conversationId, revision: "10", eventCount: 10,
                     items: valuationTimeline(), nextBefore: nil, richParity: "partial"
                 )
             }
@@ -162,7 +162,7 @@ protocol ConversationHistoryServing: Sendable {
         private func valuationTimeline() -> [ConversationTimelineItem] {
             [
                 .message(sequence: 0, time: nil, role: .user,
-                         text: "Draft a probate valuation for a detached home in Naas. Use a desktop review.",
+                         text: valuationRequest,
                          textTruncated: false, attachments: [], hasUnsupportedContent: false),
                 .message(sequence: 1, time: nil, role: .assistant,
                          text: "I’ll check the CRM and look for comparable sales.",
@@ -175,14 +175,30 @@ protocol ConversationHistoryServing: Sendable {
                 .activity(.init(id: "search", sequence: 4, time: nil, kind: .webSearch,
                                 state: .completed, title: "Searched the web", detail: "Naas comparable sales",
                                 summary: "3 sources", durationMs: nil)),
-                .activity(.init(id: "subagent", sequence: 5, time: nil, kind: .subagent,
+                .activity(.init(id: "activity:hosted:5:web_fetch", sequence: 5, time: nil, kind: .webSearch,
+                                state: .completed, title: "Web page fetch", detail: nil, summary: "2 requests",
+                                durationMs: nil)),
+                .message(sequence: 5, time: nil, role: .assistant,
+                         text: "_Web page fetch requested…_\n\n_Web page fetch requested…_",
+                         textTruncated: false, attachments: [], hasUnsupportedContent: false),
+                .activity(.init(id: "subagent", sequence: 6, time: nil, kind: .subagent,
                                 state: .running, title: "Sub-agent", detail: "Reviewing Naas comparables", summary: nil,
                                 durationMs: nil)),
-                .message(sequence: 6, time: nil, role: .assistant,
-                         text: "I found the CRM record. The sales review is underway.",
+                .message(sequence: 7, time: nil, role: .assistant,
+                         text: "The draft is ready for review.\n\nSources:\n- [Price Register](<https://example.com>)",
                          textTruncated: false, attachments: [], hasUnsupportedContent: false),
+                .result(sequence: 8, time: nil, referenceId: "2f327183-2509-4ca5-bfac-ce1fd75ccfa8",
+                        filename: "Draft Probate Valuation.docx",
+                        contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        bytes: 42_000, digest: String(repeating: "a", count: 64), artifactVersion: 1,
+                        createdAt: 1_795_507_200_000, attribution: nil),
             ]
         }
+        private let valuationRequest = """
+            /property-valuation
+            Prepare the draft property valuation report requested during my live Reagent call.
+            {"subject":"Detached home in Naas","purpose":"Probate valuation","inspectionScope":"Desktop review"}
+            """
     }
 #endif
 
@@ -208,6 +224,7 @@ final class ConversationHistoryModel {
     private var suppressedStop: ConversationActiveTurn?
     private var followLease: UUID?
     private var generation = 0
+    private var historySnapshotVersion = 0
 
     var displayedItems: [ConversationTimelineItem] { followState?.items ?? items }
     var transcriptItems: [ConversationTimelineItem] {
@@ -240,9 +257,12 @@ final class ConversationHistoryModel {
     var hasUnavailableTranscriptTail: Bool {
         guard followState?.activeTurn == nil, followState?.assistant == nil,
               displayedItems.last?.isOpaqueActivity == true else { return false }
-        guard let lastVisible = displayedItems.last(where: { !$0.isOpaqueActivity && !$0.isActivity }) else {
-            return true
-        }
+        let blocks = ConversationTranscriptBlock.group(displayedItems.filter { !$0.isOpaqueActivity })
+        let lastVisible = blocks.reversed().compactMap { block -> ConversationTimelineItem? in
+            if case let .item(item, _) = block { return item }
+            return nil
+        }.first
+        guard let lastVisible else { return true }
         if case .message(_, _, .user, _, _, _, _, _, _) = lastVisible { return true }
         return false
     }
@@ -278,6 +298,7 @@ final class ConversationHistoryModel {
         let before = reset ? nil : displayedBefore
         if !reset, before == nil { return }
         let requestGeneration = generation
+        let requestSnapshotVersion = historySnapshotVersion
         let conversationId = conversation.id
         isLoading = true
         failure = nil
@@ -289,7 +310,7 @@ final class ConversationHistoryModel {
                 conversationId: conversationId,
                 before: before
             )
-            guard generation == requestGeneration else { return }
+            guard generation == requestGeneration, historySnapshotVersion == requestSnapshotVersion else { return }
             guard page.conversationId == conversationId else { throw ConversationHistoryError.wrongConversation }
             if let livePage, let before {
                 guard followState?.epoch == livePage.epoch, followState?.cursor == livePage.cursor else { return }
@@ -301,11 +322,15 @@ final class ConversationHistoryModel {
             eventCount = page.eventCount
             hasLoaded = true
         } catch {
-            guard generation == requestGeneration else { return }
-            if Self.isAccessFailure(error) {
-                markFollowUnavailable(featureErrorMessage(error, fallback: "This conversation is unavailable."))
-                return
-            }
+            historyLoadFailed(error, generation: requestGeneration, snapshotVersion: requestSnapshotVersion)
+        }
+    }
+
+    private func historyLoadFailed(_ error: Error, generation: Int, snapshotVersion: Int) {
+        guard self.generation == generation else { return }
+        if Self.isAccessFailure(error) {
+            markFollowUnavailable(featureErrorMessage(error, fallback: "This conversation is unavailable."))
+        } else if historySnapshotVersion == snapshotVersion {
             failure = featureErrorMessage(error, fallback: "Conversation history could not be loaded.")
         }
     }
@@ -326,11 +351,11 @@ final class ConversationHistoryModel {
         let lease = UUID()
         let conversationId = conversation.id
         followLease = lease
-        followState = nil
+        retainDurableHistory()
         isReconnecting = false
         defer {
             if followLease == lease {
-                followState = nil
+                retainDurableHistory()
                 followLease = nil
                 isReconnecting = false
             }
@@ -353,6 +378,14 @@ final class ConversationHistoryModel {
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             delay = min(15, delay * 2)
         }
+    }
+
+    private func retainDurableHistory() {
+        guard let followState else { return }
+        items = followState.items
+        nextBefore = followState.nextBefore
+        historySnapshotVersion += 1
+        self.followState = nil
     }
 
     private func receive(_ frame: ConversationStreamFrame, conversationId: String) throws {
@@ -387,7 +420,7 @@ final class ConversationHistoryModel {
 
     private func requireFreshFollowAfterStop(_ error: Error, rejectedTurn: ConversationActiveTurn) {
         followLease = nil
-        followState = nil
+        retainDurableHistory()
         followRefreshID = UUID()
         if case let APIClientError.server(409, envelope) = error {
             if envelope.code == "workspace_changed" {

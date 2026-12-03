@@ -64,17 +64,17 @@ describe('native workspace durable history', () => {
   });
 
   it('uses durable terminal evidence for tool and sub-agent state across a turn boundary', () => {
-    const items = projectNativeTimeline([
+    const events = [
       {
-        seq: 1, time: 100, type: 'tool/call', surfaceOp: 'append',
+        seq: 1, time: 100, type: 'tool/call',
         data: { callId: 'call-complete', name: 'estate_valuation_search_price_register', arguments: '{}' },
       },
       {
-        seq: 2, time: 200, type: 'tool/result', surfaceOp: 'append',
+        seq: 2, time: 200, type: 'tool/result',
         data: { message: { source: { callId: 'call-complete' }, content: [] } },
       },
       {
-        seq: 3, time: 300, type: 'tool/call', surfaceOp: 'append',
+        seq: 3, time: 300, type: 'tool/call',
         data: { callId: 'call-open', name: 'estate_valuation_property_search', arguments: '{}' },
       },
       { seq: 4, time: 400, type: 'turn/end', data: { reason: 'completed' } },
@@ -92,7 +92,9 @@ describe('native workspace durable history', () => {
           content: [{ type: 'text', text: 'private child output' }],
         },
       },
-    ], [], undefined, { activities: true, showRunningActivities: true });
+    ];
+    const items = projectNativeTimeline(events, [], undefined, { activities: true, showRunningActivities: true });
+    expect(projectNativeTimeline(events, [], undefined, { activities: true })).toEqual(items);
     expect(items).toMatchObject([
       {
         kind: 'activity', sequence: 2,
