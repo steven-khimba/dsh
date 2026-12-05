@@ -8,7 +8,7 @@ describe('agency email address settings', () => {
     const { env, db } = await environment();
     db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,1,?,?)').run('org-a', now(), 'alice');
     db.raw.prepare('INSERT INTO users VALUES(?,?,?,?)').run('agent', 'agent@example.com', 'Agent', now());
-    db.raw.prepare('INSERT INTO memberships VALUES(?,?,?,?)').run('org-a', 'agent', 'member', 'active');
+    db.raw.prepare('INSERT INTO memberships(organisation_id,user_id,role,status) VALUES(?,?,?,?)').run('org-a', 'agent', 'member', 'active');
     db.raw.prepare('INSERT INTO sessions(token_hash,user_id,organisation_id,expires_at,created_at) VALUES(?,?,?,?,?)').run(await hash('agent'), 'agent', 'org-a', now() + 3600, now());
 
     const addresses = [

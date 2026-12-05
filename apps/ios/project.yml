@@ -41,7 +41,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
-        NSCameraUsageDescription: Reagent uses the camera when you choose to scan indicative room dimensions.
+        NSCameraUsageDescription: Reagent uses the camera when you capture inspection photos or scan room dimensions.
         NSMicrophoneUsageDescription: Reagent uses the microphone when you start a live voice conversation.
         NSSupportsLiveActivities: true
         OfficeAPIOrigin: $(OFFICE_API_ORIGIN)

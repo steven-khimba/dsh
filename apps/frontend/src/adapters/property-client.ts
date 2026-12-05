@@ -507,6 +507,7 @@ export interface PropertyClient {
     operation: string,
     input: JsonRecord,
     idempotencyKey?: string,
+    signal?: AbortSignal,
   ): Promise<T>;
   draft(input: {
     readonly userId: string;
@@ -896,9 +897,10 @@ export function createPropertyClient(client: OfficeClient): PropertyClient {
       name: string,
       input: JsonRecord,
       idempotencyKey?: string,
+      signal?: AbortSignal,
     ): Promise<T> {
       clearPrefetches();
-      return (await operation(name, input, idempotencyKey)) as T;
+      return (await operation(name, input, idempotencyKey, signal)) as T;
     },
     draft(input) {
       // CRM instruction record IDs are globally unique. Keep the property as

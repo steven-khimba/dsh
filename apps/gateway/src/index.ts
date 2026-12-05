@@ -11,8 +11,8 @@ import { prunePropertyPriceRegisterSnapshots, refreshPropertyPriceRegisterSnapsh
 import { pruneCroEircodeLookupMisses } from './eircode-lookup-misses.js';
 import { getCrmAccess } from './crm-access.js';
 import {
-  forwardWebsiteCatalogue, forwardWebsiteIntake, forwardWebsiteSite, websiteCataloguePaths,
-  websiteIntakePath, websitePublicSitePath,
+  forwardWebsiteCatalogue, forwardWebsiteIntake, forwardWebsiteSite, registerWebsitePortalRoutes,
+  websiteCataloguePaths, websiteIntakePath, websitePublicSitePath,
 } from './crm-website-intake.js';
 import {
   publicWebsiteNews, publicWebsiteNewsArticle, publicWebsiteNewsMedia, publicWebsitePage, staffWebsitePages, websitePages,
@@ -130,6 +130,7 @@ app.use('*', async (c, next) => {
   return next();
 });
 app.all(websiteIntakePath, c => forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
+registerWebsitePortalRoutes(app);
 app.all(websitePublicSitePath, c => forwardWebsiteSite(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
 app.get('/website/v1/public/news', c => publicWebsiteNews(c.req.raw, c.env));
 app.on(['GET', 'HEAD'], '/website/v1/public/news/:slug/media/:mediaId', c =>
@@ -433,7 +434,8 @@ app.delete('/api/members/:id', async c => {
     WHERE target.organisation_id=? AND target.user_id=? AND actor.user_id=? AND actor.status='active'
     AND o.deleted_at IS NULL AND target.role<>'owner' AND (actor.role='owner' OR (actor.role='admin' AND target.role='member'))`;
   const [removed] = await c.env.DB.batch<{ user_id: string }>([
-    c.env.DB.prepare(`UPDATE memberships SET status='inactive' WHERE organisation_id=? AND user_id=? AND EXISTS(${permitted}) RETURNING user_id`)
+    c.env.DB.prepare(`UPDATE memberships SET status='inactive',access_generation=access_generation+1
+      WHERE organisation_id=? AND user_id=? AND EXISTS(${permitted}) RETURNING user_id`)
       .bind(p.organisationId, targetId, p.organisationId, targetId, p.userId),
     c.env.DB.prepare(`DELETE FROM invitations WHERE organisation_id=?
       AND (created_by=? OR email=(SELECT email FROM users WHERE id=?))

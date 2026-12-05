@@ -241,7 +241,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
     db.raw.prepare("UPDATE users SET name='Alice Agent' WHERE id='alice'").run();
     db.raw.prepare("INSERT INTO users VALUES('former','former@example.com','Former Agent',0)").run();
-    db.raw.prepare("INSERT INTO memberships VALUES('org-a','former','member','inactive')").run();
+    db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-a','former','member','inactive')").run();
     const items = [
       { id: 'first', assignedAgentId: 'alice' },
       { id: 'second', assignedAgentId: 'former' },
@@ -286,6 +286,29 @@ describe('standalone CRM DSH consumer boundary', () => {
     expect(response.headers.get('x-office-organisation')).toBe('org-a');
     expect(response.headers.get('cache-control')).toContain('no-store');
     expect(await response.json()).toEqual({ staff: [{ id: 'alice', name: 'alice', email: 'alice@example.com', phone: null, roles: ['owner'] }] });
+  });
+
+  it('forwards an exact named-review document download as human and makes the response non-cacheable', async () => {
+    const { env } = await environment();
+    const fetch = legacyFetch(async (request: Request) => Response.json({ result: {
+      document: { id: 'document-a', filename: 'proof.pdf' }, contentBase64: 'U3ludGhldGlj',
+    }, forwarded: {
+      path: new URL(request.url).pathname,
+      human: request.headers.get('x-crm-human-confirmation'),
+      body: await request.json(),
+    } }));
+    env.CRM = { fetch } as unknown as Fetcher;
+    const body = { input: { documentId: 'document-a', taskId: 'task-a' } };
+
+    const response = await app.fetch(accountRequest('/api/crm/operations/document.content', 'POST', body), env);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(await response.json()).toMatchObject({ forwarded: {
+      path: '/crm/v1/operations/document.content', human: '1', body,
+    } });
   });
 
   it('identifies provider grants owned by the current administrator', async () => {

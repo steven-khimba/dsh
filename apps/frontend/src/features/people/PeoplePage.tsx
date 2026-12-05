@@ -9,6 +9,7 @@ import { PartyEditor } from './editors.js';
 import { ActivityPanel, HistoryPanel, MergePanel, PrivacyOutcomePanel, PrivacyPanel, RelationshipsPanel, relationshipRoleNames, type PrivacyOutcome } from './panels.js';
 import { canManagePeople, directory, errorMessage, idempotencyFor, linkedRecordHash, localDateToday, parsePeopleRoute, peopleDirectoryHash, peopleRecordHash } from './model.js';
 import { PeopleTabs } from './PeopleTabs.js';
+import { PortalEmailReview } from './PortalEmailReview.js';
 import { StaffDirectory } from './StaffDirectory.js';
 import './people.css';
 
@@ -22,6 +23,10 @@ const directoryScopeKey = (userId: string, organisationId: string): string => JS
 const recordScopeKey = (userId: string, organisationId: string, recordId: string): string => JSON.stringify([userId, organisationId, 'record', recordId]);
 const detailAccessLost = (error: unknown): boolean => error instanceof OfficeRequestError && ([401, 403].includes(error.status) || error.code === 'organisation_changed');
 const dataSavingEnabled = (): boolean => (navigator as Navigator & { readonly connection?: { readonly saveData?: boolean } }).connection?.saveData === true;
+
+interface PeoplePageProps extends FeatureProps {
+  readonly renderPurchasingMandates?: (record: PartyRecord, administrator: boolean) => ReactNode;
+}
 
 function committedRecordProblem(record: PartyRecord, expected: { readonly id?: string; readonly kind: PartyKind; readonly minimumRevision?: number }): string | undefined {
   if (!record.id || record.kind !== expected.kind || expected.id !== undefined && record.id !== expected.id
@@ -218,7 +223,7 @@ function RecentContext({ client, record, active, onOpen }: { readonly client: Re
   </section>;
 }
 
-function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onReload, onPrivacyReceipt, onPrivacyDone }: { readonly props: FeatureProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly privacyOutcome?: PrivacyOutcome; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void>; readonly onPrivacyReceipt: (outcome: PrivacyOutcome) => void; readonly onPrivacyDone: () => void }) {
+function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onReload, onPrivacyReceipt, onPrivacyDone }: { readonly props: PeoplePageProps; readonly client: ReturnType<typeof createPeopleClient>; readonly detail: PartyDetail; readonly privacyOutcome?: PrivacyOutcome; readonly onBack: () => void; readonly onEdit: () => void; readonly onReload: (committed?: PartyRecord) => Promise<void>; readonly onPrivacyReceipt: (outcome: PrivacyOutcome) => void; readonly onPrivacyDone: () => void }) {
   type RecordSection = 'overview' | 'relationships' | 'activity' | 'history';
   type ManageView = 'merge' | 'privacy';
   const record = detail.record; const organisationId = props.profile.organisationId ?? ''; const [failure, setFailure] = useState<string>(); const [archiving, setArchiving] = useState(false); const [archiveOpen, setArchiveOpen] = useState(false); const [archiveBlockedOpen, setArchiveBlockedOpen] = useState(false); const [activeSection, setActiveSection] = useState<RecordSection>('overview'); const [visitedSections, setVisitedSections] = useState<ReadonlySet<RecordSection>>(() => new Set<RecordSection>(['overview'])); const [actionOpen, setActionOpen] = useState(false); const [actionMounted, setActionMounted] = useState(false); const [manageView, setManageView] = useState<ManageView>('merge'); const archiveKey = useRef<string | undefined>(undefined); const management = canManagePeople(props.profile); const sectionId = useId();
@@ -272,6 +277,9 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
             {activeSection === 'overview' ? <RecentContext client={client} record={record} active onOpen={() => { selectSection('activity'); }} /> : null}
           </div>
           <RecordUtilities record={record} organisationId={organisationId} />
+          {management && props.profile.crmScope === 'full' && record.kind === 'person' && !record.archivedAt
+            ? <PortalEmailReview record={record} client={client} onSaved={onReload} /> : null}
+          {props.profile.crmScope === 'full' && record.kind === 'person' ? props.renderPurchasingMandates?.(record, management) : null}
           {canArchive || canMerge || management ? <section className="people-record-administration" aria-labelledby={`${sectionId}-administration-heading`}>
             <h2 id={`${sectionId}-administration-heading`}>Record administration</h2>
             {canArchive ? <div className="people-administration-row"><div><strong>Archive person</strong><p>Remove this person from the active directory while retaining their CRM history.</p></div><button type="button" className="people-secondary" disabled={archiving} onClick={() => {
@@ -304,7 +312,7 @@ function RecordView({ props, client, detail, privacyOutcome, onBack, onEdit, onR
   </>;
 }
 
-export function PeoplePage(props: FeatureProps) {
+export function PeoplePage(props: PeoplePageProps) {
   const client = useMemo(() => createPeopleClient(props.client), [props.client]); const route = parsePeopleRoute(props.hash);
   const [archivedOnly, setArchivedOnly] = useState(false); const [detail, setDetail] = useState<{ readonly scope: string; readonly value: PartyDetail }>(); const [preview, setPreview] = useState<{ readonly scope: string; readonly record: PartyRecord }>(); const [editing, setEditing] = useState<{ readonly scope: string; readonly kind: PartyKind; readonly detail?: PartyDetail }>(); const [failure, setFailure] = useState<{ readonly scope: string; readonly message: string }>(); const [privacyOutcome, setPrivacyOutcome] = useState<{ readonly scope: string; readonly value: PrivacyOutcome }>(); const [attempt, setAttempt] = useState(0); const [directoryRefresh, setDirectoryRefresh] = useState(0); const pending = useRef<{ readonly signature: string; readonly key: string } | undefined>(undefined); const directoryScroll = useRef<number | undefined>(undefined); const revisionFloor = useRef<{ readonly scope: string; readonly record: PartyRecord } | undefined>(undefined);
   const organisationId = props.profile.organisationId;

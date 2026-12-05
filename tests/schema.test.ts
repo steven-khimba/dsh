@@ -151,7 +151,7 @@ describe('greenfield database schema', () => {
   it('contains the complete current columns and no retired identity columns', () => {
     const raw = freshDatabase();
     expect(columns(raw, 'organisations')).toEqual(['id', 'name', 'daily_model_requests', 'created_at', 'deleted_at']);
-    expect(columns(raw, 'memberships')).toEqual(['organisation_id', 'user_id', 'role', 'status']);
+    expect(columns(raw, 'memberships')).toEqual(['organisation_id', 'user_id', 'role', 'status', 'access_generation']);
     expect(columns(raw, 'sessions')).toEqual(['token_hash', 'user_id', 'organisation_id', 'expires_at', 'created_at',
       'token_kind', 'device_id', 'access_hash', 'access_expires_at', 'refresh_hash', 'absolute_expires_at',
       'previous_refresh_hash', 'refresh_request_id', 'refresh_recovery_until', 'refresh_recovery_payload', 'last_used_at']);

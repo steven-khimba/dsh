@@ -74,7 +74,7 @@ export async function environment() {
   db.raw.prepare('INSERT INTO organisations VALUES(?,?,?,?,NULL)').run('org-b','Organisation B',2,now());
   for (const [user, org] of [['alice','org-a'],['bob','org-b']]) {
     db.raw.prepare('INSERT INTO users VALUES(?,?,?,?)').run(user!,`${user}@example.com`,user!,now());
-    db.raw.prepare('INSERT INTO memberships VALUES(?,?,?,?)').run(org!,user!,'owner','active');
+    db.raw.prepare('INSERT INTO memberships(organisation_id,user_id,role,status) VALUES(?,?,?,?)').run(org!,user!,'owner','active');
     db.raw.prepare('INSERT INTO sessions(token_hash,user_id,organisation_id,expires_at,created_at) VALUES(?,?,?,?,?)').run(await hash(user!),user!,org!,now()+3600,now());
   }
   return { env, db, stub, grants };

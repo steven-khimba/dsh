@@ -72,7 +72,7 @@ const liveVoiceReadOperations = new Set([
   'document.search', 'document.extraction.status', 'recovery.restore.status', 'calendar.availability',
   'calendar.status', 'integration.connection.status', 'integration.review.list', 'integration.review.get',
   'proposal.get', 'ledger.status', 'ledger.matter.balance', 'ledger.reconciliation.get',
-  'ledger.statement.review_queue', 'ledger.statement.extraction_status', 'brochure.get', 'brochure.list',
+  'ledger.statement.extraction_status', 'brochure.get', 'brochure.list',
 ]);
 
 const currentPropertyWorkEnvelope = z.object({

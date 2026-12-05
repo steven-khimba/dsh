@@ -4,10 +4,12 @@ import SwiftUI
 struct PropertiesView: View {
     @Bindable var model: PropertiesModel
     let workModel: WorkModel?
+    let showsAssignedInspections: Bool
 
-    init(model: PropertiesModel, workModel: WorkModel? = nil) {
+    init(model: PropertiesModel, workModel: WorkModel? = nil, showsAssignedInspections: Bool = false) {
         self.model = model
         self.workModel = workModel
+        self.showsAssignedInspections = showsAssignedInspections
     }
 
     var body: some View {
@@ -17,6 +19,12 @@ struct PropertiesView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
+                    if showsAssignedInspections, let inspections = model.repository as? any TenancyInspectionServing,
+                       model.query.isEmpty {
+                        NavigationLink("Assigned inspections") {
+                            TenancyInspectionsView(repository: inspections)
+                        }
+                    }
                     if model.showsSearchProgress {
                         HStack(spacing: 10) {
                             ProgressView()

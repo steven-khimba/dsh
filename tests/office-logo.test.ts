@@ -24,7 +24,7 @@ describe('office logo', () => {
     const { env, db } = await environment();
     env.WORKSPACE_ROUTING = 'shared';
     mockImages(env);
-    db.raw.exec("INSERT INTO memberships VALUES ('org-a','bob','member','active')");
+  db.raw.exec("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES ('org-a','bob','member','active')");
 
     const save = await app.fetch(upload(), env);
     expect(save.status).toBe(200);

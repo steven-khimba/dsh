@@ -82,8 +82,12 @@ export async function encodeSignedReport(file: File) {
 }
 
 export function downloadSignedReport(filename: string, base64: string) {
+  downloadRegisterFile(filename, base64, "application/pdf");
+}
+
+export function downloadRegisterFile(filename: string, base64: string, contentType = "application/octet-stream") {
   const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+  const url = URL.createObjectURL(new Blob([bytes], { type: contentType }));
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = filename;

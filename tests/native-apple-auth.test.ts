@@ -543,7 +543,7 @@ describe('Apple-fresh proof for sensitive native account operations', () => {
     const f = await fixture();
     f.db.raw.prepare('INSERT INTO users(id,email,name,created_at) VALUES(?,?,?,?)')
       .run('charlie', 'charlie@example.com', 'Charlie', now());
-    f.db.raw.prepare("INSERT INTO memberships VALUES('org-a','charlie','member','active')").run();
+    f.db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-a','charlie','member','active')").run();
     const credentials = await issueNativeSession(f.env, 'alice');
     const post = (path: string, body: unknown) => app.fetch(new Request(`${f.env.APP_ORIGIN}/api/mobile/v1${path}`, {
       method: 'POST', headers: {

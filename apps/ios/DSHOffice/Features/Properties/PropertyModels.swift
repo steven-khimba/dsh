@@ -147,9 +147,10 @@ protocol PropertyServing: Sendable {
 }
 
 actor LivePropertyRepository: PropertyServing {
-    private let api: APIClient
-    private let tokens: any AccessTokenProviding
-    private let organisationId: String
+    let api: APIClient
+    let tokens: any AccessTokenProviding
+    let organisationId: String
+    let inspectionPhotoStore: InspectionPhotoStore?
     private let workspaceId: String
     private let baseURL: URL
     private let uploadTransport: any HTTPTransport
@@ -160,7 +161,8 @@ actor LivePropertyRepository: PropertyServing {
         organisationId: String,
         workspaceId: String,
         baseURL: URL,
-        uploadTransport: any HTTPTransport = URLSessionHTTPTransport()
+        uploadTransport: any HTTPTransport = URLSessionHTTPTransport(),
+        inspectionPhotoStore: InspectionPhotoStore? = nil
     ) {
         self.api = api
         self.tokens = tokens
@@ -168,6 +170,7 @@ actor LivePropertyRepository: PropertyServing {
         self.workspaceId = workspaceId
         self.baseURL = baseURL
         self.uploadTransport = uploadTransport
+        self.inspectionPhotoStore = inspectionPhotoStore
     }
 
     func list(query: String, after: String?) async throws -> PropertyPageResult {

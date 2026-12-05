@@ -1,11 +1,11 @@
 import { accountLaunchDestination, accountLaunchSection } from './account-launch.js';
-import { websiteCataloguePaths, websiteIntakePath, websitePublicSitePath } from './crm-website-intake.js';
+import { buyerEvidenceWebsitePath, consumerPortalWebsitePaths, websiteCataloguePaths, websiteIntakePath, websitePublicSitePath } from './crm-website-intake.js';
 import type { Env } from './types.js';
 
 const estateWelcomeImage = '/images/estate-welcome.webp';
 const sharedAccountPaths = [
   '/health', '/auth', '/connections', '/office-panel', '/account', '/api/mobile/v1', '/ios/open',
-  websiteIntakePath, ...websiteCataloguePaths,
+  websiteIntakePath, buyerEvidenceWebsitePath, ...consumerPortalWebsitePaths, ...websiteCataloguePaths,
   // The build owns hashed modules under one reserved namespace.
   '/office-assets', '/appearance.js', '/paper-tokens.css', '/office-theme.css',
   '/images', '/crm-brochure-fonts',

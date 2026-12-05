@@ -642,7 +642,7 @@ describe('estate agency workspace',()=>{
   it('replays only the same actor and complete brand edit for a new idempotency snapshot',async()=>{
     const {env,db}=await environment();await enableDirect(db);const ts=now(),enqueue=vi.fn(),specification=brandSpec();
     db.raw.prepare('INSERT INTO users VALUES(?,?,?,?)').run('charlie','charlie@example.com','Charlie',ts);
-    db.raw.prepare("INSERT INTO memberships VALUES('org-a','charlie','admin','active')").run();
+    db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-a','charlie','admin','active')").run();
     db.raw.prepare('INSERT INTO sessions(token_hash,user_id,organisation_id,expires_at,created_at) VALUES(?,?,?,?,?)').run(await hash('charlie'),'charlie','org-a',ts+3600,ts);
     db.raw.prepare("INSERT INTO estate_brand_versions(id,organisation_id,version,status,created_by,created_at) VALUES('b1','org-a',1,'active','alice',?)").run(ts);
     (env as any).ESTATE_JOBS={getByName:vi.fn(()=>({enqueue}))};

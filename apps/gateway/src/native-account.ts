@@ -361,7 +361,8 @@ nativeAccount.post('/account/ownership-transfer', async c => {
         ) AND EXISTS(
           SELECT 1 FROM oauth_states WHERE state_hash=? AND purpose=? AND session_hash=? AND payload=? AND expires_at>?
         )
-      ) UPDATE memberships SET role=CASE WHEN user_id=? THEN 'owner' ELSE 'admin' END
+      ) UPDATE memberships SET role=CASE WHEN user_id=? THEN 'owner' ELSE 'admin' END,
+        access_generation=access_generation+1
       WHERE organisation_id=? AND status='active' AND user_id IN (?,?)
         AND EXISTS(SELECT 1 FROM eligible) RETURNING user_id,role`)
       .bind(input.organisationId, input.organisationId, principal.userId,

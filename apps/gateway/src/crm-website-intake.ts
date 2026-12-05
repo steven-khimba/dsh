@@ -1,6 +1,8 @@
+import type { Hono } from 'hono';
 import { z } from 'zod';
 import { forwardedCrmHeaders } from './crm-forwarding.js';
 import { boundedBody } from './security.js';
+import type { AppBindings } from './types.js';
 
 const maxWebsiteRequestBytes = 64 * 1024;
 const maxWebsiteMediaBytes = 20 * 1024 * 1024;
@@ -18,6 +20,20 @@ function upstreamSignal(request: Request): AbortSignal {
 }
 
 export const websiteIntakePath = '/crm/v1/intake/website';
+export const buyerEvidenceWebsitePath = '/crm/v1/website/buyer-evidence';
+export const buyerEvidenceFilePath = '/crm/v1/website/buyer-evidence/file';
+export const consumerPortalWebsitePaths = new Set([
+  '/crm/v1/website/landlord-statements', '/crm/v1/website/tenant-account', '/crm/v1/website/consumer-access',
+]);
+
+export function registerWebsitePortalRoutes(app: Hono<AppBindings>): void {
+  for (const path of [buyerEvidenceWebsitePath, buyerEvidenceFilePath]) {
+    app.all(path, c => forwardBuyerEvidenceWebsite(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
+  }
+  for (const path of consumerPortalWebsitePaths) {
+    app.all(path, c => forwardConsumerPortalWebsite(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
+  }
+}
 export const websitePublicSitePath = '/website/v1/public/site';
 const websiteCatalogueSitePath = '/crm/v1/website/catalogue/site';
 export const websiteCataloguePaths = new Set([
@@ -181,6 +197,77 @@ export async function forwardWebsiteIntake(request: Request, crm?: CrmBinding): 
   } catch {
     return error('Website intake is temporarily unavailable.', 503);
   }
+}
+
+export async function forwardBuyerEvidenceWebsite(request: Request, crm?: CrmBinding): Promise<Response> {
+  const url = new URL(request.url);
+  const file = url.pathname === buyerEvidenceFilePath;
+  if ((!file && url.pathname !== buyerEvidenceWebsitePath) || url.search || request.method !== 'POST') {
+    return error('Buyer evidence route not found.', 404);
+  }
+  const credentials = websiteCredentials(request);
+  if (!credentials) return error('Website credentials are required.', 403);
+  const contentType = file ? 'application/pdf' : 'application/json';
+  if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== contentType) {
+    return error(file ? 'Buyer uploads must be PDFs.' : 'Buyer evidence requests must use JSON.', 415);
+  }
+  if (!crm) return error('Buyer evidence is temporarily unavailable.', 503);
+  const headers = websiteHeaders(request, credentials);
+  headers.set('content-type', contentType);
+  let body: BodyInit;
+  if (file) {
+    const assertion = request.headers.get('x-crm-buyer-assertion') ?? '';
+    const signature = request.headers.get('x-crm-buyer-signature') ?? '';
+    const maximum = 10 * 1024 * 1024;
+    if (!assertion || assertion.length > 2048 || !/^[a-f0-9]{64}$/u.test(signature)) return error('Invalid buyer assertion.', 403);
+    if (!request.body || Number(request.headers.get('content-length')) > maximum) return error('Buyer upload is too large.', 413);
+    headers.set('x-crm-buyer-assertion', assertion);
+    headers.set('x-crm-buyer-signature', signature);
+    let bytes = 0;
+    body = request.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        if (bytes > maximum) controller.error(new RangeError('Buyer upload exceeded its limit.'));
+        else controller.enqueue(chunk);
+      },
+    }));
+  } else {
+    const bounded = await boundedRequestBody(request);
+    if (bounded instanceof Response) return bounded;
+    body = bounded.buffer as ArrayBuffer;
+  }
+  try {
+    const response = await crm.fetch(new Request(`https://crm.internal${url.pathname}`, {
+      method: 'POST', headers, body, signal: upstreamSignal(request), redirect: 'manual',
+      ...(file ? { duplex: 'half' as const } : {}),
+    }));
+    return await uncached(response);
+  } catch {
+    return error('Buyer evidence is temporarily unavailable.', 503);
+  }
+}
+
+export async function forwardConsumerPortalWebsite(request: Request, crm?: CrmBinding): Promise<Response> {
+  const url = new URL(request.url);
+  if (!consumerPortalWebsitePaths.has(url.pathname) || url.search || request.method !== 'POST') {
+    return error('Website account route not found.', 404);
+  }
+  const credentials = websiteCredentials(request);
+  if (!credentials) return error('Website credentials are required.', 403);
+  if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+    return error('Website account requests must use JSON.', 415);
+  }
+  if (!crm) return error('Website account access is temporarily unavailable.', 503);
+  let body: Uint8Array;
+  try { body = await boundedBody(request, 8_192); }
+  catch { return error('Website account request is too large.', 413); }
+  const headers = websiteHeaders(request, credentials);
+  headers.set('content-type', 'application/json');
+  try {
+    return await uncached(await crm.fetch(new Request(`https://crm.internal${url.pathname}`, {
+      method: 'POST', headers, body: body.buffer as ArrayBuffer, signal: upstreamSignal(request), redirect: 'manual',
+    })));
+  } catch { return error('Website account access is temporarily unavailable.', 503); }
 }
 
 /** Forward a bounded public-catalogue operation from an agency website backend. */

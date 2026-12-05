@@ -8,6 +8,7 @@ import { usePanelActive } from '../../adapters/panel-activity.js';
 import { errorMessage } from '../../shared/Status.js';
 import { encodeEntityRouteSegment } from '../../contracts/entity-route.js';
 import { TodoSummary } from './TodoSummary.js';
+import { TenancyAttention } from './TenancyAttention.js';
 import { GhostIconButton, GhostIconLink } from '../../shared/GhostIconButton.js';
 import { VisibilityBadge } from '../../shared/VisibilityBadge.js';
 import './today.css';
@@ -235,7 +236,13 @@ export function TodayPage(props: FeatureProps) {
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 
   return <div ref={dashboard} className="today-dashboard"><header className="today-welcome"><div><p className="today-welcome__date">{date}{organisation?.name ? ` · ${organisation.name}` : ''}</p><h1>Today</h1><p>{greeting}{firstName ? `, ${firstName}` : ''}. Here’s what’s happening in your workspace.</p></div><a href="#properties" onClick={event => { event.preventDefault(); props.onNavigate('#properties'); }}>Explore properties <span aria-hidden="true">→</span></a></header>
-    <div className="today-grid"><Section {...props} id="attention" refreshToken={refreshTokens.attention} /><div className="today-secondary"><TodoSummary {...props} /><Section {...props} id="schedule" refreshToken={refreshTokens.schedule} /><Section {...props} id="work" refreshToken={refreshTokens.work} /></div></div>
+    <div className="today-grid">
+      <div className="today-secondary">
+        <Section {...props} id="attention" refreshToken={refreshTokens.attention} />
+        {props.profile.crmScope === "full" ? <TenancyAttention {...props} refreshToken={refreshTokens.attention} /> : null}
+      </div>
+      <div className="today-secondary"><TodoSummary {...props} /><Section {...props} id="schedule" refreshToken={refreshTokens.schedule} /><Section {...props} id="work" refreshToken={refreshTokens.work} /></div>
+    </div>
   </div>;
 }
 

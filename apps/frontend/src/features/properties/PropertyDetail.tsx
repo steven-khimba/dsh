@@ -1,6 +1,6 @@
 import { PageHeader } from '../../shared/PageHeader.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   CatalogueProperty,
   PropertyClient,
@@ -9,6 +9,7 @@ import type {
   WorkCollection,
 } from "../../adapters/property-client.js";
 import { OfficeRequestError } from "../../adapters/office-client.js";
+import { createPeopleClient } from "../../adapters/people-client.js";
 import { ConfirmDialog, Dialog } from "../../shared/Dialog.js";
 import {
   canReviewPropertyMarketing,
@@ -27,6 +28,7 @@ import { PhotosPanel } from "./PhotosPanel.js";
 import { RelationshipsPanel } from "./RelationshipsPanel.js";
 import { HistoryPanel } from "./HistoryPanel.js";
 import { InstructionComposer } from "./InstructionComposer.js";
+import { MandatePanel } from "./MandatePanel.js";
 import { WorkCollectionPanel } from "./WorkCollectionPanel.js";
 import { Composer, LettingComposer, OfferComposer } from "./WorkComposers.js";
 import { ViewingComposer } from "./ViewingWorkflow.js";
@@ -141,7 +143,8 @@ export function PropertyDetail({
   onAccessLost,
 }: PropertyDetailProps) {
   const organisationRole = props.profile.organisations.find(item => item.id === route.organisationId)?.role;
-  const canPublishWebsite = props.profile.crmScope === "full"
+  const loadReviewStaff = useCallback((signal: AbortSignal) => createPeopleClient(props.client).staff(signal), [props.client]);
+  const canAdministerFullCrm = props.profile.crmScope === "full"
     && (organisationRole === "owner" || organisationRole === "admin");
   const [loaded, setLoaded] = useState<{
     readonly client: PropertyClient;
@@ -759,6 +762,12 @@ export function PropertyDetail({
           />
         ) : null
       ) : null}
+      {sectionAvailable && route.section === "documents" && validatedInstruction &&
+        (validatedInstruction.serviceType === "sale" || validatedInstruction.serviceType === "letting") ? (
+          <MandatePanel key={`${route.organisationId}:${validatedInstruction.id}:${String(validatedInstruction.revision)}`}
+            client={client} instruction={validatedInstruction} readOnly={Boolean(property.archivedAt)}
+            canAttach={canAdministerFullCrm} />
+        ) : null}
       {activeCollections.length ? <div className="property-work-collections">
         {activeCollections.map(([collection, heading]) => (
           <WorkCollectionPanel
@@ -771,7 +780,9 @@ export function PropertyDetail({
             collection={collection}
             heading={heading}
             onSaved={refreshData}
-            canPublishWebsite={canPublishWebsite}
+            canPublishWebsite={canAdministerFullCrm}
+            canPreviewRent={canAdministerFullCrm}
+            loadReviewStaff={loadReviewStaff}
             {...props.onAddTodo ? { onAddTodo: props.onAddTodo } : {}}
           />
         ))}

@@ -8,6 +8,7 @@ import { Status } from "./internal.js";
 import { ProspectDetail, ProspectDirectory, ProspectForm, prospectSubject, prospectView } from "./ProspectRegister.js";
 import { type RegisterProps, ValuationDetail, ValuationDirectory, ValuationForm, valuationSubject } from "./ValuationRegister.js";
 import { RegisterLink, RegisterNavigation, useRegisterResource } from "./register-controls.js";
+import { TenancyRegister } from "./TenancyRegister.js";
 import type { PropertiesPageProps } from "./types.js";
 import "./property-register.css";
 
@@ -38,7 +39,7 @@ export function PropertyRegisters({ props, location, propertyClient, organisatio
   const readPrefill = useCallback(async (signal: AbortSignal) => token ? await loadValuationEnquiryPrefill(office, token, signal) : undefined, [office, token]);
   const prefill = useRegisterResource(readPrefill);
   const isProspect = location.register === "prospects";
-  const title = isProspect ? "Prospects" : "Valuations";
+  const title = location.register === "tenancies" ? "Tenancies" : isProspect ? "Prospects" : "Valuations";
   const directory = `#properties/${location.register}`;
   const done = (id: string) => { props.onNavigate(registerRecordHash(location.register, organisationId, id)); };
   if (location.organisationId && location.organisationId !== organisationId)
@@ -47,6 +48,9 @@ export function PropertyRegisters({ props, location, propertyClient, organisatio
       <Status message="This link belongs to another organisation." error />
       <RegisterLink href={directory} navigate={props.onNavigate}>Open {title.toLowerCase()}</RegisterLink>
     </section>;
+  if (location.register === "tenancies") return <TenancyRegister
+    operation={register.operation} organisationId={organisationId} navigate={props.onNavigate}
+    administrator={register.administrator} userId={register.userId} recordId={location.recordId} staff={register.staff} propertyClient={propertyClient} />;
   if (location.create || location.recordId) return <section className="property-register">
     <RegisterLink href={directory} navigate={props.onNavigate}>Back to {title.toLowerCase()}</RegisterLink>
     {location.create ? <>

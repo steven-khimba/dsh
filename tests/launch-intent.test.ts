@@ -277,7 +277,7 @@ describe('office launch destinations', () => {
     const { env, db, stub } = await environment();
     const input = { intent: 'account', section: 'people', destination: '#people/org-b/person-1' };
     expect((await app.fetch(accountRequest('/api/workspace/launch', 'POST', input), env)).status).toBe(403);
-    db.raw.prepare('INSERT INTO memberships VALUES(?,?,?,?)').run('org-b', 'alice', 'member', 'active');
+    db.raw.prepare('INSERT INTO memberships(organisation_id,user_id,role,status) VALUES(?,?,?,?)').run('org-b', 'alice', 'member', 'active');
     expect((await app.fetch(accountRequest('/api/workspace/launch', 'POST', input), env)).status).toBe(403);
     expect(stub.initialise).not.toHaveBeenCalled();
     expect(stub.launch).not.toHaveBeenCalled();
@@ -286,7 +286,7 @@ describe('office launch destinations', () => {
     const { env, db } = await environment();
     const time = now();
     db.raw.prepare('INSERT INTO organisations VALUES(?,?,?,?,NULL)').run('org:one', 'Encoded agency', 2, time);
-    db.raw.prepare('INSERT INTO memberships VALUES(?,?,?,?)').run('org:one', 'alice', 'owner', 'active');
+    db.raw.prepare('INSERT INTO memberships(organisation_id,user_id,role,status) VALUES(?,?,?,?)').run('org:one', 'alice', 'owner', 'active');
     db.raw.prepare("UPDATE sessions SET organisation_id='org:one' WHERE user_id='alice'").run();
     db.raw.prepare('INSERT INTO estate_settings(organisation_id,enabled,enabled_at,enabled_by) VALUES(?,1,?,?)')
       .run('org:one', time, 'alice');

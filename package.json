@@ -40,6 +40,7 @@
     "db:local": "node scripts/run.mjs wrangler d1 execute dsh-office --local --file db/schema.sql --config wrangler.jsonc",
     "db:upgrade:campaign-version-scope": "node scripts/upgrade-estate-campaign-version-scope.mjs production",
     "db:upgrade:agency-email-addresses": "node scripts/upgrade-agency-email-addresses.mjs",
+    "db:upgrade:membership-access-generation": "node scripts/upgrade-membership-access-generation.mjs",
     "db:upgrade:valuation-learning": "node scripts/upgrade-valuation-learning.mjs",
     "db:upgrade:brochure-table-names": "node scripts/upgrade-dsh-brochure-table-names.mjs",
     "db:upgrade:estate-query-indexes": "node scripts/upgrade-estate-query-indexes.mjs",

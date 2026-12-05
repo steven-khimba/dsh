@@ -162,6 +162,8 @@ export interface PrivacyReceipt {
 }
 
 export interface PeopleClient {
+  reviewPortalEmail(input: { readonly personId: string; readonly expectedRevision: number; readonly email: string;
+    readonly decision: 'confirmed' | 'disputed'; readonly reason: string }, idempotencyKey: string): Promise<PartyRecord>;
   list(kind: PartyKind, input: { readonly query?: string; readonly archivedOnly?: boolean; readonly after?: string; readonly limit: number }, signal?: AbortSignal): Promise<DirectoryPage>;
   detail(id: string, signal?: AbortSignal): Promise<PartyDetail>;
   prefetchDetail(id: string): void;
@@ -490,6 +492,7 @@ export function createPeopleClient(client: OfficeClient): PeopleClient {
       return Array.isArray(result) ? result.map(value => parseParty(value)) : [];
     },
     save: async (kind, input, key, signal) => await write(async () => parseParty(await operation(client, `${kind}.${input.id === undefined ? 'create' : 'update'}`, { ...input }, key, signal), true)),
+    reviewPortalEmail: async (input, key) => await write(async () => parseParty(await operation(client, 'people.contact.email.review', input, key), true)),
     archivePerson: async (id, expectedRevision, key, signal) => await write(async () => parseParty(await operation(client, 'person.archive', { id, expectedRevision }, key, signal), true)),
     async staff(signal) {
       const response = object(await client.request<unknown>('/api/crm/staff', signal === undefined ? {} : { signal }));

@@ -32,6 +32,10 @@
 		3078559BAC541AAEE47E8228 /* LiveVoiceCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89B186C24E54F9219C28C8EE /* LiveVoiceCapture.swift */; };
 		3152203C479807073AA79EB2 /* ConversationDeletionJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 523807D705F81C0289ED24FF /* ConversationDeletionJournal.swift */; };
 		326E06D7E05F3B1B89728CD9 /* PropertiesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FA24BD197A51BAF8CFE49FB /* PropertiesView.swift */; };
+		33C554776EAE4AB7862C725D /* TenancyInspectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92DB5C8E42DD440FB405AC8F /* TenancyInspectionsView.swift */; };
+		33C554776EAE4AB7862C7261 /* InspectionPhotoStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92DB5C8E42DD440FB405AC91 /* InspectionPhotoStore.swift */; };
+		33C554776EAE4AB7862C7262 /* InspectionPhotosView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92DB5C8E42DD440FB405AC92 /* InspectionPhotosView.swift */; };
+		33C554776EAE4AB7862C7263 /* InspectionPhotoCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92DB5C8E42DD440FB405AC93 /* InspectionPhotoCapture.swift */; };
 		33C0E74A6C0408D5BFD3587A /* TodoModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BD8C09BF2BA35D599924C12 /* TodoModels.swift */; };
 		356698ED6E98961BADC61BD6 /* ConversationForkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7544E55950CD43B7046162C7 /* ConversationForkTests.swift */; };
 		35BA92082C200C5CBAEB9714 /* PeopleModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EDA75F5B14CF4CBB9261E86 /* PeopleModels.swift */; };
@@ -236,6 +240,10 @@
 		2D22B1C4347D9F62942E026A /* DSHOfficeWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = DSHOfficeWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		2F697807B28A5DA268F0EC21 /* EmailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmailView.swift; sourceTree = "<group>"; };
 		2FA24BD197A51BAF8CFE49FB /* PropertiesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PropertiesView.swift; sourceTree = "<group>"; };
+		92DB5C8E42DD440FB405AC8F /* TenancyInspectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TenancyInspectionsView.swift; sourceTree = "<group>"; };
+		92DB5C8E42DD440FB405AC91 /* InspectionPhotoStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectionPhotoStore.swift; sourceTree = "<group>"; };
+		92DB5C8E42DD440FB405AC92 /* InspectionPhotosView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectionPhotosView.swift; sourceTree = "<group>"; };
+		92DB5C8E42DD440FB405AC93 /* InspectionPhotoCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectionPhotoCapture.swift; sourceTree = "<group>"; };
 		300B0E0935ACEB63EDD328A5 /* TodoRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodoRepository.swift; sourceTree = "<group>"; };
 		315EB62AF58A912BD2D945F7 /* ValuationActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ValuationActivityAttributes.swift; sourceTree = "<group>"; };
 		32505A00E1FE7584943E8146 /* FixtureTodoRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureTodoRepository.swift; sourceTree = "<group>"; };
@@ -708,6 +716,10 @@
 			isa = PBXGroup;
 			children = (
 				2FA24BD197A51BAF8CFE49FB /* PropertiesView.swift */,
+				92DB5C8E42DD440FB405AC8F /* TenancyInspectionsView.swift */,
+				92DB5C8E42DD440FB405AC91 /* InspectionPhotoStore.swift */,
+				92DB5C8E42DD440FB405AC92 /* InspectionPhotosView.swift */,
+				92DB5C8E42DD440FB405AC93 /* InspectionPhotoCapture.swift */,
 				D2CF3913A96BDA849007FEF6 /* PropertyConversationCreation.swift */,
 				603A4731A3EBC46F52194E9C /* PropertyModels.swift */,
 				458A8A46A67EDD83939835FE /* PropertyPhotoView.swift */,
@@ -1072,6 +1084,10 @@
 				68B3608BF9841502BCF85C11 /* PeopleView.swift in Sources */,
 				D4AE9E2CA612DE70B5F0F303 /* PlaceholderDirectoryView.swift in Sources */,
 				326E06D7E05F3B1B89728CD9 /* PropertiesView.swift in Sources */,
+				33C554776EAE4AB7862C725D /* TenancyInspectionsView.swift in Sources */,
+				33C554776EAE4AB7862C7261 /* InspectionPhotoStore.swift in Sources */,
+				33C554776EAE4AB7862C7262 /* InspectionPhotosView.swift in Sources */,
+				33C554776EAE4AB7862C7263 /* InspectionPhotoCapture.swift in Sources */,
 				DDBB4E5B3E2307049E123B30 /* PropertyConversationCreation.swift in Sources */,
 				20210878C5D7FD2696F55B56 /* PropertyModels.swift in Sources */,
 				4502B37DEA7A4C9C39C2D52F /* PropertyPhotoView.swift in Sources */,

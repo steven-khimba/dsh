@@ -62,7 +62,6 @@ export const crmToolManifest = [
   { operation: 'ledger.matter.add', tool: 'crm_ledger_matter_add', description: 'Create a fixed client matter for supporting-ledger allocation.' },
   { operation: 'ledger.activate', tool: 'crm_ledger_activate', description: 'Prepare or activate supporting accounting only when every verified opening balance is zero.' },
   { operation: 'ledger.statement.import', tool: 'crm_ledger_statement_import', description: 'Import extracted statement rows for mandatory review. Importing never posts money.' },
-  { operation: 'ledger.statement.review_queue', tool: 'crm_ledger_review_queue', description: 'Read supporting statement review status and outstanding source rows. A human must review the evidence.' },
   { operation: 'ledger.statement.extraction_status', tool: 'crm_ledger_extraction_status', description: 'Read reviewed-generic statement extraction job status without exposing source document content.' },
   { operation: 'ledger.statement.review', tool: 'crm_ledger_statement_review', description: 'Approve or reject reviewed source rows and preserve extraction provenance.' },
   { operation: 'ledger.receipt.post', tool: 'crm_ledger_receipt_post', description: 'Post a reviewed receipt only when the deterministic single-matter match remains unambiguous.' },

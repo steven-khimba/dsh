@@ -1,6 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const port = 4387;
+const chromiumChannel = process.env["PLAYWRIGHT_CHROMIUM_CHANNEL"];
 
 export default defineConfig({
   testDir: './tests/frontend-browser',
@@ -14,7 +15,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'chromium', use: { ...devices['Desktop Chrome'], ...(chromiumChannel ? { channel: chromiumChannel } : {}) } },
     { name: 'webkit', use: { ...devices['Desktop Safari'] } },
     { name: 'iphone', testMatch: /(?:email|people|staff|properties|calendar|live-voice)\.spec\.ts/u, use: { ...devices['iPhone 13'] } },
   ],

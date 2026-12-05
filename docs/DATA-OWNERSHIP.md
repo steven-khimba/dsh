@@ -312,6 +312,176 @@ to CRM. The plugin calls CRM with the signed-in or persisted job actor and fails
 closed if CRM cannot authorise or serve the request. It has no local master or
 stale-data fallback. People already follows this boundary.
 
+Engagement mandates and managed lettings belong to the agency's CRM. Mandates
+reference CRM parties and instructions and retain the evidence of what was
+issued and signed. A tenancy or service-charge calculation is derived from
+authorised contractual terms. It cannot change property facts, create a bank
+receipt or grant portal access. CRM's supporting ledger owns cash postings and
+allocations. The agency's accounting system remains the official books.
+An unresolved incoming client credit retains its original bank journal while
+staff establish entitlement. A confirmed rent allocation reclassifies the
+liability against that same credit. An eligible rent-only correction preserves
+the allocation history through linked reversal and replacement journals in one
+transaction. The bank credit, bank link and cash balance stay intact.
+After evidenced checkout, staff may match a full protected-deposit refund to
+one approved external bank debit and the reviewed proof of payment to the
+entitled tenant. The refund releases only the original protected liability.
+Unresolved disputes and partial or shared entitlements require a separate
+review.
+Commercial service-charge budgets and year-end schedules use the existing
+versioned CRM record store. Each covers one building and accounting period and
+references CRM units and tenancy revisions. The agency supplies the approved
+basis, liability dates and official-books entries. Two staff members prepare
+and freeze the allocations. Each demand references the approved schedule
+revision, accounting reference and exact tenant liability. A year-end
+correction retains the preceding schedule and demand and records each changed
+allocation as a debit or credit for the difference. Commercial charge records
+have no power to post a cash entry or change the official books.
+
+The commercial lease diary remains tied to one managed tenancy and its reviewed
+letting revision. Staff record reviewed contractual dates and notice windows,
+stepped and rent-free periods, assignment and variation effective dates, and
+responsibilities for insurance, rates, repairs and VAT. Unresolved clauses go
+for manual review. For the initial Commercial Leases
+Register return, the diary uses the evidenced date the tenant or their
+representative received the Revenue stamp certificate. It tracks the 30-calendar
+day default in section 88(1) and (6), and records filing and acknowledgement
+dates separately from certificate receipt. Only the exact restricted CRM
+document revisions are linked. The diary does not submit returns or calculate
+separate rent-review or cessation return dates.
+[Section 88](https://revisedacts.lawreform.ie/eli/2011/act/40/section/88/revised/en/html)
+[PSRA guidance](https://www.psr.ie/wp-content/uploads/2021/09/Commercial-Leases-Fact-Sheet.pdf)
+Released landlord statement versions are immutable derived CRM documents owned
+by the existing client matter. Each version freezes its exact completed bank
+reconciliation, opening source, rent-charge revisions and typed allocation
+references. A correction links to the prior document and never overwrites it.
+Website access starts with a separate staff invitation for one exact released
+document version and digest, tenancy revision, open client matter, current sole
+landlord and registered agency site. The website owns the verified account and
+live session. CRM holds immutable invitation and account-claim records in the
+existing recovery bucket under the agency and site, with a fifteen-minute claim
+window and thirty-day grant. Each view checks the current sole landlord and
+statements are superseded through their linked corrections. The website receives
+a limited statement projection. The statement workflow requires typed ledger
+entries for supported fees, VAT, withholding, deposits and distributions.
+Staff repair and inspection cases live in the existing versioned CRM record
+store against one managed tenancy. Their due dates, appointment dates and
+outcomes form the internal tenancy diary. Staff notes and closure evidence
+stay within CRM.
+Tenant portal grants belong to CRM and use the website's live site session,
+one direct tenant and one current tenancy. CRM shows recorded rent charges
+and only the tenant's own repair reports. Recording the end of occupation
+persists a durable tenant-access revocation outside the restored CRM store.
+Repair quotes and written landlord spending authorisations are immutable CRM
+records on that case. They pin the reviewed PDFs, contractor and landlord
+contact revisions, and the active signed repairs mandate. Authorisation
+identifies one quote, amount ceiling and validity period. Recording it creates
+no order, contractor message, invoice or ledger posting.
+Check-in inventories and renewal and check-out evidence reminders use the
+existing versioned CRM records on the tenancy and reviewed letting. The
+inventory preserves item condition and its source PDF. Staff set reminder
+dates and close them with reviewed evidence or a cancellation note. Due
+reminders appear in Today for agency administrators. This workflow records
+evidence and leaves lease terms, occupation and cash to their own workflows.
+Reviewed effective-dated changes pin an exact source PDF and tenancy revision.
+They retain signed variation and renewal terms, non-contractual occupier events,
+and share percentages for the existing named landlords. Reviewed signed rent changes
+apply from an exact rent-period boundary. Generated charges link to the applicable
+change revision. An ambiguous date, a change within a period or a conflict with an
+already recorded charge requires manual review before the schedule can extend.
+
+Residential RTB notice packs reuse the exact CRM letting and saved tenant
+receipt deadline. They preserve the reviewed served notice PDF and the rule
+version. An administrator can record one external submission and acknowledgement,
+with separately checked submission, RTB receipt and acknowledgement dates.
+The workflow covers already-served rent review and termination notices. It
+keeps notice grounds, landlord classification and exemption review with the
+external preparation process. DSH records the filing evidence and copy timing.
+
+Financial closure is a separate, immutable CRM review for an ended,
+agency-managed Irish residential tenancy. It binds the recorded end of
+occupation to the current ledger revision, the rent periods covered and the
+reconciliation references. A closure preserves the shared client matter,
+tenancy history and externally evidenced bank return workflows. Arrangements
+whose balances or scope cannot be proven from the ledger require reconciliation
+in the official books. This includes imported opening receivables and recorded
+repair invoices without a linked settlement workflow.
+The history leaves contractual party changes to the signed handover and portal
+revocation workflows. It does not update cash balances or portal grants.
+Reviewed final repair invoices pin the authorised quote, supplier, document,
+invoice reference and gross/VAT amounts. They do not create a cash posting.
+The iPhone field view reads assigned inspections through the staff session and
+current membership generation. It records the inspector's checklist on the
+same case revision. CRM retains the outcome and restricts access to the
+assignment. Inspection photos are restricted CRM documents attached to the
+assigned case. The CRM checks the inspector and membership generation before
+upload, listing or download. The iPhone retains only an unconfirmed photo in
+file-protected, backup-excluded storage for explicit retry. The saved photo
+stays in CRM and the app clears the pending copy after confirmation.
+Residential notice deadline drafts pin the managed-tenancy revision, the
+reviewed letting correspondence and the applicable rule version. They reuse
+CRM's versioned record store. The staff register returns the calculation and
+keeps individual receipt references inside CRM. CRM includes the draft
+outcome in subject export and removes affected drafts during authorised
+erasure and recovery replay.
+The registration diary binds the recorded RTB cycle to the same tenancy.
+Staff record the deadline checked in the RTB account, the filing date and the
+separate date that the reviewed confirmation arrived. This workflow records
+external filings in the CRM and includes their references in subject export.
+The recorded end of physical occupation is a separate CRM evidence record
+against the same tenancy. It ends the scope of new visits and future rent
+periods without changing the existing tenancy revision or closing the ledger.
+Historical charges and client-money entries remain attached to their original
+matter and tenancy.
+Deposit disputes and externally evidenced outcomes use the same tenancy
+identity and separate reviewed correspondence. The dispute records the
+entitlement determined for the disputed portion. The supporting ledger
+retains the separate protected deposit and controls any actual movement.
+Residential rent review drafts pin market comparables, the reviewed rent
+history, and the RTB calculator evidence where the standard review applies.
+An unresolved exemption or special tenancy remains a draft for manual review.
+The draft is separate from contractual rent and the recorded delivery of a
+notice. [RTB rent review guide](https://rtb.ie/renting/guide-to-rent-review-notices/)
+
+Buyer evidence and its review belong to CRM's restricted document and
+compliance workflows. A staff evidence request uses the existing versioned CRM
+record store and binds one buyer and one purchase requirement or offer.
+Receipt references an exact restricted document version. Request completion
+records collection only. An assigned reviewer records a purpose-specific
+decision against every exact evidence version on that request. Staff see the
+operational outcome and next review date. The website checklist omits review
+decisions and the staff view omits restricted document references. CRM
+includes request metadata in subject exports and removes requests during
+authorised subject erasure, including when replaying privacy actions on recovery.
+The agency website owns the buyer account and live site session. CRM holds
+the binding for one existing evidence request, canonical person, case, site
+and verified account. Consumer routes receive only the scoped checklist.
+CRM records the agency administrator’s confirmation or dispute against the
+exact email on its existing People record. The website session establishes
+control of the account email. The portal requires both the current CRM contact
+review and the matching live website session. An invitation pins the exact
+contact review. CRM records revoked review IDs in its existing recovery bucket
+before changing confirmed access, so restoring older People records cannot
+renew the revoked grant.
+Joint buyer requests each identify one current direct member of the canonical
+buyer group. A shared recipient email or an account already bound to another
+person in that case cannot establish access.
+The existing CRM recovery bucket holds portal claim and revocation markers
+outside restored Durable Object state. Preserve these markers for as long
+as the corresponding request or account could be restored. Website account
+deletion on a CRM-configured website waits for durable account revocation in both
+the buyer and shared consumer portal prefixes, including while portal display is
+disabled. Sites with prior portal grants keep
+`WEBSITE_CONSUMER_PORTAL_REVOCATION_REQUIRED` enabled if they remove gateway
+configuration. Deletion waits for confirmation during outages.
+The portal and its upload flow are opt-in in CRM and the website. CRM
+streams PDFs into a private quarantine prefix in its existing document
+bucket and records each upload lease and scan state in the owning request.
+The internet-disabled CRM processor checks the exact digest and scans the
+PDF before CRM creates a restricted document and records receipt. Expiry
+and reconciliation remove abandoned quarantine objects. DSH and the agency
+website have no separate evidence store.
+
 Marketing owns agency branding, source materials, transcripts, private drafts,
 job state and generated artefacts. These records carry an agency-scoped CRM
 property ID and, when derived from facts, the source CRM revision. They are not

@@ -49,6 +49,7 @@ const CalendarPage = timedFeature('calendar', async () => (await import('../feat
 const TodoPage = timedFeature('todo', async () => (await import('../features/todo/index.js')).TodoPage);
 const SettingsPage = timedFeature('settings', async () => (await import('../features/settings/index.js')).SettingsPage);
 const PeoplePage = timedFeature('people', async () => (await import('../features/people/index.js')).PeoplePage);
+const PurchasingMandates = timedFeature('people', async () => (await import('./PurchasingMandates.js')).PurchasingMandates, 'people-mandates');
 const PropertiesPage = timedFeature('properties', async () => (await import('../features/properties/index.js')).PropertiesPage);
 const WebsitePage = timedFeature('website', async () => (await import('../features/website/WebsitePage.js')).WebsitePage);
 const MarketingPage = timedFeature('properties', async () => (await import('../features/marketing/MarketingPage.js')).MarketingPage, 'properties-marketing');
@@ -313,7 +314,8 @@ function SignedInApp({ profile, host, reloadProfile, signOut, signingOut }: {
       case 'today': return <TodayPage {...props} />;
       case 'work': return <WorkPage {...props} filesOnly={route.hash === '#work/files'} />;
       case 'settings': return <SettingsPage {...props} onSignOut={signOut} signingOut={signingOut} />;
-      case 'people': return <PeoplePage {...props} />;
+      case 'people': return <PeoplePage {...props} renderPurchasingMandates={(record, administrator) => <PurchasingMandates
+        officeClient={client} organisationId={organisation.id} record={record} administrator={administrator} />} />;
       case 'website': return <WebsitePage {...props} />;
       case 'agency-brand': return <AgencyBrandPage {...props} />;
       case 'properties': return profile.crmScope

@@ -941,13 +941,20 @@ const nativeCrmReadOperations = new Set([
   'property.catalogue.list', 'property.catalogue.get', 'property.work.get', 'property.work.list', 'instruction.get',
   'person.directory.list', 'party.directory.list', 'party.detail.get', 'party.search', 'person.search',
   'person.consentEvidence.list', 'party.activity.list', 'relationship.listFor', 'role.badges', 'record.history',
+  'managed_tenancy.inspections.mine',
+  'managed_tenancy.inspections.photo.list', 'managed_tenancy.inspections.photo.content',
+]);
+const nativeCrmWriteOperations = new Set([
+  'managed_tenancy.inspections.submit', 'managed_tenancy.inspections.photo.upload',
 ]);
 
 export const nativeCrm = new Hono<AppBindings>();
 nativeCrm.get('/staff', async c => nativeOwnerResponse(await staffDirectory(c)));
 nativeCrm.post('/operations/:operation', async c => {
   const operation = c.req.param('operation');
-  if (!nativeCrmReadOperations.has(operation)) return nativeError(404, 'This operation is unavailable in the native API');
+  if (!nativeCrmReadOperations.has(operation) && !nativeCrmWriteOperations.has(operation)) {
+    return nativeError(404, 'This operation is unavailable in the native API');
+  }
   return nativeOwnerResponse(await crmAccountOperation(c, operation));
 });
 function actor(principal: Principal, requireActiveMembership = false) {
@@ -968,6 +975,8 @@ function accountResponse(upstream: Response, agencyId: string): Response {
   if (contentDisposition) headers.set('content-disposition', contentDisposition);
   if (retryAfter) headers.set('retry-after', retryAfter);
   headers.set('cache-control', 'no-store');
+  headers.set('x-content-type-options', 'nosniff');
+  headers.set('referrer-policy', 'no-referrer');
   headers.set('x-office-organisation', agencyId);
   return new Response(upstream.body, { status: upstream.status, headers });
 }

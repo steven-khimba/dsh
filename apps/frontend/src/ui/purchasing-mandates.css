@@ -1,0 +1,8 @@
+.people-purchasing-mandates > label { max-width: 20rem; }
+.people-purchasing-mandates summary { min-height: 36px; align-content: center; }
+.people-purchasing-mandates section { padding-block: 12px; border-top: 1px solid var(--line); }
+.people-purchasing-mandates form fieldset { display: grid; gap: 12px; min-width: 0; border: 0; padding: 8px 0; }
+.people-purchasing-mandates legend { font-weight: 650; }
+.people-purchasing-mandates label:has(> input[type="checkbox"]) { display: flex; align-items: flex-start; }
+.people-purchasing-mandates input[type="checkbox"] { min-height: auto; }
+.people-purchasing-mandates .property-status--error { color: light-dark(#9a281f, #ff9b91); }

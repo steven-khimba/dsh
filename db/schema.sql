@@ -26,6 +26,7 @@ CREATE TABLE memberships (
   user_id TEXT NOT NULL REFERENCES users(id),
   role TEXT NOT NULL CHECK(role IN ('owner','admin','member')),
   status TEXT NOT NULL DEFAULT 'active',
+  access_generation INTEGER NOT NULL DEFAULT 1 CHECK(access_generation > 0),
   PRIMARY KEY (organisation_id,user_id)
 );
 

@@ -99,7 +99,7 @@ describe('native device sessions', () => {
   it('requires a permitted organisation and can revoke only devices owned by the account', async () => {
     const f = await fixture();
     f.env.NATIVE_IOS_ORGANISATIONS = 'org-a, org-b';
-    f.db.raw.exec("INSERT INTO memberships VALUES('org-b','alice','member','active')");
+    f.db.raw.exec("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-b','alice','member','active')");
     const alice = await issueNativeSession(f.env, 'alice');
     const secondDevice = await issueNativeSession(f.env, 'alice');
     const bob = await issueNativeSession(f.env, 'bob');

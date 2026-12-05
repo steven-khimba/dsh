@@ -106,7 +106,7 @@ describe('website editor authorisation', () => {
 
   it('returns a chooser for a fresh multi-agency sign-in without probing every agency website', async () => {
     const { env, db } = await environment(); configure(env);
-    db.raw.prepare("INSERT INTO memberships VALUES('org-b','alice','owner','active')").run();
+    db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-b','alice','owner','active')").run();
     await expect(resolveWebsiteEditorOrganisation(env, 'alice')).resolves.toEqual({
       organisationId: null, error: 'choose_organisation',
     });

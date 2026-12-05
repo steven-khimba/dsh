@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
 import type { FeatureProps } from "../../contracts/application.js";
+import type { StaffMember } from "../../adapters/people-client.js";
 import { GhostIconButton } from "../../shared/GhostIconButton.js";
 import type {
   JsonRecord,
@@ -30,6 +31,9 @@ import {
   stringValue,
 } from "./internal.js";
 import { isPreviewableDocument, openDocumentPreview } from "../../shared/document-preview.js";
+import { BuyerEvidencePanel } from "./BuyerEvidencePanel.js";
+import { TenancyHandover } from "./TenancyHandover.js";
+import { RentSchedulePreview } from "./RentSchedulePreview.js";
 import { ViewingCalendarActions } from "./ViewingWorkflow.js";
 import {
   loadViewingCalendarOptions,
@@ -198,6 +202,8 @@ export function WorkCollectionPanel({
   heading,
   onSaved,
   canPublishWebsite = false,
+  canPreviewRent = false,
+  loadReviewStaff,
   onAddTodo,
 }: {
   readonly client: PropertyClient;
@@ -209,6 +215,8 @@ export function WorkCollectionPanel({
   readonly heading: string;
   readonly onSaved: () => void;
   readonly canPublishWebsite?: boolean;
+  readonly canPreviewRent?: boolean;
+  readonly loadReviewStaff?: (signal: AbortSignal) => Promise<readonly StaffMember[]>;
   readonly onAddTodo?: FeatureProps["onAddTodo"];
 }) {
   const [page, setPage] = useState<WorkPage>();
@@ -484,6 +492,11 @@ export function WorkCollectionPanel({
                 {record.kind === "viewing" && canPublishWebsite ? (
                   <ViewingPublicationActions client={client} record={record} onSaved={() => { load(); onSaved(); }} />
                 ) : null}
+                {record.kind === "offer" && instruction?.serviceType === "sale"
+                  && ["received", "communicated", "accepted"].includes(stringValue(record.data, "state")) ? (
+                  <BuyerEvidencePanel key={record.revision} client={client} record={record} administrator={canPreviewRent}
+                    {...loadReviewStaff ? { loadStaff: loadReviewStaff } : {}} />
+                ) : null}
                 {record.kind === "offer" && canMutate ? (
                   <OfferActions
                     client={client}
@@ -505,6 +518,12 @@ export function WorkCollectionPanel({
                       onSaved();
                     }}
                   />
+                ) : null}
+                {canPreviewRent && record.kind === "letting_transaction" && record.data["stage"] === "commenced" ? (
+                  <div key={record.revision}>
+                    <TenancyHandover client={client} record={record} />
+                    <RentSchedulePreview client={client} record={record} />
+                  </div>
                 ) : null}
                 {["sale_transaction", "letting_transaction"].includes(
                   record.kind,

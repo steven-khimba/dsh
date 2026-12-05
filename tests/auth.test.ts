@@ -66,7 +66,7 @@ async function fixture() {
   async function redeemAlice(setupMembership: () => void) {
     f.db.raw.prepare(`INSERT INTO login_identities(provider,issuer,subject,user_id,created_at)
       VALUES(?,?,?,?,?)`).run('google','https://accounts.google.com','alice-subject','alice',now());
-    f.db.raw.prepare("INSERT INTO memberships VALUES('org-a','bob','owner','active')").run();
+    f.db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-a','bob','owner','active')").run();
     setupMembership();
     const invitation=await invite('alice@example.com','member','bob');
     return finish(await start(invitation),{sub:'alice-subject',email:'alice@example.com'});
@@ -190,7 +190,7 @@ describe('Reagent Google sign-in',()=>{
     await f.finish(await f.start(await f.invite()));
     const user = f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()?.id;
     if (typeof user !== 'string') throw new Error('Expected the signed-in test account');
-    f.db.raw.prepare("INSERT INTO memberships VALUES('org-b',?,'member','active')").run(user);
+    f.db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-b',?,'member','active')").run(user);
     const { response } = await f.finish(await f.start(undefined, destination));
     expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}/account#${destination}`);
     const session = response.headers.get('set-cookie')!.match(/__Host-office_session=([^;]+)/)![1]!;
@@ -202,7 +202,7 @@ describe('Reagent Google sign-in',()=>{
     await f.finish(await f.start(await f.invite()));
     const user = f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()?.id;
     if (typeof user !== 'string') throw new Error('Expected the signed-in test account');
-    f.db.raw.prepare("INSERT INTO memberships VALUES('org-b',?,'member','active')").run(user);
+    f.db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-b',?,'member','active')").run(user);
     const destination = `work/conversation/${Buffer.from('org-b').toString('base64url')}/${Buffer.from('work/session-one').toString('base64url')}`;
     const { response } = await f.finish(await f.start(undefined, destination));
     expect(response.headers.get('location')).toBe(`${f.env.APP_ORIGIN}/account#${destination}`);
@@ -286,7 +286,7 @@ describe('Reagent Google sign-in',()=>{
     const f = await fixture();
     await f.finish(await f.start(await f.invite()));
     const user = f.db.raw.prepare("SELECT id FROM users WHERE email='new@example.com'").get()!.id!;
-    f.db.raw.prepare("INSERT INTO memberships VALUES('org-b',?,'member','active')").run(user);
+    f.db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-b',?,'member','active')").run(user);
     f.stub.prewarm.mockClear();
     vi.mocked(f.env.WORKSPACES.getByName).mockClear();
     const { response } = await f.finish(await f.start());
@@ -420,8 +420,8 @@ describe('Reagent Google sign-in',()=>{
     });
 
     expect(response.status).toBe(302);
-    expect(f.db.raw.prepare("SELECT role,status FROM memberships WHERE organisation_id='org-a' AND user_id='alice'").get())
-      .toEqual({role:'member',status:'active'});
+    expect(f.db.raw.prepare("SELECT role,status,access_generation FROM memberships WHERE organisation_id='org-a' AND user_id='alice'").get())
+      .toEqual({role:'member',status:'active',access_generation:2});
     expect(f.db.raw.prepare("SELECT id,created_at FROM workspaces WHERE organisation_id='org-a' AND user_id='alice'").all())
       .toEqual([{ id: workspaceId, created_at: 1 }]);
   });
@@ -457,6 +457,8 @@ describe('Reagent Google sign-in',()=>{
   it('removes local access and prevents a removed member from signing back in',async()=>{
     const f=await fixture();await f.finish(await f.start(await f.invite()));const row=f.db.raw.prepare('SELECT user_id FROM login_identities').get()!;
     expect((await app.fetch(accountRequest(`/api/members/${row.user_id}`,'DELETE'),f.env)).status).toBe(200);
+    expect(f.db.raw.prepare('SELECT status,access_generation FROM memberships WHERE user_id=?').get(row.user_id!))
+      .toEqual({ status: 'inactive', access_generation: 2 });
     expect(f.stub.stopWorkspace).toHaveBeenCalled();expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id=?').get(row.user_id!)?.n).toBe(0);
     expect((await f.finish(await f.start())).response.status).toBe(403);
   });

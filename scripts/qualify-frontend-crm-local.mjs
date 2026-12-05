@@ -19,7 +19,7 @@ function run(command, args) {
   });
 }
 
-await run(process.execPath, ["scripts/build-frontend.mjs"]);
+await run(process.execPath, ["scripts/build-packages.mjs"]);
 await run(process.execPath, [
   "scripts/run.mjs",
   "vitest",

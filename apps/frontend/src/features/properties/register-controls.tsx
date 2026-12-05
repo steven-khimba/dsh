@@ -19,7 +19,7 @@ export function RegisterLink({ href, navigate, children }: {
 }
 
 export function RegisterNavigation({ active, navigate }: {
-  readonly active: "directory" | "prospects" | "valuations";
+  readonly active: "directory" | "prospects" | "valuations" | "tenancies";
   readonly navigate: (href: string) => void;
 }) {
   return <nav className="property-register-nav" aria-label="Properties views">
@@ -27,6 +27,7 @@ export function RegisterNavigation({ active, navigate }: {
       ["directory", "#properties", "Directory"],
       ["prospects", "#properties/prospects", "Prospects"],
       ["valuations", "#properties/valuations", "Valuations"],
+      ["tenancies", "#properties/tenancies", "Tenancies"],
     ] as const).map(([id, href, label]) =>
       active === id
         ? <span key={id} aria-current="page">{label}</span>

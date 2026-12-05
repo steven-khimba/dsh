@@ -468,6 +468,255 @@ checks.
 8. Review account and native UI at 1440, 768 and 390 pixels, keyboard navigation, reconnect state, upload failures and empty states. Exercise files near the 50 MiB limit, including simultaneous uploads, against the actual Worker memory limit. Confirm wildcard TLS on workspace hosts and absence of browser console errors.
 9. Confirm idle containers stop, the account page does not start a container, and no logs contain prompts, message bodies, token values or document content.
 
+## Managed lettings opening position
+
+The supporting ledger uses the official books, verified bank-account opening
+balances and reviewed CRM documents as sources. Prepare each account and
+client matter under **Properties → Tenancies → Set up bank accounts and client
+matters** before importing its opening allocations. Record any unexplained
+difference in the cutover work and resolve it before activation. CRM requires
+the sum of each client bank's matter and unallocated balances to match the
+verified bank opening balance exactly.
+
+An administrator imports the source manifest from **Properties → Tenancies →
+Review ledger opening balances**. The manifest contains the cutover date, one
+entry for each allocation and the reviewed evidence references. Use **File reviewed
+opening evidence** in the account setup to file the PDF and copy the exact CRM
+reference into the manifest. Values use EUR cents. Every non-zero bank
+opening balance requires a document owned by that bank account. A matter
+allocation cites reviewed evidence from its bank account or client matter.
+
+```json
+{
+  "effectiveDate": "2026-11-01",
+  "allocations": [
+    {
+      "kind": "matter",
+      "bankAccountId": "client-bank-id",
+      "matterId": "client-matter-id",
+      "amountCents": 1000000,
+      "evidence": [
+        {
+          "source": "legacy_client_ledger",
+          "sourceRef": "opening-client-ledger.pdf",
+          "digest": "CRM document digest",
+          "verified": true,
+          "documentId": "reviewed-opening-ledger-document-id",
+          "documentVersion": 1
+        }
+      ]
+    }
+  ],
+  "rentReceivableScopes": [
+    {
+      "tenancyId": "managed-tenancy-id",
+      "tenancyRevision": 3,
+      "matterId": "client-matter-id",
+      "bankAccountId": "client-bank-id",
+      "reviewedThrough": "2026-11-01",
+      "evidence": [
+        {
+          "source": "legacy_rent_receivable",
+          "sourceRef": "legacy-rent-roll.pdf",
+          "digest": "CRM document digest",
+          "verified": true,
+          "documentId": "reviewed-opening-receivable-document-id",
+          "documentVersion": 1
+        }
+      ]
+    }
+  ],
+  "rentReceivables": [
+    {
+      "chargeId": "managed-tenancy-id:rent:12",
+      "chargeRevision": 1,
+      "tenancyId": "managed-tenancy-id",
+      "tenancyRevision": 3,
+      "matterId": "client-matter-id",
+      "bankAccountId": "client-bank-id",
+      "periodStart": "2026-10-01",
+      "periodEndExclusive": "2026-11-01",
+      "dueDate": "2026-10-01",
+      "originalChargeCents": 120000,
+      "amountDueCents": 45000,
+      "evidence": [
+        {
+          "source": "legacy_rent_receivable",
+          "sourceRef": "legacy-rent-roll.pdf#october",
+          "digest": "CRM document digest",
+          "verified": true,
+          "documentId": "reviewed-opening-receivable-document-id",
+          "documentVersion": 1
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "source": "bank_statement",
+      "sourceRef": "opening-client-bank.pdf",
+      "digest": "CRM document digest",
+      "verified": true,
+      "documentId": "reviewed-bank-statement-document-id",
+      "documentVersion": 1
+    }
+  ]
+}
+```
+
+A different administrator checks the exact batch and evidence against the
+official books, records an approval, then reviews and confirms ledger activation.
+Replacing an opening batch before activation requires fresh independent
+approval. Retain the dated source manifest and the cutover mappings. Keep the
+legacy system read-only and compare a parallel close to the official books
+before releasing the first live statements.
+
+The opening allocation is client cash held at cutover. It is not a rent
+receivable and must not be used to manufacture a receipt. Put each verified
+pre-cutover arrear in `rentReceivables`, bound to the exact existing rent-charge
+record and revision, managed-tenancy revision, landlord matter, client bank,
+closed historical period, original charge and amount still due. Its evidence
+must be a reviewed accounting document owned by that exact client matter and
+use the `legacy_rent_receivable` source. The independently approved opening
+digest covers these references. The opening creates no bank or client-control
+journal; only a later approved bank row can allocate cash to the receivable.
+Also include one `rentReceivableScopes` entry for each tenancy whose closed
+pre-cutover periods were reviewed. Only that explicit, evidenced tenancy scope
+allows a historical charge omitted from `rentReceivables` to be treated as
+settled. An empty or absent scope never clears an arrear by omission.
+
+Use **Import and review a bank statement** to file the accounting PDF and
+import its row manifest. The manifest contains the `periodStart`, `periodEnd`,
+`openingBalanceCents`, `closingBalanceCents`, `completeStatement` and `rows`
+fields. Each row has a `transactionDate`, `description`, exactly one positive
+`debitCents` or `creditCents`, and the reported `runningBalanceCents` and
+`sourceTransactionId` when available. Preserve source order. Staff download the
+PDF, attest the rows and then approve or reject the import before reconciliation.
+Use **Download correction manifest** when the extracted rows differ from the
+PDF. Keep each existing row ID and set the order to match the PDF, then load the
+updated manifest, check the displayed rows and attest them. A wholly rejected
+statement can be reopened against the original PDF while all its rows remain
+unused. Reopening retains the same import and resets the attestation.
+When an approved client bank credit has no confirmed beneficiary, use **Hold a
+client receipt pending allocation**. The supporting ledger records the bank
+credit and an equal unallocated liability from that single approved row. It
+adds no funds to any landlord's distributable balance. To allocate it once the
+beneficiary is confirmed, select the held row from the tenancy's receipt
+workflow and enter the date entitlement was verified. The allocation moves
+the liability to the reviewed client matter, keeps any residual unallocated
+and retains the original statement link.
+
+Use **Record a bank return** on a tenancy to match a later approved bank debit
+or credit to the original reconciled movement. If the rent has already been
+paid out, first record the evidence that the bank returned the landlord
+payment. Then record the returned tenant receipt, reconcile the later period
+and release a linked correction to the original statement.
+
+A landlord statement release is tied to the exact preview. If the reviewed
+reconciliation or statement contents change, open a fresh preview before
+releasing it. Complete any correction to the preceding period before carrying
+that period’s closing balance forward. A statement requires the established
+client matter and a reconciliation covering the tenancy’s activity in one
+client bank. Review tenancies with activity across multiple client banks in
+the official books.
+
+After evidenced checkout, **Record a protected deposit refund** matches the
+full refund already paid to the named tenant to a later approved bank debit.
+File the reviewed refund proof before matching it. Partial refunds, split
+entitlements and unresolved disputes require review in the official books.
+Use **Financial closure** to record which client matter, bank accounts and
+clean reconciliations prove that the tenancy's balances are settled. Ending
+occupation and closing the tenancy's finances are separate decisions.
+
+Use **Review landlord tax and NLWT** to record the applicable treatment and
+retain the receipt, withholding, Revenue acknowledgement and remittance
+references where the agency operates withholding. The staff workflow records
+the external remittance and matches it to an approved bank debit. Released
+statements show the withholding and remittance separately from rent paid to
+the landlord.
+
+For a fixed fee authorised by the signed landlord mandate, use **Fixed agency
+fee evidence** to file the furnished fee statement and match the external
+transfer to its exact approved client-bank debit. A different administrator
+reviews and records the client ledger posting. The gross fee reduces the rent
+available for distribution. The statement shows the fee and its VAT component.
+The agency continues to record office income and VAT in its official books.
+
+Use **Record bank timing items** within reconciliation to file the reviewed
+PDF and add the signed amount for the selected period. CRM checks exact
+document versions and their relationship to the account. A timing item
+adjusts the reconciliation difference and appears in its PDF and CSV.
+It creates no bank or client-ledger journal. Clear it through later
+reconciliation evidence before releasing the landlord statement.
+
+Before enabling an existing-agency pilot, record the results of these checks:
+
+1. an unexplained opening difference cannot activate the ledger;
+2. replaying an interrupted opening preparation creates no duplicate balance;
+3. a timing item creates no cash or client-control posting and is exported with
+   its exact evidence version and digest;
+4. the first live statement cannot release from a reconciliation with a timing
+   item; and
+5. the residential and commercial parallel-close totals equal the agency's
+   official books for the exact cutover date.
+
+The direct administrator `monitoring.status` operation returns managed lettings
+counts for overdue recorded mandates and filings, buyer upload queues and scan
+failures, identified unallocated bank rows and released statement corrections.
+The existing reconciliation-difference count covers the supporting ledger.
+
+Run the local browser rehearsal with
+`PLAYWRIGHT_CHROMIUM_CHANNEL=chrome npm run test:frontend:crm`. It uses
+synthetic records, the local DSH gateway and CRM Worker, and independently
+verifies opening preparation and activation, allocation of a single bank
+receipt and the supporting reconciliation exports.
+
+## Managed lettings and buyer portal pilot
+
+Configure each CRM portal independently. The respective
+`CRM_BUYER_PORTAL_ENABLED`, `CRM_LANDLORD_PORTAL_ENABLED` and
+`CRM_TENANT_PORTAL_ENABLED` settings require exact agency IDs in
+`CRM_BUYER_PORTAL_AGENCIES`, `CRM_LANDLORD_PORTAL_AGENCIES` and
+`CRM_TENANT_PORTAL_AGENCIES`. Separate IDs with commas. The website must also
+enable its corresponding account feature and authenticate to CRM as a site
+registered for the agency. Account-deletion revocations continue while a portal
+is disabled or its agency is removed from a pilot list.
+
+Buyer uploads additionally require `CRM_BUYER_PORTAL_UPLOAD_ENABLED` and a private
+CRM processor image built with `CRM_BUILD_BUYER_SCAN_DATABASE=1`. Build with a
+fresh signature layer and qualify a valid and invalid PDF in the isolated
+container before enabling uploads. The runtime has no internet access and
+refuses to scan when the build's signature refresh marker is more than seven
+days old. Rotate that image before its signature window closes. A failed
+scan leaves the evidence unreadable and is counted in administrator monitoring.
+The CRM deployment configuration generator accepts a `managedPortals` setting
+with separate `buyerEvidence`, `landlordStatements` and `tenantAccounts` agency
+lists. Setting `buyerUploads` on a buyer pilot also prepares fresh scanner
+build arguments. Generating the configuration leaves the deployed services
+unchanged.
+
+In the agency website production configuration, the corresponding flags are
+`WEBSITE_BUYER_EVIDENCE_ENABLED`, `WEBSITE_LANDLORD_PORTAL_ENABLED` and
+`WEBSITE_TENANT_PORTAL_ENABLED`. Each enabled portal requires website accounts.
+`WEBSITE_BUYER_EVIDENCE_UPLOAD_ENABLED` also requires the buyer evidence flag.
+Before enabling a flag, compare the reviewed website site ID and CRM agency
+registration with the appropriate CRM pilot roster. A site outside that roster
+cannot access the portal.
+
+Before issuing a portal invitation, open the individual’s record in People
+and use **Review email for portal access** to confirm the exact address with
+that person. Mark a previously confirmed address as disputed when its ownership
+is challenged or before replacing it on the People record. The portal checks
+that review again when serving the resource. Confirming an address again
+requires a fresh invitation, and restoring an older CRM backup does not
+reactivate the old invitation.
+
+Before releasing live statements, rehearse the cutover with the actual agency's
+reviewed opening sources, keep the legacy ledger read-only, and compare one
+residential and one commercial close with the official books. Keep features
+disabled for agency scopes requiring unsupported financial treatment or
+authority arrangements.
+
 ## Retention, deletion and recovery
 
 ### Office conversation and brochure workflow

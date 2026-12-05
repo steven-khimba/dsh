@@ -82,7 +82,7 @@ describe('gateway authorisation', () => {
   it('binds native email POSTs to the original private workspace after switching users', async () => {
     const { env, db, stub } = await environment();
     env.WORKSPACE_ROUTING = 'shared';
-    db.raw.exec("INSERT INTO memberships VALUES ('org-a','bob','member','active');");
+    db.raw.exec("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES ('org-a','bob','member','active');");
     await app.fetch(accountRequest('/'), env);
     await app.fetch(accountRequest('/api/organisation', 'POST', { organisationId: 'org-a' }, 'bob'), env);
     const entry = await app.fetch(accountRequest('/', 'GET', undefined, 'bob', 'org-a'), env);
@@ -553,7 +553,7 @@ describe('gateway authorisation', () => {
   it('returns a session with a retired workspace to the account app for selection', async () => {
     const { env, db, stub } = await environment();
     env.WORKSPACE_ROUTING = 'shared';
-    db.raw.prepare("INSERT INTO memberships VALUES('org-b','alice','member','active')").run();
+    db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-b','alice','member','active')").run();
     db.raw.prepare("UPDATE organisations SET deleted_at=1 WHERE id='org-a'").run();
 
     const entry = await app.fetch(accountRequest('/'), env);
@@ -644,7 +644,7 @@ describe('gateway authorisation', () => {
   });
   it('rejects team actions from a view for a different organisation', async () => {
     const { env, db } = await environment();
-    db.raw.exec("INSERT INTO memberships VALUES ('org-b','alice','admin','active'), ('org-a','bob','member','active')");
+    db.raw.exec("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES ('org-b','alice','admin','active'), ('org-a','bob','member','active')");
     const oldTeam = await app.fetch(accountRequest('/api/members'), env);
     expect(await oldTeam.json()).toMatchObject({ organisationId: 'org-a' });
     expect((await app.fetch(accountRequest('/api/organisation', 'POST', { organisationId: 'org-b' }), env)).status).toBe(200);
@@ -656,7 +656,7 @@ describe('gateway authorisation', () => {
   });
   it('binds workspace reads and organisation mutations to the initiating tab', async () => {
     const { env, db, stub } = await environment();
-    db.raw.exec("INSERT INTO memberships VALUES ('org-b','alice','member','active')");
+    db.raw.exec("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES ('org-b','alice','member','active')");
     const a = accountRequest('/api/workspace');
     a.headers.set('x-office-organisation', 'org-a');
     const oldView = await app.fetch(a, env);
@@ -686,7 +686,7 @@ describe('gateway authorisation', () => {
   });
   it('rolls back an organisation switch when workspace-grant revocation fails', async () => {
     const { env, db } = await environment();
-    db.raw.exec("INSERT INTO memberships VALUES ('org-b','alice','member','active')");
+    db.raw.exec("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES ('org-b','alice','member','active')");
     db.raw.exec(`INSERT INTO workspaces(id,organisation_id,user_id,created_at) VALUES('${'a'.repeat(32)}','org-a','alice',1)`);
     db.raw.exec(`INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at)
       VALUES('workspace-grant','${'a'.repeat(32)}','${await hash('alice')}',9999999999)`);
@@ -714,7 +714,7 @@ describe('gateway authorisation', () => {
   });
   it('rolls back member deactivation when session revocation fails', async () => {
     const { env, db, stub } = await environment();
-    db.raw.exec("INSERT INTO memberships VALUES ('org-a','bob','member','active')");
+    db.raw.exec("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES ('org-a','bob','member','active')");
     db.raw.prepare("UPDATE sessions SET organisation_id='org-a' WHERE user_id='bob'").run();
     db.raw.exec(`CREATE TRIGGER fail_member_session_delete BEFORE DELETE ON sessions
       WHEN OLD.user_id='bob' BEGIN SELECT RAISE(ABORT,'synthetic session failure'); END`);
@@ -729,7 +729,7 @@ describe('gateway authorisation', () => {
   });
   it('revokes unused invitations issued by a removed administrator in that organisation', async () => {
     const { env, db } = await environment();
-    db.raw.prepare("INSERT INTO memberships VALUES('org-a','bob','admin','active')").run();
+    db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-a','bob','admin','active')").run();
     const insert = db.raw.prepare(`INSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at,redeemed_at)
       VALUES(?,?,'recipient@example.com','member',?,'bob',?,?)`);
     insert.run('pending-local', 'org-a', 'pending-local-hash', now() + 60, null);
@@ -741,7 +741,7 @@ describe('gateway authorisation', () => {
   it('rechecks actor and target roles atomically when removing a member', async () => {
     const { env, db, stub } = await environment();
     db.raw.exec("UPDATE memberships SET role='admin' WHERE organisation_id='org-a' AND user_id='alice'");
-    db.raw.exec("INSERT INTO memberships VALUES ('org-a','bob','member','active')");
+    db.raw.exec("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES ('org-a','bob','member','active')");
     const originalBatch = env.DB.batch.bind(env.DB);
     env.DB.batch = async statements => {
       db.raw.exec("UPDATE memberships SET role='admin' WHERE organisation_id='org-a' AND user_id='bob'");
@@ -818,7 +818,7 @@ describe('gateway authorisation', () => {
   it('does not let invitations change active members but permits inactive-member reactivation', async () => {
     const { env, db } = await environment();
     db.raw.exec("UPDATE memberships SET role='admin' WHERE organisation_id='org-a' AND user_id='alice'");
-    db.raw.exec("INSERT INTO memberships VALUES ('org-a','bob','admin','active')");
+    db.raw.exec("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES ('org-a','bob','admin','active')");
 
     expect((await app.fetch(accountRequest('/api/invitations','POST',{email:'bob@example.com',role:'member'}),env)).status).toBe(409);
     db.raw.exec("UPDATE memberships SET role='member',status='inactive' WHERE organisation_id='org-a' AND user_id='bob'");

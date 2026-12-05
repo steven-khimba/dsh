@@ -85,7 +85,7 @@ describe('native account deletion prerequisites', () => {
   it('reports sole-owner blockers and transfer candidates across every active organisation', async () => {
     const f = await fixture();
     f.db.raw.prepare('INSERT INTO organisations VALUES(?,?,?,?,NULL)').run('org-c', 'Off-pilot Agency', 2, now());
-    f.db.raw.prepare("INSERT INTO memberships VALUES('org-c','alice','owner','active')").run();
+    f.db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES('org-c','alice','owner','active')").run();
     const response = await f.mobileRequest('/account/deletion-eligibility', f.credentials);
     expect(response.status).toBe(200);
     const body = await response.json() as {
@@ -123,11 +123,11 @@ describe('native account deletion prerequisites', () => {
       previousOwner: { userId: 'alice', role: 'admin' },
       newOwner: { userId: 'charlie', role: 'owner' },
     });
-    expect(f.db.raw.prepare("SELECT user_id,role FROM memberships WHERE organisation_id='org-a' ORDER BY user_id").all())
+    expect(f.db.raw.prepare("SELECT user_id,role,access_generation FROM memberships WHERE organisation_id='org-a' ORDER BY user_id").all())
       .toEqual([
-        { user_id: 'alice', role: 'admin' },
-        { user_id: 'charlie', role: 'owner' },
-        { user_id: 'dana', role: 'member' },
+        { user_id: 'alice', role: 'admin', access_generation: 2 },
+        { user_id: 'charlie', role: 'owner', access_generation: 2 },
+        { user_id: 'dana', role: 'member', access_generation: 1 },
       ]);
     expect(f.db.raw.prepare("SELECT action,target_id FROM audit_events WHERE action='organisation_ownership_transfer'").get())
       .toEqual({ action: 'organisation_ownership_transfer', target_id: 'charlie' });

@@ -219,7 +219,7 @@ describe('private draft revisions', () => {
 
   it('keeps drafts private even from another administrator in the same organisation', async () => {
     const { env, db } = await environment();
-    db.raw.prepare("INSERT INTO memberships VALUES ('org-a','bob','admin','active')").run();
+    db.raw.prepare("INSERT INTO memberships(organisation_id,user_id,role,status) VALUES ('org-a','bob','admin','active')").run();
     db.raw.prepare("UPDATE sessions SET organisation_id='org-a' WHERE user_id='bob'").run();
     expect((await app.fetch(accountRequest(path, 'PUT', draft('Alice private text')), env)).status).toBe(200);
     expect((await app.fetch(accountRequest(path, 'GET', undefined, 'bob'), env)).status).toBe(404);

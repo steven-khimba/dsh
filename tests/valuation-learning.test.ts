@@ -219,7 +219,7 @@ describe('agency valuation learning', () => {
   it('keeps pause and administration role boundaries effective at the write', async () => {
     const { db, env } = setup;
     db.raw.prepare('INSERT INTO users VALUES(?,?,?,?)').run('agent', 'agent@example.com', 'Agent', now());
-    db.raw.prepare('INSERT INTO memberships VALUES(?,?,?,?)').run('org-a', 'agent', 'member', 'active');
+    db.raw.prepare('INSERT INTO memberships(organisation_id,user_id,role,status) VALUES(?,?,?,?)').run('org-a', 'agent', 'member', 'active');
     const memberApp = testApp(principal('agent'));
     expect((await memberApp.fetch(request('/valuations/learning/control', 'POST', {
       operationId: 'operation.pause.1', expectedRevision: 1, action: 'pause',
@@ -245,7 +245,7 @@ describe('agency valuation learning', () => {
   it('scopes report exclusion to the submitting member and preserves it across rollback', async () => {
     const owner = testApp(principal());
     setup.db.raw.prepare('INSERT INTO users VALUES(?,?,?,?)').run('agent3', 'agent3@example.com', 'Agent 3', now());
-    setup.db.raw.prepare('INSERT INTO memberships VALUES(?,?,?,?)').run('org-a', 'agent3', 'member', 'active');
+    setup.db.raw.prepare('INSERT INTO memberships(organisation_id,user_id,role,status) VALUES(?,?,?,?)').run('org-a', 'agent3', 'member', 'active');
     const member = testApp(principal('agent3'));
     const created = await (await member.fetch(request('/valuations/learning/feedback', 'POST', feedback(1, 'operation.private.1', {
       reportId: 'report.private.001',
@@ -402,14 +402,14 @@ describe('agency valuation learning', () => {
     expect((await app.fetch(request('/valuations/learning/feedback', 'POST', feedback(1, 'operation.concurrent.1', { reportId: 'report.concurrent.1' })), setup.env)).status).toBe(409);
 
     setup.db.raw.prepare('INSERT INTO users VALUES(?,?,?,?)').run('agent2', 'agent2@example.com', 'Agent 2', now());
-    setup.db.raw.prepare('INSERT INTO memberships VALUES(?,?,?,?)').run('org-a', 'agent2', 'member', 'active');
+    setup.db.raw.prepare('INSERT INTO memberships(organisation_id,user_id,role,status) VALUES(?,?,?,?)').run('org-a', 'agent2', 'member', 'active');
     const other = testApp(principal('agent2'));
     expect((await other.fetch(request('/valuations/learning/feedback', 'POST', firstInput), setup.env)).status).toBe(409);
   });
 
   it('limits ordinary admissions per actor while preserving retries and other members’ capacity', async () => {
     setup.db.raw.prepare("UPDATE memberships SET role='member' WHERE organisation_id='org-a' AND user_id='alice'").run();
-    setup.db.raw.prepare('INSERT INTO memberships VALUES(?,?,?,?)').run('org-a', 'bob', 'member', 'active');
+    setup.db.raw.prepare('INSERT INTO memberships(organisation_id,user_id,role,status) VALUES(?,?,?,?)').run('org-a', 'bob', 'member', 'active');
     const alice = testApp(principal());
     const firstInput = feedback(1);
     const first = await (await alice.fetch(request('/valuations/learning/feedback', 'POST', firstInput), setup.env)).json() as any;
