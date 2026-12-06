@@ -171,6 +171,27 @@ source SCC contains a seed prime, and #source SCCs $\le\omega(2^a+1)$.
 Finiteness now hinges on controlling $e\ge2$ vertices in cycles — the
 $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
 
+## Φ₀-repayment (2026-12-06, subagent) — proved relative bounds, exact stall
+
+- Halving lemma: an $e{=}1$ step $x\to y$ ($y\mid x+1$) has $y-1\le(x-1)/2$;
+  $\Phi_0$ at least doubles per $e{=}1$ step. Repayment inequality:
+  $2^{S}\prod(p_k-1) \le \prod(q_k-1)$ over cycle blocks ($q_k$ = primitive
+  prime emitted by the $k$-th $e\ge2$ vertex, $S$ = total $e{=}1$ steps).
+  $90$ satisfies it with **equality** — this ingredient set alone cannot
+  exclude that cycle.
+- Strongest counting: $E \le a+1-R_1 \le a+1$ ($E$ = # $e\ge2$ vertices);
+  cycle length $L \le E\bigl(1+\log_2\frac{P-1}{2}\bigr)$; even-$e$ vertices
+  cost exactly 1 in both budgets, so both budgets are compatible with
+  $E\to\infty$ as $a\to\infty$.
+- Stall (three wrong-direction inequalities): Zsigmondy lower-bounds
+  $q_k$ but repayment needs an upper bound ($q\approx p^e/2$ in Wall);
+  halving upper-bounds the landing prime but a small landing prime with
+  large exponent repays in one step (needs valuation-level input,
+  Wieferich/LTE-type); primitive targets need not be distinct.
+- Corrections logged: primitive prime need not equal the odd part
+  $u=(p^e+1)/2^t$ ($7^2+1=2\cdot5^2$); product is $\prod(1+p_i^{-e_i})$,
+  so $e\ge2$ vertices are *cheaper* in the product budget than assumed.
+
 ## Log
 
 - 2026-12-06 (almond-umbriel): status audit, verification script, fan-out
