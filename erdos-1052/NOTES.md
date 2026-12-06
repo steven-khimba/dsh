@@ -352,3 +352,13 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   Proposed combination: attack S={3} and the residue with our
   kernel/CP-SAT tools restricted by kernel set S; a<=9 cases from
   their theorem plus fixed-a finiteness bound the sparse side.
+- 2026-12-06: **Kernel-stratified CP-SAT** (`upn_kernel.py`, borrowed
+  LTS decomposition): repeated-prime set S={K} only, all other odd
+  primes exponent 1. Validated: S={3},a=1 -> 90 only; S={5},a=18 ->
+  Wall only. Campaign at B=1e6: S={3} INFEASIBLE for every a in
+  1..40 except a=1 (also a=18 at B=1e7) — so any UPN with S={3}
+  and a<=40 has a squarefree-part prime >1e6 (or 3^e>1e6).
+  S={5}: infeasible at a in {1,2,6,12,20,24,30,36,40}, Wall at 18.
+  This is the computational shadow of LTS's dense-kernel H1 case;
+  a theoretical a-bound for S={3} remains open (their tree is
+  case-bashing e_3>=7, a>=262).
