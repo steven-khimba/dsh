@@ -34,6 +34,19 @@ Conjectures `ErdosProblems/1052.lean` (`{n | IsUnitaryPerfect n}.Finite`).
   $H_{\mathrm{even}}$ reduces to the prime branch $m=2p$ and cyclotomic values
   $\Phi_{4p}(2)$; Ford's theorem gives power-saving thinness, not finiteness.
 
+## Lemma (verified on all five known UPNs, 2026-12-06)
+
+Taking $v_2$ of the balance equation (both $m$ and $2^a+1$ are odd):
+$$\sum_{p^e\Vert m} v_2(p^e+1) \;=\; a+1.$$
+By LTE, $e$ odd $\Rightarrow v_2(p^e+1)=v_2(p+1)+v_2(e)$; $e$ even
+$\Rightarrow v_2(p^e+1)=1$ (odd squares are $1\bmod 8$). Hence the number
+$k$ of odd components satisfies $k \le a+1$, every even-exponent component
+spends exactly 1 of the budget, and $p\equiv1\bmod4$ with $e$ odd spends
+exactly $1+v_2(e)$. A large $a$ therefore *requires* either many components
+or components with $p\equiv3\bmod4$ / high $v_2(p+1)$ — while the abundancy
+product $\prod(1+p^{-e})=2^{a+1}/(2^a+1)\to2$ resists large primes. This
+tension is Task 1 below; make it quantitative.
+
 ## Open core
 
 Unbounded $a$ *and* unbounded odd-component structure simultaneously.
