@@ -304,3 +304,8 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   remainder in each case). This extends the published 1e7 component
   box 3x for a<=30. Still (d) computational: any UPN with a in 1..30
   has an odd component >3e7; a>=31 untouched at this box.
+- 2026-12-06: Box B=1e8 feasible (5,762,833 vars; build 141s,
+  solve ~50s): a=18 finds Wall only then INFEASIBLE (3m15s total);
+  a=16 and a=20 INFEASIBLE. A full a=1..30 sweep at B=1e8 is ~90 min
+  sequential — worth doing once as a single batch job with an
+  independent re-verifier before quoting it as a settled record.
