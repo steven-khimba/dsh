@@ -403,3 +403,5 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   open everywhere (Hargrave Dec 2026 remains the newest claim).
   Box at B=1e7 now covers a=31..40,42,44,46,48,50,55,60 — all
   infeasible, extending the a<=30 classification upward at that box.
+- 2026-12-06: B=3e7 spot extension upward: a=31,34,38,42 all
+  infeasible (no in-box UPN at those a in the larger box either).
