@@ -79,7 +79,55 @@ nobody has bounded $a$ in general.
   Newest work: Hargrave (Dec 2026), Maciejewski arXiv:2605.20475 (May 2026).
   Re-check weekly: erdosproblems.com/1052, arXiv listing for "unitary perfect".
 
+## Corrections / disputes (from literature scout, 2026-12-06)
+
+- Precise Subbarao–Warren: Thm 3 = finiteness for **fixed** $v_2(N)=m$;
+  Thm 4 = finiteness for fixed $\omega(n)=k$. Hence finiteness $\iff$
+  $\omega(n)$ uniformly bounded over all UPNs. No uniform bound is known.
+- The "$>2^{15}$" bound: Wall (1987) proved it for the largest odd
+  *prime-power component*; attribution to Graham as a prime-divisor bound
+  in secondary sources is **unresolved** — check Graham's corollaries
+  directly before citing either form.
+- ⚠️ Maciejewski arXiv:2605.20475 is **disputed**: the 29 Jul 2026 working
+  report (erdosproblemaday.com/report/1052) alleges the "every UPN prime
+  is 3-Higgs" step is false as argued ($q\mid p-1 \Rightarrow q\mid p^e+1$
+  fails for odd $e$; counterexample $3\mid6$, $3\nmid 8$) and imports
+  box-only exponent caps globally. Treat its Higgs filters as unverified.
+- Hargrave (Dec 2026): cube case Lean/no-hypotheses, square case Lean
+  modulo 4 computed facts; unrefereed, author+AI checked only.
+
+## Ranked attack routes (from theory scout, 2026-12-06)
+
+The gap is a single missing **support-size bound** (bound $b$ = # odd
+components, equivalently $a$). Routes, ranked: (1) Zsigmondy ascent +
+$S$-unit finiteness per dependency-graph type — missing a monotone
+potential $\Phi(p,e)$ along primitive-divisor edges; exponent-1 primes
+reset every candidate. (2) 2-adic efficiency optimisation — frontier
+eventually exceeds $\log 2$, so pure inequalities cannot exclude exact
+hits; needs a Diophantine-gap input. (3) Largest-prime descent (Wall–
+Graham amplifier) — all known uses give lower bounds only; needs a
+second, opposing inequality. (4) $p$-adic LTE exponent graph — blocked
+by Wieferich-type base valuations. (5) Ford-type density — likely only
+density-1 exclusions. (6) Egyptian-deficit (computational reformulation
+of (1)). (7) Infinitude via parametric chains — needs Mersenne-type
+prime existence, at least as hard. Stress-test any claim against the
+$87360$ DAG ($5\to3$, $13\to7$, sinks $3,7$, seed $65=5\cdot13$) and the
+$\{3^2,5\}$ 2-cycle in $90$, which satisfy every local condition.
+
+## Own experiments (2026-12-06, scripts in this folder)
+
+- `upn_verify.py`: 5 known UPNs verified; $\sigma^*$ sieve to $5\times10^6$
+  finds no sixth.
+- `upn_fixed_a.py`: fixed-$a$ exact-rational DFS (components $\le10^7$,
+  primes $<10^5$, $v_2$-budget + remaining-product prunes; exponent-loop
+  overshoot bug found and fixed, results unchanged). For $a\le6$ it finds
+  exactly $6, 90$ ($a{=}1$), $60$ ($a{=}2$), $87360$ ($a{=}6$), and **none**
+  for $a=3,4,5$ within the component cap. Not a proof for those $a$
+  (component cap), but a reproducible certificate skeleton.
+
 ## Log
 
 - 2026-12-06 (almond-umbriel): status audit, verification script, fan-out
   launched (literature / theory / computation scouts). Goal still OPEN.
+- 2026-12-06: literature + theory scouts returned (see above); fixed-$a$
+  experiment run; computation scout still running. Goal still OPEN.
