@@ -272,3 +272,15 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   must be raised past the largest seed prime before claiming a
   search covers that a. Current frontier: a<=19 except a=16 (k>=9)
   classified within caps; a>=20 needs debt-guided ordering or CP-SAT.
+- 2026-12-06: valuation-level repayment (subagent, proved): exact
+  identity e_p = s_p + sum_j (B_{p,j} + v_p(e_j)), where d is minimal
+  with q^d = -1 mod p, B = v_p(q^d+1), valid for odd p with no LTE
+  exceptions (only Wieferich-type B>=2 is hard). Exponent-graph
+  cycles cannot self-amplify (e -> log_p e is contracting), giving
+  the conditional bound E <= max{2[(a+2)B** + log_3 a],
+  (4(a+1)/ln 3)^2}: exponents on a main-graph cycle are
+  O(a^2 + a B**). Wall check: e_5 = 1(seed) + 1(19) + 1(79) + 1(109)
+  with all B=1 and no exponent edges — large exponents at small
+  primes come from MULTIPLICITY of unit payments (up to r <= a+1
+  channels), the second channel any proof must bound. Unbounded:
+  B** itself (Wieferich-type) and a.
