@@ -225,3 +225,11 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   except the known a=6,18 examples. a=16 is pathological (D=65537 is
   prime; seed-mandatory gives almost no pruning) and a=18 full search
   remains infeasible — both need component-count (k) sharding next.
+- 2026-12-06: `upn_fastk.cpp` adds k-sharding + seed-reservation prune
+  (validated on a=1,2,6,18 controls). a=16 progress within caps:
+  k<=7 complete, no solutions (k=7: 1,227,926 nodes); k=8 complete
+  except the (3,5,7,13) prefix family, which exceeds 200s even sharded
+  (residual: 3 more components with product ratio ~1.0156 plus the
+  mandatory 65537 seed component). a=16 k>=9 untouched. The hot core
+  is always the 87360 prefix 3,5,7,13 — a MITM residual solver is
+  the right tool there, not deeper DFS sharding.
