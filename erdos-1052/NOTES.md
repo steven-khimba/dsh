@@ -405,3 +405,4 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   infeasible, extending the a<=30 classification upward at that box.
 - 2026-12-06: B=3e7 spot extension upward: a=31,34,38,42 all
   infeasible (no in-box UPN at those a in the larger box either).
+- 2026-12-06: B=3e7 upward: a=32,36,40,44 also infeasible.
