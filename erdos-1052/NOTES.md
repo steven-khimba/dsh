@@ -418,3 +418,4 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   t>=2 components in the known five have e=1. Stronger carrier
   bounds need SW largest-prime valuation induction, not growth
   chains.
+- 2026-12-06: B=3e7 upward: a=33,37,41,46 also infeasible.
