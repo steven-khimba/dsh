@@ -483,3 +483,15 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   row cannot bound a either. What remains is the full coupled
   system (all rows jointly + integrality of q_j+1).
 - 2026-12-06: B=1e7 box extended to a=81..88 — all infeasible.
+- 2026-12-06: B=1e8 upward: a=61 empty (a=62 pending).
+- 2026-12-06: coupled system / Hall attempt (subagent, proved):
+  for any prime set S, Dem(S) = Seed_S * Int(S) * Ext(S)
+  exactly, D(S)=Seed_S*Ext(S) >= 1. But log D(S) >= 0 is a 0-1
+  linear combination of the singleton production equations —
+  Hall aggregation adds NO independent linear information.
+  Sorting attempt defeated inside Wall: the largest prime 313
+  is paid entirely by 5^4 (small prime, large exponent). Full
+  subset scan of all five known UPNs (2069 nonempty S): no
+  D(S)=1; minimum deficit D=3 in every example. What remains is
+  per-column arithmetic: u_j * 2^{t_j} = p_j^{e_j}+1 exactly
+  with its order conditions — aggregation discards it.
