@@ -495,3 +495,15 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   D(S)=1; minimum deficit D=3 in every example. What remains is
   per-column arithmetic: u_j * 2^{t_j} = p_j^{e_j}+1 exactly
   with its order conditions — aggregation discards it.
+- 2026-12-06: B=1e8 upward: a=62, a=63 empty (batch to 66
+  running).
+- 2026-12-06: per-column arithmetic (subagent; paper +
+  script `erdos-1052-per-column-arithmetic.*`). Lemma: for a
+  Zsigmondy primitive prime r of p^e (ord=2e), e_r = s_r + A_r
+  + Pay(r), A_r=v_r(p^e+1); lifted A_r>=2 forces r repeated
+  with e_r>=2+s_r. Generation contradiction BLOCKED by three
+  named gaps: (G1) only 5.9% of e>=3 components (p^e<=1e6)
+  have a lifted primitive prime — premise false; (G2)
+  generated primes need not be distinct; (G3) generated
+  repeated prime only has exponent>=2, so e>=3 lifting does
+  not re-apply. Stats: 420 incidences, A_r=1 in 93.8%.
