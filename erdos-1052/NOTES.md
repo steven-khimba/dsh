@@ -514,3 +514,5 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
 - 2026-12-06: B=1e8 coverage extended to a=80 (batch 73..80
   all empty). Headline now: a<=80 at B=1e8 contains exactly
   the five known UPNs.
+- 2026-12-06: B=1e8 coverage extended to a=90 (batch 81..90
+  all empty).
