@@ -131,3 +131,19 @@ $\{3^2,5\}$ 2-cycle in $90$, which satisfy every local condition.
   launched (literature / theory / computation scouts). Goal still OPEN.
 - 2026-12-06: literature + theory scouts returned (see above); fixed-$a$
   experiment run; computation scout still running. Goal still OPEN.
+- 2026-12-06: computation scout returned. Highest-value computation is
+  NOT a bigger integer scan: it is (i) fixed-$a$ debt-guided DFS for
+  $a=10$–$30$ with $a=18$ rediscovering Wall's number as a mandatory
+  positive control, and (ii) extending the component box past $10^7$.
+  Its prunes P1–P8 (exact statements in scout report) include P4
+  seed-mandatory and P7 debt-balance: $e_q = v_q(D)+\sum_i v_q(q_i+1)$,
+  prune when a chosen $q$ is over-produced. ⚠️ Do NOT use "every UPN
+  prime is 3-Higgs" as an unconditional prune (disputed, see above).
+- 2026-12-06: `upn_fixed_a2.py` (P4+P7 added) — nodes collapse
+  ($a{=}8$: 6,688 nodes, 0.1s). Within caps (components $\le10^7$,
+  primes $<2\times10^5$): $a\le11$ yields exactly the known UPNs with
+  those $a$ and **no solutions for $a\in\{3,4,5,7,8,9,10,11\}$**.
+  $a=12$ exceeds 240s in Python even with factorisation caching —
+  next step is the scout's C++/GMP implementation, validated on
+  $a\in\{1,2,6,18\}$ before any $a\ge12$ claim. Online re-check: no
+  new result since Hargrave (1 Dec). Goal still OPEN.
