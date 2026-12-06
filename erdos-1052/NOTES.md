@@ -216,3 +216,12 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   new result since Hargrave (1 Dec). Goal still OPEN.
 
 - 2026-12-06: heuristic census at Q=120/200 timed out (>240s, exponential subset enumeration); Q=60 result stands. Fixed-a a=12 (C++) and a=13 q=3 shard also timed out at their caps — a>=12 needs the shard split, not longer single runs.
+- 2026-12-06: `upn_fast.cpp` (analytic next-prime cap + candidate/factor
+  caches) validated: identical hits to Python on a=1,2,6; a=18 acceptance
+  path verified (full Wall tuple hits in 12 nodes, exact n printed).
+  Within caps (q<=1e7): **a=12 (2,005,444 nodes, 10s), a=13 (4,661),
+  a=14 (401,737), a=15 (2,672), a=17 (83,626) — no solutions.**
+  Combined with a<=11: no UPN with 3<=a<=17, a!=16,18 within caps,
+  except the known a=6,18 examples. a=16 is pathological (D=65537 is
+  prime; seed-mandatory gives almost no pruning) and a=18 full search
+  remains infeasible — both need component-count (k) sharding next.
