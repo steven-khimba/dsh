@@ -193,3 +193,5 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   next step is the scout's C++/GMP implementation, validated on
   $a\in\{1,2,6,18\}$ before any $a\ge12$ claim. Online re-check: no
   new result since Hargrave (1 Dec). Goal still OPEN.
+
+- 2026-12-06: heuristic census at Q=120/200 timed out (>240s, exponential subset enumeration); Q=60 result stands. Fixed-a a=12 (C++) and a=13 q=3 shard also timed out at their caps — a>=12 needs the shard split, not longer single runs.
