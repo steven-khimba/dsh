@@ -458,3 +458,10 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
 - 2026-12-06: B=1e8 coverage to a=42 (a=41,42 empty).
 - 2026-12-06: B=1e8 coverage to a=44 (a=43,44 empty).
 - 2026-12-06: B=1e8 coverage to a=46 (a=45,46 empty).
+- 2026-12-06: **B=1e8 coverage now complete for a<=60** (batch
+  a=47..60 all empty, 1460s). Consolidated headline (d):
+  for 1<=a<=60, any unitary perfect number with all odd
+  prime-power components <=1e8 is one of the five known
+  (6, 60, 90, 87360, Wall's). Equivalently a sixth UPN either
+  has a>60 or an odd component >1e8. Ten times the published
+  1e7 component box, over a up to 60.
