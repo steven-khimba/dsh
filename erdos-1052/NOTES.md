@@ -362,3 +362,8 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   This is the computational shadow of LTS's dense-kernel H1 case;
   a theoretical a-bound for S={3} remains open (their tree is
   case-bashing e_3>=7, a>=262).
+- 2026-12-06: kernel model generalised to a set S (`upn_kernel.py`
+  takes e.g. "3,5"). At B=1e6: S={7} infeasible at sampled a in
+  1..40; S={3,5} infeasible at sampled even a in 2..40 (a=18
+  correctly excluded: Wall has S={5} only). No kernel-stratified
+  example beyond the known two in any tested slice.

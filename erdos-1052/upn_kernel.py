@@ -7,7 +7,8 @@ from collections import defaultdict
 import sympy as sp
 from ortools.sat.python import cp_model
 
-def run(a, B, K, seconds=120):
+def run(a, B, KSET, seconds=120):
+    KSET = set(KSET)
     spf = array('I', range(B + 2))
     i = 2
     while i * i <= B + 1:
@@ -26,7 +27,7 @@ def run(a, B, K, seconds=120):
     seed = sp.factorint(D)
     cands = []
     for p in sp.primerange(3, B + 1):
-        if p == K:
+        if p in KSET:
             q, e = p * p, 2
             while q <= B:
                 cands.append((q, p, e))
@@ -41,8 +42,9 @@ def run(a, B, K, seconds=120):
     for q, p, e in cands: by_prime[p].append(q)
     for qs in by_prime.values(): model.add_at_most_one([x[q] for q in qs])
     # kernel: exactly the K-component with e>=2 chosen (S={K}: K present with e>=2)
-    kernel_vars = [x[q] for q, p, e in cands if p == K and e >= 2]
-    model.add(sum(kernel_vars) == 1)
+    for K in KSET:
+        kernel_vars = [x[q] for q, p, e in cands if p == K and e >= 2]
+        model.add(sum(kernel_vars) == 1)
     def v2(n):
         t = 0
         while n % 2 == 0: n //= 2; t += 1
@@ -71,8 +73,8 @@ def run(a, B, K, seconds=120):
     return out
 
 if __name__ == "__main__":
-    K = int(sys.argv[1]); B = int(sys.argv[2])
+    KSET = [int(v) for v in sys.argv[1].split(",")]; B = int(sys.argv[2])
     a_list = [int(v) for v in sys.argv[3].split(",")]
     secs = int(sys.argv[4]) if len(sys.argv) > 4 else 60
     for a in a_list:
-        print("RESULT", run(a, B, K, secs), flush=True)
+        print("RESULT", run(a, B, KSET, secs), flush=True)
