@@ -125,6 +125,52 @@ $\{3^2,5\}$ 2-cycle in $90$, which satisfy every local condition.
   for $a=3,4,5$ within the component cap. Not a proof for those $a$
   (component cap), but a reproducible certificate skeleton.
 
+## Crazy-ideas batch (2026-12-06)
+
+- **#1/#2 Kernels (#1 graph-first, #2 infinitude):** seed-free exact cycle
+  kernels of size ≤4, $q\le200$: **none**. Closed sets with debt
+  deficiency ≥0 (seed supplies the rest), size ≤4, $q\le500$: 340, mostly
+  Mersenne-terminated chains; $90$'s kernel $\{3^2,5\}$ has deficit
+  $\{3{:}1,5{:}0\}$, supplied by $D=3$. No parametric family found; a new
+  kernel would need the seed to match its deficit exactly.
+- **#3 Lattice:** debt system is a binary ILP $Mx=b$,
+  $M_{q,(p,e)}=v_q(p^e+1)-e\delta_{q,p}$, $b_q=-v_q(2^a+1)$, plus
+  $\sum v_2 = a+1$ and $\sum_e x_{p,e}\le1$. $B=50$: 18 cols × 15 rows.
+  (Full formulation in the lattice scout report; LLL helps only after
+  relaxing binary constraints — the product equation stays multiplicative.)
+- **#4 Baker:** exact equality defeats naive Baker; only a gap+counting
+  hybrid is viable, and the gap $1/m$ is smaller than the deficit $2^{-a}$
+  at the relevant scale. Low priority.
+- **#5 2-adic Hensel:** defined by subagent; finite mod-$2^t$ checks
+  distinguish known UPNs but spurious lifts are expected — no finiteness
+  mechanism found. Low priority.
+- **#6 MITM:** `upn_mitm.py` ($Q=100$) validates exactly: $a\le6$ gives
+  $6,90,60,87360$, nothing else. Two join bugs found/fixed (strict `<`
+  excluded equality; empty-half acceptance).
+- **#7 Component box:** covered by fixed-$a$ DFS to $a\le11$ (caps
+  $q\le10^7$); extending the published $10^7$ box needs CP-SAT (days).
+- **#8 Lean:** skeleton outlined by subagent (budget lemma $k\le a+1$ is
+  the formalisable core); Mathlib lemma names flagged unverified.
+- **#9 Sinks/cycles:** see Route 1 paper — every terminal SCC is a
+  Mersenne sink or a cyclic SCC containing an $e\ge2$ vertex.
+- **#10 Heuristic census:** `upn_heuristic.py` at $Q=60$: 258,796
+  component sets with product $<2$; crude proxy $\sum 1/m$ over
+  product $\in[1.8,2)$ is $0.0188$ — expectation per scale is $\ll1$,
+  weakly favouring finiteness (exactly 5) over a sixth example nearby.
+  Very crude; do not over-read.
+
+## Route 1 — resolved negatively, with a proved residue
+
+Full paper: `route1-monotone-potential.md`. **Theorem:** no vertex
+potential $\Phi(p,e)$ can strictly increase along some outgoing edge at
+every non-sink vertex — the directed 2-cycle in $90$ (and 4-cycle in
+Wall's fifth) kills the entire class. **Near-miss (proved):**
+$\Phi_0=e/(p-1)$ strictly increases along every $e=1$-sourced edge;
+hence **every directed cycle contains a vertex with $e\ge2$**, every
+source SCC contains a seed prime, and #source SCCs $\le\omega(2^a+1)$.
+Finiteness now hinges on controlling $e\ge2$ vertices in cycles — the
+$5^4\to313$ Zsigmondy re-entry is the precise obstruction.
+
 ## Log
 
 - 2026-12-06 (almond-umbriel): status audit, verification script, fan-out
