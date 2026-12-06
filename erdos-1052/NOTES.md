@@ -507,3 +507,5 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   generated primes need not be distinct; (G3) generated
   repeated prime only has exponent>=2, so e>=3 lifting does
   not re-apply. Stats: 420 incidences, A_r=1 in 93.8%.
+- 2026-12-06: B=1e8 coverage extended to a=66 (a=62..66 all
+  empty; headline now a<=66 at B=1e8).
