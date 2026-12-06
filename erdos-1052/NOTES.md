@@ -470,3 +470,4 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   per-a model construction): a=12, a=24, a=47 all INFEASIBLE,
   agreeing with the sweep builder. Headline stands with two
   independent code paths for the sampled values.
+- 2026-12-06: B=1e7 box extended to a=61..72 — all infeasible.
