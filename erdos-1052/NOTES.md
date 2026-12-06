@@ -284,3 +284,16 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   primes come from MULTIPLICITY of unit payments (up to r <= a+1
   channels), the second channel any proof must bound. Unbounded:
   B** itself (Wieferich-type) and a.
+- 2026-12-06: **CP-SAT component box (new capability).** OR-Tools
+  CP-SAT with the exact valuation linearisation (per odd prime r:
+  sum_q v_r(q+1) x_q - sum_e e x_{r^e} = -v_r(2^a+1); v2 budget;
+  at-most-one exponent per prime). Controls: a=6 finds 87360 only;
+  a=18 finds Wall only then INFEASIBLE (B=1e7, 20s). Results (label
+  (d) computational, solver-dependent): at B=1e7, for every a in
+  1..30, the only solutions in the box are the known UPNs with
+  those a (a=1: 6,90; a=2: 60; a=6: 87360; a=18: Wall) — a=16 and
+  a=20..30 are INFEASIBLE in ~16s each, closing the DFS gaps at
+  this box. At B=1e6, a=31..40 also infeasible (several trivially,
+  where the seed prime itself exceeds the box). This matches the
+  published 1e7 box result per-a; a UPN with any a in 1..30 must
+  have an odd component >1e7 (or a outside 1..30).
