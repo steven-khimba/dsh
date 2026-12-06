@@ -435,3 +435,13 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   (which do real work via exact ILP closure). Unconditional
   proof needs an ingredient bounding a itself.
 - 2026-12-06: B=3e7 upward: a=35,39,43,48 also infeasible.
+- 2026-12-06: seed Zsigmondy (subagent + own data to a=30):
+  for a != 3, 2^a+1 has a primitive prime divisor p with
+  ord_p(2)=2a, hence p=1 mod 2a, p>=2a+1, forced into the support
+  (a=3 is the Zsigmondy exception: 2^3+1=9). Verified by factoring
+  2^a+1 and computing orders for a<=30 (e.g. a=18: 37,109;
+  a=16: 65537; a=28: 15790321). Verdict: this forces a large seed
+  prime but NO bound on a from the scalar identities (product,
+  t-sum, e_i<=(P-1)/2) — they remain feasible for arbitrarily
+  large prime a. Any a-bound must use the prime-by-prime odd-part
+  production identity, not scalar budgets.
