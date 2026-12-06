@@ -434,3 +434,4 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   bounds a, and gives bounds far weaker than our searches
   (which do real work via exact ILP closure). Unconditional
   proof needs an ingredient bounding a itself.
+- 2026-12-06: B=3e7 upward: a=35,39,43,48 also infeasible.
