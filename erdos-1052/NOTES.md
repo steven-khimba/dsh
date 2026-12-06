@@ -419,3 +419,18 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   bounds need SW largest-prime valuation induction, not growth
   chains.
 - 2026-12-06: B=3e7 upward: a=33,37,41,46 also infeasible.
+- 2026-12-06: SW largest-prime induction (subagent, proved):
+  P=max prime: P | 2^a+1 or P | q_j+1 for p_j<P; descending
+  payer has e>=2 and q>=P-1. Corrections to naive claims: payer
+  exponent e is NOT <= (P-1)/2 locally (counterexample 3^6=-1
+  mod 5, s=2, e/s=3 odd — the odd quotient e/s is uncontrolled);
+  globally Zsigmondy gives e_i <= (P-1)/2 for every i (circular
+  with (1), a mutual recursion, not a bound). Payer chains: seed
+  termination, e=1 ASCENT, or e>=2 descent — Wall walk
+  313->5->79->157->13... shows ascent, not pure descent. Closed
+  SCCs (no seed/external input) are impossible by log-loss
+  (LHS >= |S| log2 > RHS), strengthening source-SCC theorem.
+  Diagnosis: induction is a-relative everywhere; it nowhere
+  bounds a, and gives bounds far weaker than our searches
+  (which do real work via exact ILP closure). Unconditional
+  proof needs an ingredient bounding a itself.
