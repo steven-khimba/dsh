@@ -253,3 +253,13 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   (3,5,7) prefix family, still >280s. a=16 k>=9 remains beyond both
   DFS+P6 and the Python residual solver (>240s each) — CP-SAT-class
   tooling or debt-guided ordering needed there.
+- 2026-12-06: **a=18 complete within caps (q<=1e7): the only UPN with
+  v2(n)=18 and all odd components <=1e7 is Wall's number.** k=14 was
+  the last gap: seed-mandatory (5,13,37,109 in support) forces the
+  component order — after (3,5), the third prime is in {7,11,13};
+  after (3,5,7), the fourth is in {11,13} (11 dies by debt: 5 and 11
+  would each produce a factor 3, exceeding e_3=1; 13 explored 152k
+  nodes). All prefix shards enumerated and empty; remaining prime
+  powers excluded by remaining-product bounds (fourth component
+  q<=111 from (1+1/q)^10 >= residual 1.0937). Independent check:
+  k=11 full search finds Wall and nothing else.
