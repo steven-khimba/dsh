@@ -472,3 +472,13 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   independent code paths for the sampled values.
 - 2026-12-06: B=1e7 box extended to a=61..72 — all infeasible.
 - 2026-12-06: B=1e7 box extended to a=73..80 — all infeasible.
+- 2026-12-06: production at a primitive seed prime (subagent;
+  full paper `production-at-primitive-prime.md`). For a<=60,
+  all 98 primitive incidences have v_P(2^a+1)=1 (double-checked
+  mod P^2), so an unpaid primitive prime has exponent exactly 1.
+  Payers of P are distinct components q>=P-1>=2a costing budget,
+  but their number can be 0. Abstract feasibility construction
+  satisfies production-at-P, k<=a+1, t-sum, exact product budget,
+  all-seeds-in-support for arbitrarily large prime a: the single-P
+  row cannot bound a either. What remains is the full coupled
+  system (all rows jointly + integrality of q_j+1).
