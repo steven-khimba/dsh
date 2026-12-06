@@ -297,3 +297,10 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   where the seed prime itself exceeds the box). This matches the
   published 1e7 box result per-a; a UPN with any a in 1..30 must
   have an odd component >1e7 (or a outside 1..30).
+- 2026-12-06: **Box extended to B=3e7** (1,858,694 vars, ~48s per a,
+  SPF-sieve build in `upn_cpsat2.py`): for every a in 1..30, the only
+  UPNs with all odd components <=3e7 are the five known (a=1: 6,90;
+  a=2: 60; a=6: 87360; a=18: Wall; verified then INFEASIBLE for the
+  remainder in each case). This extends the published 1e7 component
+  box 3x for a<=30. Still (d) computational: any UPN with a in 1..30
+  has an odd component >3e7; a>=31 untouched at this box.
