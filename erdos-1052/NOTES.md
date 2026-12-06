@@ -406,3 +406,15 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
 - 2026-12-06: B=3e7 spot extension upward: a=31,34,38,42 all
   infeasible (no in-box UPN at those a in the larger box either).
 - 2026-12-06: B=3e7 upward: a=32,36,40,44 also infeasible.
+- 2026-12-06: carrier trichotomy (subagent, proved). Component
+  with t=v2(p^e+1)>=2: e is odd and t=v2(p+1) exactly (even e
+  gives t=1). e=1 carriers DESCEND strictly (u=(p+1)/2^t < p);
+  the naive "carrier forces a large prime" claim is FALSE
+  (Wall 79: t=4, u=5; arithmetic example 359: t=3, u=45). Odd
+  e>=3 carriers force a Zsigmondy prime q=1 mod 2e, q>=2e+1,
+  with no size comparison to p (19^3 -> S=343=7^3). Counting:
+  N_{>=T} <= (a+1)/T, unimprovable from budget/closure/product
+  alone (no injectivity: 79->5 and 19->5 share a target). All
+  t>=2 components in the known five have e=1. Stronger carrier
+  bounds need SW largest-prime valuation induction, not growth
+  chains.
