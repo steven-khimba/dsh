@@ -367,3 +367,18 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   1..40; S={3,5} infeasible at sampled even a in 2..40 (a=18
   correctly excluded: Wall has S={5} only). No kernel-stratified
   example beyond the known two in any tested slice.
+- 2026-12-06: residue x log-loss (subagent; (A)=LTS residue as
+  black box, @adammcarter). Proved: even exponent => t=1 exactly;
+  full mod-3 table for u=(p^e+1)/2^t — p=1 mod3 never pays 3,
+  p=2 mod3 with e odd forces edge to 3, p=2 mod3 with e even has
+  u=1 mod3 (even class-2 multiplicity in u). No Z/2 grading of the
+  graph, only a parity cocycle; colour-2 seed forced by 4|a
+  (2^a+1=2 mod3), colour-1 seed not forced. New quantitative
+  consequence: even-exponent components contribute delta-mass at
+  most log(12/pi^2)=0.195 (Euler product over distinct primes,
+  e>=2), while residue needs >=0.437, so at least TWO odd-exponent
+  components must exist in the residue case. No bound on a from
+  (A)+(B): four slacks identified (large-prime even components
+  are delta-free, single high-v2 carrier, seed_S can be ~2^a,
+  E_S/Leak signs not in (B)). Wall's 5^4 is the unique even-e
+  component in the known five and matches P1/P2 exactly.
