@@ -454,3 +454,4 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
 - 2026-12-06: B=1e8 upward completed to a=38: a=35, a=37 also
   empty. Clean statement: for a<=38, in-box (components<=1e8)
   UPNs are exactly the five known.
+- 2026-12-06: B=1e8 coverage extended to a=40 (a=39,40 empty).
