@@ -389,3 +389,13 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   for seed primes outside the candidate set, i.e. it is a
   relaxation there — infeasibility of the relaxation still implies
   infeasibility in the box; all found solutions are sigma*-verified.
+- 2026-12-06: **B=1e8 sweep for a<=30 complete** (`upn_sweep1e8.py`,
+  3077s total, factorisation cached once): for every a in 1..30 the
+  only in-box UPNs are the five known (a=1: 90,6; a=2: 60; a=6:
+  87360; a=18: Wall — a=16,18,20 run separately, same outcome).
+  Independent spot-check of a=12 with the per-a builder
+  (`upn_cpsat2.py`): INFEASIBLE, agreeing. Headline (d):
+  **any unitary perfect number with 1<=a<=30 has an odd prime-power
+  component > 1e8**, unless it is one of the five known. This
+  extends the published 1e7 box tenfold for a<=30. Solver-dependent;
+  quote with an independent re-run before treating as settled.
