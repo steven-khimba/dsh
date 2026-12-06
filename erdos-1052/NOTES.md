@@ -233,3 +233,14 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   mandatory 65537 seed component). a=16 k>=9 untouched. The hot core
   is always the 87360 prefix 3,5,7,13 — a MITM residual solver is
   the right tool there, not deeper DFS sharding.
+- 2026-12-06: **a=16, k=8 now complete within caps (no solutions).**
+  Closed by: fastk shards over first/second components (all empty),
+  `upn_residual.py` (exact last-component solve, validated on
+  [7,13], [3], [5], [313] residuals) for the (3,5,7,13)+65537 hot
+  core (residual 1.01559401, 3 more components: none), and
+  max-product bounds excluding unrun prime powers (smallest prime
+  <=23 since (1+1/p) over the 8 smallest primes >=29 peaks at ~1.22<2;
+  3^6, 5^5+ etc. similarly <2). Note: an early residual run had a
+  start-prime bug (searched only primes >65537) and reported an
+  invalid empty; fixed and reran (0.2s, empty, solver validated).
+  a=16 remaining: k>=9.
