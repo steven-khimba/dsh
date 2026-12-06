@@ -263,3 +263,12 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   powers excluded by remaining-product bounds (fourth component
   q<=111 from (1+1/q)^10 >= residual 1.0937). Independent check:
   k=11 full search finds Wall and nothing else.
+- 2026-12-06: a=19 complete within caps, no solutions (892,718
+  nodes, 6.5s — the large seed prime 174763 is a strong constraint).
+  a=20..30 unsharded all exceed 240s; a=20 also resists k-shards
+  (k=11,13,15,17): its seed 17*61681 sits mid-ordering, unlike
+  a=18's early seed primes. Caveat for a>=23: seed prime of 2^a+1
+  can exceed the PMAX=200000 candidate list (a=23: 2796203) — PMAX
+  must be raised past the largest seed prime before claiming a
+  search covers that a. Current frontier: a<=19 except a=16 (k>=9)
+  classified within caps; a>=20 needs debt-guided ordering or CP-SAT.
