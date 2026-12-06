@@ -465,3 +465,8 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   (6, 60, 90, 87360, Wall's). Equivalently a sixth UPN either
   has a>60 or an odd component >1e8. Ten times the published
   1e7 component box, over a up to 60.
+- 2026-12-06: independent re-verification spot-checks of the
+  B=1e8 headline with the second builder (`upn_cpsat2.py`,
+  per-a model construction): a=12, a=24, a=47 all INFEASIBLE,
+  agreeing with the sweep builder. Headline stands with two
+  independent code paths for the sampled values.
