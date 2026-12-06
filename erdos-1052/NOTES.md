@@ -449,3 +449,5 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   (only-known-five statement now covers a<=32 at B=1e8).
 - 2026-12-06: B=1e8 upward: a=33, a=34 also empty (coverage
   now a<=34 at B=1e8).
+- 2026-12-06: B=1e8 upward: a=36, a=38 also empty (coverage
+  a<=38 even/1..34 all; odds 35,37 at B=3e7).
