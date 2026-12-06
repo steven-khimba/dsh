@@ -447,3 +447,5 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   production identity, not scalar budgets.
 - 2026-12-06: B=1e8 extended upward: a=31 and a=32 also empty
   (only-known-five statement now covers a<=32 at B=1e8).
+- 2026-12-06: B=1e8 upward: a=33, a=34 also empty (coverage
+  now a<=34 at B=1e8).
