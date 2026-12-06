@@ -244,3 +244,12 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   start-prime bug (searched only primes >65537) and reported an
   invalid empty; fixed and reran (0.2s, empty, solver validated).
   a=16 remaining: k>=9.
+- 2026-12-06: `upn_fastp6.cpp` ports P6 (exact last-component solve)
+  into the C++ DFS — Wall's 313 is now computed, not iterated.
+  **a=18 within caps: k=11 full search (1,242,187 nodes, 10s) finds
+  ONLY Wall's number** — the scout's mandatory positive control passes
+  at full-search level. Also complete and empty: k in
+  {1..10,12,13,15,16,17,18,19}. k=14: all shards empty except the
+  (3,5,7) prefix family, still >280s. a=16 k>=9 remains beyond both
+  DFS+P6 and the Python residual solver (>240s each) — CP-SAT-class
+  tooling or debt-guided ordering needed there.
