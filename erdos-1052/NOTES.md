@@ -482,3 +482,4 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   all-seeds-in-support for arbitrarily large prime a: the single-P
   row cannot bound a either. What remains is the full coupled
   system (all rows jointly + integrality of q_j+1).
+- 2026-12-06: B=1e7 box extended to a=81..88 — all infeasible.
