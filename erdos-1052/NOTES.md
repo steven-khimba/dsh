@@ -457,3 +457,4 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
 - 2026-12-06: B=1e8 coverage extended to a=40 (a=39,40 empty).
 - 2026-12-06: B=1e8 coverage to a=42 (a=41,42 empty).
 - 2026-12-06: B=1e8 coverage to a=44 (a=43,44 empty).
+- 2026-12-06: B=1e8 coverage to a=46 (a=45,46 empty).
