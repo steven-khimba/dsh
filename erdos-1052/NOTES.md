@@ -321,3 +321,15 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   distinct SCCs (79 inside 5's own SCC). A real bound needs
   simultaneous divisibility / size descent around cycles — a new
   ingredient, not payment counting.
+- 2026-12-06: **Source-SCC seed theorem (proved).** Every source
+  SCC of the dependency condensation contains a seed prime
+  (p | 2^a+1). Proof: source-ness gives prod_{S} p^e = prod_S U_j^S
+  <= prod u_j < prod p^e_j, contradiction if no seed input, since
+  u_j <= (p^e_j+1)/2 < p^e_j termwise. Hence #source SCCs <=
+  omega(2^a+1), and every SCC is seed-fed by ancestry. Exact
+  log-loss identity per SCC: sum_j L_j = log seed_S + log E_S -
+  sum log Leak_j, with L_j = t_j log2 - log(1+p^-e) >= log(3/2),
+  so |S| log(3/2) <= log seed_S + log E_S. Wall's cycle saturates
+  it: sum L_j = log 125 exactly (seed 5 x external 25). Not bounded:
+  #cyclic SCCs beyond a+1 (a single seed can head long ancestry),
+  and payer multiplicity still needs LTE/order arithmetic of u_j.
