@@ -309,3 +309,15 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   a=16 and a=20 INFEASIBLE. A full a=1..30 sweep at B=1e8 is ~90 min
   sequential — worth doing once as a single batch job with an
   independent re-verifier before quoting it as a settled record.
+- 2026-12-06: multiplicity attack (subagent, proved): NO bound on
+  unit payments into a fixed prime follows from the valuation
+  identity, both budgets, density, or the dependency graph. Proved:
+  t <= e_p, t <= a+1, sum over payers of log(1+q^-f) < log 2 (so
+  max payer > 1/(2^(1/t)-1) ~ t/log2), each payer ultimately
+  depends on a seed singleton or a directed cycle (ancestry lemma).
+  Refuted: payer distinctness across SCCs/source SCCs — a finite
+  countermodel has one cyclic SCC supporting arbitrarily many
+  payers of the same p. Wall's payers {19,79,109} happen to lie in
+  distinct SCCs (79 inside 5's own SCC). A real bound needs
+  simultaneous divisibility / size descent around cycles — a new
+  ingredient, not payment counting.
