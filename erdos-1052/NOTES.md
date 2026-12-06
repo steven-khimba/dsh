@@ -333,3 +333,22 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   it: sum L_j = log 125 exactly (seed 5 x external 25). Not bounded:
   #cyclic SCCs beyond a+1 (a single seed can head long ancestry),
   and payer multiplicity still needs LTE/order arithmetic of u_j.
+- 2026-12-06: Left to Solve wiki audit (wiki.lefttosolve.com API).
+  Their Lean reduction R1: goal <=> H1 (Graham squarefree, published)
+  + H2 (exists A: v2(n) <= A for non-squarefree odd part), using
+  already-formalised sigma* product formula, SW Thm 4 (fixed-k
+  finiteness, via a reusable peeling lemma: for fixed k, sets with
+  prod(1+1/q)=r are finite since (1+1/m)^(k+1) -> 1 bounds the
+  smallest component), and #primes <= a+2. Their H2 split (proved):
+  if the repeated-prime set S is "admissible" (all z>=128,
+  z>=|S|+3, prod (z+1)/(z-2-|S|) <= 2101/2097) then a<=9 outside a
+  residue (4|a, 3|n, some z=2 mod 3 in N divides 2^a+1, every
+  z=2 mod 3 in N has even exponent). Remaining: dense/small kernel
+  (single repeated prime <2100; even S={3} open) and the residue.
+  Borrow: (i) target H2 exactly; (ii) mod-3 residue arithmetic is a
+  new handle — even-exponent z=2 mod 3 components cost t=1;
+  (iii) our SCC/log-loss results are NOT in their library (their
+  route is Graham descent, not graph theory) — complementary.
+  Proposed combination: attack S={3} and the residue with our
+  kernel/CP-SAT tools restricted by kernel set S; a<=9 cases from
+  their theorem plus fixed-a finiteness bound the sparse side.
