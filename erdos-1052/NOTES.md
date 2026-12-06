@@ -445,3 +445,5 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   t-sum, e_i<=(P-1)/2) — they remain feasible for arbitrarily
   large prime a. Any a-bound must use the prime-by-prime odd-part
   production identity, not scalar budgets.
+- 2026-12-06: B=1e8 extended upward: a=31 and a=32 also empty
+  (only-known-five statement now covers a<=32 at B=1e8).
