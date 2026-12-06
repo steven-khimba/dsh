@@ -382,3 +382,10 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   are delta-free, single high-v2 carrier, seed_S can be ~2^a,
   E_S/Leak signs not in (B)). Wall's 5^4 is the unique even-e
   component in the known five and matches P1/P2 exactly.
+- 2026-12-06: general box extended upward: B=1e6 infeasible for
+  every a in 31..60 sampled (all of 31..60 in fact; several are
+  trivial since a prime factor of 2^a+1 exceeds the box and must
+  itself be a component). Note the model drops seed-prime equations
+  for seed primes outside the candidate set, i.e. it is a
+  relaxation there — infeasibility of the relaxation still implies
+  infeasibility in the box; all found solutions are sigma*-verified.
