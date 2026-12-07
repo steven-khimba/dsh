@@ -61,11 +61,12 @@ for a in A_LIST:
         if terms: model.add(sum(terms) == -seed.get(r, 0))
         elif seed.get(r, 0): model.add_bool_or([])  # infeasible marker: empty sum == -s impossible -> use constant false
     solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = 600
+    solver.parameters.max_time_in_seconds = 3600
     solver.parameters.num_search_workers = 8
     found = []
     for _ in range(10):
         status = solver.solve(model)
+        print(f"STATUS a={a} {solver.status_name(status)}", flush=True)
         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE): break
         qs = [cands[i][0] for i in range(len(cands)) if solver.value(x[i])]
         m = 1
