@@ -572,3 +572,6 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   script now logs solver status per solve. Headline
   extended: B=1e8 coverage now a<=260 (246..258, 259, 260
   all empty in the batch/audit runs).
+- 2026-12-07: B=1e8 coverage extended to a=275 (batch
+  261..275, every solver status INFEASIBLE on the
+  status-logging script).
