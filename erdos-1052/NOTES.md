@@ -525,3 +525,5 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   111..120 all empty).
 - 2026-12-06: B=1e8 coverage extended to a=130 (batch
   121..130 all empty).
+- 2026-12-06: B=1e8 coverage extended to a=140 (batch
+  131..140 all empty).
