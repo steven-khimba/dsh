@@ -562,3 +562,13 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   logging + 3600s cap). a=259, a=260 were stopped mid-audit
   and are likewise unclaimed. All other results used solvers
   that printed INFEASIBLE explicitly, or DFS — unaffected.
+- 2026-12-07: **audit closed.** Status-visible re-runs
+  (3600s cap, STATUS printed): a=239 INFEASIBLE (758s),
+  a=259 INFEASIBLE (7539s elapsed incl. build — a very hard
+  solve), a=260 INFEASIBLE (113s). The a=239 flag is lifted;
+  it was a slow solve, not a timeout. Retro-check of all
+  other sweep entries: elapsed_a <= 140s except a=239, so
+  no other value could have hit the old 600s cap. Sweep
+  script now logs solver status per solve. Headline
+  extended: B=1e8 coverage now a<=260 (246..258, 259, 260
+  all empty in the batch/audit runs).
