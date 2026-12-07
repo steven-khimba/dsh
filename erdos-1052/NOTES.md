@@ -536,3 +536,8 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   161..175 all empty).
 - 2026-12-06: B=1e8 coverage extended to a=190 (batch
   176..190 all empty).
+- 2026-12-06: **B=1e8 coverage complete to a=200** (batch
+  191..200 all empty). Consolidated headline (d): for
+  1<=a<=200, the only UPNs with all odd prime-power
+  components <=1e8 are the five known. A sixth UPN has
+  a>200 or an odd component >1e8.
