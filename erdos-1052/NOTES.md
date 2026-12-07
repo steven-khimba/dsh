@@ -551,3 +551,14 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
 - 2026-12-07: B=1e8 coverage extended to a=245 (batch
   231..245 all empty; a=239 was a hard solve, 760s, still
   infeasible).
+- 2026-12-07: **CORRECTION / audit flag.** The sweep script
+  capped each CP-SAT solve at 600s and printed only the
+  solution list, so a timeout (UNKNOWN) would look like an
+  empty result. Re-examination of elapsed times: every
+  reported a had elapsed_a ~90-140s (build-dominated, solve
+  returned quickly) EXCEPT a=239 (760s), which is therefore
+  **provisional, not proved infeasible**, pending the status-
+  visible re-run now in progress (script patched: status
+  logging + 3600s cap). a=259, a=260 were stopped mid-audit
+  and are likewise unclaimed. All other results used solvers
+  that printed INFEASIBLE explicitly, or DFS — unaffected.
