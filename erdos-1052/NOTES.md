@@ -527,3 +527,6 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   121..130 all empty).
 - 2026-12-06: B=1e8 coverage extended to a=140 (batch
   131..140 all empty).
+- 2026-12-06: B=1e8 coverage extended to a=150 (batch
+  141..150 all empty). For 1<=a<=150 the in-box (components
+  <=1e8) UPNs are exactly the five known.
