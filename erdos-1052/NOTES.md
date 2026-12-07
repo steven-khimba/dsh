@@ -541,3 +541,6 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
   1<=a<=200, the only UPNs with all odd prime-power
   components <=1e8 are the five known. A sixth UPN has
   a>200 or an odd component >1e8.
+- 2026-12-06: re-verification spot-check at the a=200
+  milestone: a=150 with the second builder INFEASIBLE,
+  agreeing with the sweep.
