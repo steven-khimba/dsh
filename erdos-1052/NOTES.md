@@ -544,3 +544,5 @@ $5^4\to313$ Zsigmondy re-entry is the precise obstruction.
 - 2026-12-06: re-verification spot-check at the a=200
   milestone: a=150 with the second builder INFEASIBLE,
   agreeing with the sweep.
+- 2026-12-06: B=1e8 coverage extended to a=215 (batch
+  201..215 all empty).
