@@ -4,6 +4,8 @@ import type { Env } from './types.js';
 /** Reserved actor for automation that runs without an acting member. */
 export const SYSTEM_USAGE_USER = 'system';
 
+export type ModelRequestTerminal = 'model_request_completed' | 'model_request_transport_finished' | 'model_request_incomplete' | 'model_request_malformed_tool_input' | 'model_request_cancelled' | 'model_request_provider_failed' | 'model_request_stream_failed';
+
 /** Calendar-period selector for the administrator Usage report. */
 export const usagePeriodSchema = z.enum(['day', 'week', 'month']);
 export type UsagePeriod = z.infer<typeof usagePeriodSchema>;
@@ -90,23 +92,28 @@ export function mergeProviderUsage(previous: TokenUsageSample | undefined, raw: 
   if (Object.keys(usage).length === 0) return previous;
   const promptDetails = object(usage.prompt_tokens_details);
   const completionDetails = object(usage.completion_tokens_details);
+  const recognised = ['input_tokens', 'output_tokens', 'prompt_tokens', 'completion_tokens', 'total_tokens',
+    'cache_read_input_tokens', 'cache_creation_input_tokens'].some(key => typeof usage[key] === 'number')
+    || typeof promptDetails.cached_tokens === 'number' || typeof completionDetails.reasoning_tokens === 'number';
+  if (!recognised) return previous;
   const prompt = typeof usage.prompt_tokens === 'number' ? count(usage.prompt_tokens) : undefined;
   const cached = typeof promptDetails.cached_tokens === 'number' ? count(promptDetails.cached_tokens) : undefined;
-  const input = usage.input_tokens !== undefined
+  const input = typeof usage.input_tokens === 'number'
     ? count(usage.input_tokens)
     : prompt !== undefined ? Math.max(0, prompt - (cached ?? 0)) : undefined;
-  const cacheRead = usage.cache_read_input_tokens !== undefined
+  const cacheRead = typeof usage.cache_read_input_tokens === 'number'
     ? count(usage.cache_read_input_tokens)
     : prompt !== undefined ? cached ?? 0 : undefined;
-  const output = usage.output_tokens ?? usage.completion_tokens;
+  const output = typeof usage.output_tokens === 'number' ? usage.output_tokens
+    : typeof usage.completion_tokens === 'number' ? usage.completion_tokens : undefined;
   const reasoning = completionDetails.reasoning_tokens;
   return {
     inputTokens: input ?? previous?.inputTokens ?? 0,
     outputTokens: output !== undefined ? count(output) : previous?.outputTokens ?? 0,
     cacheReadTokens: cacheRead ?? previous?.cacheReadTokens ?? 0,
-    cacheWriteTokens: usage.cache_creation_input_tokens !== undefined
+    cacheWriteTokens: typeof usage.cache_creation_input_tokens === 'number'
       ? count(usage.cache_creation_input_tokens) : previous?.cacheWriteTokens ?? 0,
-    reasoningTokens: reasoning !== undefined ? count(reasoning) : previous?.reasoningTokens ?? 0,
+    reasoningTokens: typeof reasoning === 'number' ? count(reasoning) : previous?.reasoningTokens ?? 0,
   };
 }
 
@@ -154,6 +161,20 @@ export async function recordUserModelUsage(env: Pick<Env, 'DB'>, input: UsageRec
         usage?.cacheWriteTokens ?? 0, usage?.reasoningTokens ?? 0).run();
   } catch (error) {
     console.warn(JSON.stringify({ event: 'model_usage_record_failed', category: error instanceof Error ? error.name : 'Unknown' }));
+  }
+}
+
+/** Accumulates one admitted request's observed provider usage for a single terminal log. */
+export class RequestUsageRecorder {
+  private observed: TokenUsageSample | undefined;
+  private recorded = false;
+
+  observe(usage: TokenUsageSample): void { this.observed = usage; }
+
+  record(env: Pick<Env, 'DB'>, organisationId: string, userId: string, day: string, waitUntil: (promise: Promise<unknown>) => void): void {
+    if (this.recorded) return;
+    this.recorded = true;
+    waitUntil(recordUserModelUsage(env, { organisationId, userId, day, requests: 1, usage: this.observed }));
   }
 }
 
@@ -241,10 +262,11 @@ export async function organisationUsage(
     })
     .sort((left, right) => right.totalTokens - left.totalTokens || right.requests - left.requests
       || (left.email ?? left.name ?? left.userId).localeCompare(right.email ?? right.name ?? right.userId));
-  // A member with no usage in the period is still part of the team report.
+  // An active member with no usage in the period is still part of the team
+  // report. Inactive and removed members only appear where they have usage.
   const seen = new Set(users.map(row => row.userId));
   for (const member of members.results) {
-    if (seen.has(member.id)) continue;
+    if (member.status !== 'active' || seen.has(member.id)) continue;
     users.push({ userId: member.id, name: member.name, email: member.email, role: member.role, status: member.status, ...usageCounts(0) });
   }
   return {

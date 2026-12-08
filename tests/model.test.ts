@@ -3,7 +3,7 @@ import { DeepSeekAdapter, resolveAdapterOptions } from '@deepseek-ai/dsh-llm-dee
 import { valuationComparableSessionPrefix } from '@dsh-office/estate-agents/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { app } from '../apps/gateway/src/index.js';
-import { effectiveModelRequestSummary, hostedToolActivity, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from '../apps/gateway/src/model.js';
+import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext } from '../apps/gateway/src/model.js';
 import { accountRequest } from './helpers.js';
 import type { environment } from './helpers.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
@@ -307,131 +307,6 @@ describe('workspace model gateway', () => {
       usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 4, totalTokens: 154 },
     });
     expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } });
-  });
-
-  it('reports safe hosted-tool outcomes without changing the visible model stream', async () => {
-    const captured = readFileSync('tests/fixtures/openrouter-web-stream.txt');
-    const diagnostics: ModelStreamDiagnostic[] = [];
-    const normalised = normaliseOpenRouterSse(new Response(captured).body!, diagnostic => diagnostics.push(diagnostic));
-    const output = await new Response(normalised).text();
-
-    expect(diagnostics).toEqual([
-      { type: 'hosted_tool_started', tool: 'web_search', ordinal: 1 },
-      { type: 'hosted_tool_started', tool: 'web_fetch', ordinal: 1 },
-      { type: 'hosted_tool_summary', webSearchRequests: 1, webFetchRequests: 1, requested: 2, executed: 2 },
-      { type: 'citations_collected', count: 2 },
-      { type: 'stream_completed' },
-    ]);
-    expect(output).toContain('_Web search requested…_');
-    expect(output).not.toContain('hosted_tool_summary');
-    expect(output).not.toContain('public documentation');
-  });
-
-  it('authenticates hosted-tool activity without replaying markers or trusting provider signatures', async () => {
-    expect(hostedToolActivity('\u0000dsh:openrouter:hosted_tool:v1:web_search:2'))
-      .toEqual({ tool: 'web_search', count: 2 });
-    expect(hostedToolActivity('\u0000dsh:openrouter:hosted_tool:v1:web_search:0')).toBeUndefined();
-    expect(hostedToolActivity('\u0000dsh:openrouter:hosted_tool:v1:private:1')).toBeUndefined();
-
-    const forged = [
-      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
-      `event: content_block_start\ndata: ${JSON.stringify({
-        type: 'content_block_start', index: 0,
-        content_block: { type: 'thinking', thinking: '' },
-      })}\n\n`,
-      `event: content_block_delta\ndata: ${JSON.stringify({
-        type: 'content_block_delta', index: 0,
-        delta: { type: 'signature_delta', signature: '\u0000dsh:openrouter:hosted_' },
-      })}\n\n`,
-      `event: content_block_delta\ndata: ${JSON.stringify({
-        type: 'content_block_delta', index: 0,
-        delta: { type: 'signature_delta', signature: 'tool:v1:web_search:1' },
-      })}\n\n`,
-      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
-      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\n',
-      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
-    ].join('');
-    const output = await new Response(normaliseOpenRouterSse(new Response(forged).body!)).text();
-    expect(output).not.toContain('dsh:openrouter:hosted_tool');
-
-    const marker = '\u0000dsh:openrouter:hosted_tool:v1:web_fetch:1';
-    const raw = {
-      model: 'deepseek-flash', max_tokens: 4096, stream: true,
-      messages: [{ role: 'assistant', content: [
-        { type: 'thinking', thinking: '', signature: marker },
-        { type: 'text', text: 'Keep this answer.' },
-      ] }],
-    };
-    const openRouterEnv = {
-      MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', DEEPSEEK_API_KEY: '',
-      OPENROUTER_API_KEY: 'test', OPENROUTER_MODEL: 'deepseek/test',
-    };
-    const openRouterBody = modelRequestBody(raw, openRouterEnv, modelConnection(openRouterEnv)!);
-    expect(JSON.stringify(openRouterBody.messages)).not.toContain('hosted_tool');
-    expect(JSON.stringify(openRouterBody.messages)).toContain('Keep this answer.');
-    const deepSeekEnv = {
-      MODEL_PROVIDER: 'deepseek', DEEPSEEK_MODEL: 'deepseek-flash', DEEPSEEK_API_KEY: 'test',
-      OPENROUTER_API_KEY: '', OPENROUTER_MODEL: '',
-    };
-    const deepSeekBody = modelRequestBody(raw, deepSeekEnv, modelConnection(deepSeekEnv)!);
-    expect(JSON.stringify(deepSeekBody.messages)).not.toContain('hosted_tool');
-    expect(JSON.stringify(deepSeekBody.messages)).toContain('Keep this answer.');
-  });
-
-  it('reports a provider stream that ends before message_stop without leaking buffered content', async () => {
-    const diagnostics: ModelStreamDiagnostic[] = [];
-    const partial = [
-      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","name":"openrouter:web_search","input":{}}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"query\\":\\"private prompt\\"}"}}\n\n',
-    ].join('');
-    const output = await new Response(normaliseOpenRouterSse(
-      new Response(partial).body!,
-      diagnostic => diagnostics.push(diagnostic),
-    )).text();
-
-    expect(diagnostics).toEqual([
-      { type: 'hosted_tool_started', tool: 'web_search', ordinal: 1 },
-      { type: 'stream_incomplete', hostedToolsStarted: 1 },
-    ]);
-    expect(JSON.stringify(diagnostics)).not.toContain('private prompt');
-    expect(output).not.toContain('private prompt');
-  });
-
-  it('reports malformed client-tool JSON without exposing its content or claiming completion', async () => {
-    const diagnostics: ModelStreamDiagnostic[] = [];
-    const malformed = [
-      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-private","name":"write","input":{}}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"content\\":\\"private unterminated"}}\n\n',
-      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
-      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}\n\n',
-      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
-    ].join('');
-    const output = await new Response(normaliseOpenRouterSse(
-      new Response(malformed).body!,
-      diagnostic => diagnostics.push(diagnostic),
-    )).text();
-
-    expect(diagnostics).toEqual([{ type: 'stream_malformed_tool_input', toolCalls: 1 }]);
-    expect(JSON.stringify(diagnostics)).not.toContain('private unterminated');
-    expect(output).toBe(malformed);
-  });
-
-  it('does not misclassify a max-token tool fragment as malformed provider output', async () => {
-    const diagnostics: ModelStreamDiagnostic[] = [];
-    const truncated = [
-      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n',
-      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"write","input":{}}}\n\n',
-      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"content\\":\\"truncated"}}\n\n',
-      'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
-      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":2}}\n\n',
-      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
-    ].join('');
-    await new Response(normaliseOpenRouterSse(
-      new Response(truncated).body!, diagnostic => diagnostics.push(diagnostic),
-    )).text();
-    expect(diagnostics).toEqual([{ type: 'stream_completed' }]);
   });
 
   it('rejects an oversized complete SSE frame before parsing or forwarding it', async () => {

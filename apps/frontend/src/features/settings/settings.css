@@ -159,3 +159,35 @@ label.settings-button:has(> input:disabled) { cursor:not-allowed; opacity:.55 }
   .settings-logo-actions { justify-content:flex-start }
   .settings-logo-actions .settings-button { width:100% }
 }
+
+.usage-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-bottom:14px }
+.usage-periods { display:inline-flex; padding:3px; border:1px solid var(--line); border-radius:var(--control-radius,8px); background:var(--surface) }
+.usage-periods button { min-height:38px; min-width:64px; padding:6px 12px; border:0; border-radius:6px; background:transparent; color:var(--muted); font:inherit; font-weight:650; cursor:pointer }
+.usage-periods button[aria-pressed="true"] { background:var(--blue); color:var(--accent-label) }
+.usage-periods button:disabled { cursor:not-allowed; opacity:.55 }
+.usage-summary { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin-bottom:18px }
+.usage-stat { display:flex; flex-direction:column; gap:3px; padding:14px 16px; border:1px solid var(--line); border-radius:var(--control-radius,8px); background:var(--surface) }
+.usage-stat>span { color:var(--muted); font-size:.78rem; font-weight:700; letter-spacing:.02em; text-transform:uppercase }
+.usage-stat strong { font-size:1.25rem; font-variant-numeric:tabular-nums }
+.usage-stat small { color:var(--muted); font-size:.75rem }
+.usage-bar { grid-column:1/-1; display:flex; overflow:hidden; min-height:6px; border-radius:999px; background:var(--line) }
+.usage-bar span { min-width:2px; background:var(--blue); border-right:1px solid var(--surface) }
+.usage-bar span:last-child { border-right:0 }
+.usage-table-wrap { overflow:auto; max-width:100% }
+.usage-table { width:100%; border-collapse:collapse; font-size:.875rem }
+.usage-table th,.usage-table td { padding:10px 12px; border-bottom:1px solid var(--line); text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap }
+.usage-table thead th { color:var(--muted); font-size:.75rem; font-weight:700; text-transform:uppercase }
+.usage-table th:first-child,.usage-table td:first-child { text-align:left; white-space:normal }
+.usage-table tbody th { font-weight:650 }
+.usage-table tbody th span { display:block }
+.usage-table tbody th small,.usage-table td small { display:block; color:var(--muted); font-weight:500; font-variant-numeric:normal }
+.usage-table tfoot th,.usage-table tfoot td { border-top:2px solid var(--line); border-bottom:0; font-weight:700 }
+.usage-daily { margin-top:14px; color:var(--muted) }
+.usage-daily summary { min-height:44px; padding:10px 0; cursor:pointer; font-weight:650 }
+.usage-note { margin-top:14px; font-size:.78rem }
+@media(max-width:720px) {
+  .usage-toolbar { justify-content:flex-start }
+  .usage-summary { grid-template-columns:1fr }
+  .usage-table-wrap { overflow-x:auto }
+  .usage-table-wrap .usage-table { min-width:620px }
+}

@@ -93,3 +93,14 @@ existing contract.
 Automated checks establish repeatability. Signed-in staging acceptance remains
 required for provider, workspace, frame and real-browser behaviour that fixtures
 cannot prove.
+
+## Administrator usage reporting
+
+Owners and administrators have a Settings → Usage section. It reports the
+current UTC calendar day, week (Monday start) or month, with a company total and
+a separate row per member plus a reserved Automation row. Counts come from the
+DSH gateway's organisation-scoped `model_usage_user_daily` aggregates; no prompt,
+response, tool payload or CRM property content is exposed. Regular members have
+no Usage navigation or API access. This is a DSH-owned accounting surface, not a
+Harness plugin; the native chat usage pill remains a separate single-session
+view.

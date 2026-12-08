@@ -10,16 +10,17 @@ function setup(options:{pauseConsumption?:boolean;pauseActiveJob?:boolean;quotaE
   const values = new Map<string, unknown>([['jobId','job-a'],['epoch','epoch-a']]);
   let active = true;
   const consumptionStarted=deferred(),consumptionReleased=deferred(),activeJobStarted=deferred(),activeJobReleased=deferred();
-  const prepare = vi.fn((sql: string) => ({ bind: () => ({ first: async () => {
-    if(sql.includes('estate_jobs')){if(options.pauseActiveJob){activeJobStarted.resolve();await activeJobReleased.promise;}return active ? { organisation_id: 'org-a' } : null;}
+  const runs: Array<{ sql: string; values: unknown[] }> = [];
+  const prepare = vi.fn((sql: string) => ({ bind: (...values: unknown[]) => ({ first: async () => {
+    if(sql.includes('estate_jobs')){if(options.pauseActiveJob){activeJobStarted.resolve();await activeJobReleased.promise;}return active ? { organisation_id: 'org-a', actor_user_id: 'alice' } : null;}
     if(sql.includes('dsh_brochure_reservations'))return null;
     if(options.pauseConsumption){consumptionStarted.resolve();await consumptionReleased.promise;}
     return options.quotaExhausted ? null : {requests:1};
-  }, run: async () => ({ success: true }) }) }));
+  }, run: async () => { runs.push({ sql, values }); return { success: true }; } }) }));
   const env = { DB: { prepare }, OPENROUTER_API_KEY: 'test-secret', MODEL_PROVIDER: 'openrouter', DEEPSEEK_MODEL: 'deepseek-flash', OPENROUTER_MODEL: 'deepseek/example' } as unknown as Env;
   const ctx = { storage: { get: async (key: string) => values.get(key), put: async (key: string, value: unknown) => { values.set(key, value); }, delete: async (key:string) => values.delete(key) } } as unknown as DurableObjectState<object>;
   const container = new EstateContainer(ctx, env);
-  return { container, revoke: () => { active = false; }, consumptionStarted:consumptionStarted.promise, releaseConsumption:consumptionReleased.resolve, activeJobStarted:activeJobStarted.promise, releaseActiveJob:activeJobReleased.resolve };
+  return { container, runs, revoke: () => { active = false; }, consumptionStarted:consumptionStarted.promise, releaseConsumption:consumptionReleased.resolve, activeJobStarted:activeJobStarted.promise, releaseActiveJob:activeJobReleased.resolve };
 }
 const request = (body: unknown) => new Request('http://office.internal/model', { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body) });
 describe.each([
@@ -149,6 +150,20 @@ describe('isolated estate model broker', () => {
     const [url, options] = provider.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://openrouter.ai/api/v1/chat/completions'); const body=JSON.parse(options.body as string);
     expect(options.redirect).toBe('manual'); expect(body.model).toBe('google/gemini-2.5-flash'); expect(body.tools).toBeUndefined(); expect(body.max_tokens).toBe(16384);
+  });
+  it('records cached and reasoning tokens from the full provider usage payload', async () => {
+    const { container, runs } = setup();
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      choices: [{ message: { content: '{"colours":[]}' }, finish_reason: 'stop' }],
+      usage: { input_tokens: 50, output_tokens: 20, cache_read_input_tokens: 10, cache_creation_input_tokens: 4,
+        completion_tokens_details: { reasoning_tokens: 7 } },
+    })));
+    const response = await container.model(request({ kind: 'vision', system: 's', prompt: 'p' }), 'job-a', 'epoch-a');
+    expect(response.status).toBe(200);
+    const inserts = runs.filter(run => run.sql.includes('model_usage_user_daily'));
+    expect(inserts).toHaveLength(2);
+    expect(inserts[0]?.values.slice(0, 4)).toEqual(['org-a', 'alice', expect.any(String), 1]);
+    expect(inserts[1]?.values.slice(4)).toEqual([50, 20, 10, 4, 7]);
   });
   it('marks billing failures permanent and preserves a useful message', async () => {
     const { container } = setup(); vi.stubGlobal('fetch', vi.fn(async () => new Response('private provider detail', { status: 402 })));

@@ -64,6 +64,21 @@ describe('frontend settings client', () => {
     await expect(createSettingsClient(client).listMembers('org-a')).rejects.toThrow('different organisation');
   });
 
+  it('loads the calendar-period usage report only for the selected organisation', async () => {
+    const report = {
+      organisationId: 'org-a', period: 'week', startDay: '2026-12-07', endDay: '2026-12-08',
+      dailyRequestLimit: 100, todayRequests: 2,
+      totals: { requests: 2, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, totalTokens: 15 },
+      users: [], dailySeries: [],
+    };
+    const { client, calls } = officeClient([report, report]);
+    const settings = createSettingsClient(client);
+    await expect(settings.loadUsage('org-a', 'week')).resolves.toMatchObject({ period: 'week', totals: { requests: 2 } });
+    await expect(settings.loadUsage('org-a', 'month')).resolves.toMatchObject({ period: 'week' });
+    await expect(settings.loadUsage('org-b', 'day')).rejects.toThrow(/different organisation/u);
+    expect(calls.map(call => call[0])).toEqual(['/api/usage?period=week', '/api/usage', '/api/usage?period=day']);
+  });
+
   it('invalidates old requests without rebinding the transport after the server accepts an organisation', async () => {
     const { client, calls, cancelPending } = officeClient([{ ok: true }]);
     await createSettingsClient(client).changeOrganisation('org-b');

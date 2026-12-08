@@ -118,6 +118,12 @@ describe("frontend account navigation", () => {
     expect(resolveAccountLocation("#settings/team", { ...access, settingsElevated: false })).toEqual({
       section: "settings", hash: "#settings/account", redirected: true,
     });
+    expect(resolveAccountLocation("#settings/usage", access)).toEqual({
+      section: "settings", hash: "#settings/usage", redirected: false,
+    });
+    expect(resolveAccountLocation("#settings/usage", { ...access, settingsElevated: false })).toEqual({
+      section: "settings", hash: "#settings/account", redirected: true,
+    });
     expect(resolveAccountLocation("#settings/agency", {
       agencyExperience: false, peopleEnabled: false, crmScope: null, settingsElevated: false, estateEnabled: true,
     })).toEqual({ section: "settings", hash: "#settings/account", redirected: true });

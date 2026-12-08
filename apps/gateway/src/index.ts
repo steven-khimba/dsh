@@ -35,6 +35,9 @@ import { connections } from './connections.js';
 import { membership, privateWorkspace, audit, auditCompletedMutation } from './db.js';
 import { boundedBody, boundedJson, decodeURIComponentHeader, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
 import { modelConfigured, modelConnection } from './model.js';
+import { runMaintenancePhase } from './maintenance-phase.js';
+import { pruneModelUserUsage } from './model-usage.js';
+import { usageApi } from './usage-api.js';
 import { officeLogo } from './office-logo.js';
 import { agencyEmailAddresses } from './agency-email-addresses.js';
 import { handlePropertyResultRequest, propertyFiles, propertyResults } from './property-result-publication.js';
@@ -218,6 +221,7 @@ app.route('/api/property-files', propertyFiles);
 app.route('/api/document-previews', documentPreviews);
 app.route('/api/office-logo', officeLogo);
 app.route('/api/agency-email-addresses', agencyEmailAddresses);
+app.route('/api/usage', usageApi);
 app.route('/api/website-pages', websitePages);
 app.post('/api/preferences/theme', setUserTheme);
 app.post('/api/organisation', async c => {
@@ -926,11 +930,6 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   const response = new Response(upstream.body, { status: upstream.status, headers: outgoing });
   return response;
 }
-async function runMaintenancePhase(name: string, operation: () => Promise<unknown>, failures: unknown[]): Promise<void> {
-  try { await operation(); }
-  catch (error) { failures.push(error); console.error(JSON.stringify({ event: 'maintenance_phase_failed', phase: name, category: error instanceof Error ? error.name : 'Unknown' })); }
-}
-
 export default {
   fetch: app.fetch,
   async scheduled(event: ScheduledController, env: Env) {
@@ -952,6 +951,7 @@ export default {
     }
     const failures: unknown[] = [];
     await runMaintenancePhase('expired_eircode_lookup_misses', () => pruneCroEircodeLookupMisses(env.FILES), failures);
+    await runMaintenancePhase('expired_model_usage', () => pruneModelUserUsage(env.DB), failures);
     await runMaintenancePhase('expired_sessions', () => env.DB.batch([
       env.DB.prepare('DELETE FROM sessions WHERE expires_at<?').bind(now()),
       env.DB.prepare(`UPDATE sessions SET previous_refresh_hash=NULL,refresh_request_id=NULL,

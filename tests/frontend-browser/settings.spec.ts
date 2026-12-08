@@ -32,6 +32,7 @@ async function routeSettings(page: Page, currentProfile: () => Profile, options:
   readonly conversations?: readonly Record<string, unknown>[];
   readonly members?: readonly Record<string, unknown>[];
   readonly brochure?: Record<string, unknown>;
+  readonly usage?: Record<string, unknown>;
 } = {}): Promise<void> {
   await page.route('**/api/me', route => route.fulfill({ json: currentProfile() }));
   await page.route('**/connections', route => scoped(route, { connections: options.connections ?? [] }));
@@ -44,6 +45,16 @@ async function routeSettings(page: Page, currentProfile: () => Profile, options:
     revision: 7,
     style: { name: 'Proof', colour: '#155ea8', priceColour: '#006385', textColour: '#363b38', logo: null },
   }));
+  await page.route('**/api/usage**', route => scoped(route, { ...(options.usage ?? {
+    organisationId: 'proof-org', period: 'month', startDay: '2026-12-01', endDay: '2026-12-08',
+    dailyRequestLimit: 100, todayRequests: 2,
+    totals: { requests: 2, inputTokens: 100, outputTokens: 50, cacheReadTokens: 20, cacheWriteTokens: 5, reasoningTokens: 8, totalTokens: 175 },
+    users: [
+      { userId: 'proof-user', name: 'Proof User', email: 'proof@example.test', role: 'owner', status: 'active', requests: 2, inputTokens: 100, outputTokens: 50, cacheReadTokens: 20, cacheWriteTokens: 5, reasoningTokens: 8, totalTokens: 175 },
+      { userId: 'system', name: 'Automation', email: null, role: 'system', status: 'system', requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, totalTokens: 0 },
+    ],
+    dailySeries: [{ day: '2026-12-08', requests: 2, inputTokens: 100, outputTokens: 50, cacheReadTokens: 20, cacheWriteTokens: 5, reasoningTokens: 8, totalTokens: 175 }],
+  }), period: new URL(route.request().url()).searchParams.get('period') ?? 'month' }));
 }
 
 async function expectNoHorizontalOverflow(page: Page, context: string): Promise<void> {
@@ -86,7 +97,15 @@ for (const access of [
       await page.getByRole('link', { name: 'Team', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Your team' })).toHaveCount(1);
       await expect(page.getByLabel('Role').getByRole('option', { name: 'Administrator' })).toHaveCount(access.adminInvite ? 1 : 0);
-    } else await expect(page.getByRole('link', { name: 'Team', exact: true })).toHaveCount(0);
+      await page.getByRole('link', { name: 'Usage', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Model usage' })).toBeVisible();
+      await expect(page.getByRole('row', { name: /Automation/ })).toBeVisible();
+      await page.getByRole('button', { name: 'Week', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    } else {
+      await expect(page.getByRole('link', { name: 'Team', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Usage', exact: true })).toHaveCount(0);
+    }
     await page.getByRole('link', { name: 'History & audit', exact: true }).click();
     await expect(page.getByText('CRM audit history', { exact: true })).toHaveCount(access.elevated ? 1 : 0);
     await expect(page.getByText('No saved conversations yet', { exact: true })).toBeVisible();

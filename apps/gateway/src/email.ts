@@ -13,6 +13,7 @@ import { parseAgencyEmailAddresses } from './agency-email-addresses.js';
 import { consumeModelRequest, membership } from './db.js';
 import { mockEmail } from './email-mock.js';
 import { modelConnection } from './model.js';
+import { mergeProviderUsage, recordUserModelUsage, utcDay } from './model-usage.js';
 import { hasScope, localConnectionScopes } from './providers.js';
 import { boundedBody, now, seal, unseal } from './security.js';
 import type { AppBindings, ConnectionRecord, Env, Principal, Provider } from './types.js';
@@ -410,9 +411,12 @@ async function aiReply(c: EmailContext) {
   if (!parsed.success) throw new HTTPException(400, { message: 'The email cannot be used to draft a reply.' });
   const connection = modelConnection(c.env);
   if (!connection) throw new HTTPException(503, { message: 'AI reply drafting is not configured.' });
-  if (!principal.organisationId || !await consumeModelRequest(c.env, principal.organisationId)) {
+  const organisationId = principal.organisationId;
+  if (!organisationId || !await consumeModelRequest(c.env, organisationId)) {
     throw new HTTPException(429, { message: 'The daily AI drafting limit has been reached.' });
   }
+  const usageDay = utcDay();
+  await recordUserModelUsage(c.env, { organisationId, userId: principal.userId, day: usageDay, requests: 1 });
   const body = {
     model: connection.upstreamModel,
     // The configured provider may count hidden reasoning against this ceiling.
@@ -453,6 +457,8 @@ async function aiReply(c: EmailContext) {
   try { result = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(response, MAX_AI_PROVIDER_BYTES))); }
   catch { throw new HTTPException(502, { message: 'The AI drafting service returned an unreadable reply.' }); }
   const text = providerReplyText(result);
+  const usage = mergeProviderUsage(undefined, (result as { usage?: unknown }).usage);
+  if (usage) await recordUserModelUsage(c.env, { organisationId, userId: principal.userId, day: usageDay, usage });
   if (!text) throw new HTTPException(502, { message: 'The AI drafting service did not return a complete reply.' });
   return c.json({ text }, 200, { 'cache-control': 'no-store' });
 }

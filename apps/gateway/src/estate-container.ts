@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Env } from './types.js';
 import { boundedBody, integerLimit, randomToken, sha256Hex } from './security.js';
 import { consumeModelRequest } from './db.js';
+import { mergeProviderUsage, recordUserModelUsage, utcDay } from './model-usage.js';
 import { modelConnection } from './model.js';
 import { estateVoiceBroker } from './estate-voice.js';
 import { videoOutputFormat } from './estate-exports.js';
@@ -127,9 +128,9 @@ export class EstateContainer extends Container<Env> {
     this.providerRequests.clear();
     await this.destroy();
   }
-  private async activeJob(jobId: string): Promise<{ organisation_id: string }> {
-    let job = await this.env.DB.prepare(`SELECT j.organisation_id FROM estate_jobs j JOIN memberships m ON m.organisation_id=j.organisation_id AND m.user_id=j.actor_user_id JOIN organisations o ON o.id=j.organisation_id JOIN estate_settings es ON es.organisation_id=j.organisation_id WHERE j.id=? AND j.status='running' AND m.status='active' AND o.deleted_at IS NULL AND es.enabled=1`).bind(jobId).first<{ organisation_id: string }>();
-    job ??= await this.env.DB.prepare(`SELECT r.agency_id AS organisation_id FROM dsh_brochure_reservations r JOIN memberships m ON m.organisation_id=r.agency_id AND m.user_id=r.actor_user_id JOIN organisations o ON o.id=r.agency_id JOIN estate_settings es ON es.organisation_id=r.agency_id WHERE r.job_id=? AND r.status='running' AND m.status='active' AND o.deleted_at IS NULL AND es.enabled=1`).bind(jobId).first<{ organisation_id: string }>();
+  private async activeJob(jobId: string): Promise<{ organisation_id: string; actor_user_id: string }> {
+    let job = await this.env.DB.prepare(`SELECT j.organisation_id,j.actor_user_id AS actor_user_id FROM estate_jobs j JOIN memberships m ON m.organisation_id=j.organisation_id AND m.user_id=j.actor_user_id JOIN organisations o ON o.id=j.organisation_id JOIN estate_settings es ON es.organisation_id=j.organisation_id WHERE j.id=? AND j.status='running' AND m.status='active' AND o.deleted_at IS NULL AND es.enabled=1`).bind(jobId).first<{ organisation_id: string; actor_user_id: string }>();
+    job ??= await this.env.DB.prepare(`SELECT r.agency_id AS organisation_id,r.actor_user_id AS actor_user_id FROM dsh_brochure_reservations r JOIN memberships m ON m.organisation_id=r.agency_id AND m.user_id=r.actor_user_id JOIN organisations o ON o.id=r.agency_id JOIN estate_settings es ON es.organisation_id=r.agency_id WHERE r.job_id=? AND r.status='running' AND m.status='active' AND o.deleted_at IS NULL AND es.enabled=1`).bind(jobId).first<{ organisation_id: string; actor_user_id: string }>();
     if (!job) throw new Error('Property job access revoked');
     return job;
   }
@@ -183,6 +184,11 @@ export class EstateContainer extends Container<Env> {
       const quotaAvailable = await consumeModelRequest(this.env, job.organisation_id);
       if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
       if (!quotaAvailable) return Response.json({ error: 'Your agency has reached its daily model request limit. Retry after midnight UTC.' }, { status: 422 });
+      const track = (promise: Promise<unknown>) => { if (typeof this.ctx.waitUntil === 'function') this.ctx.waitUntil(promise); };
+      const usageDay = utcDay();
+      track(recordUserModelUsage(this.env, {
+        organisationId: job.organisation_id, userId: job.actor_user_id, day: usageDay, requests: 1,
+      }));
       const maxTokens = input.maxTokens ?? 16384;
       let endpoint: string; let body: unknown; let headers: Record<string, string>;
       if (input.kind === 'vision') {
@@ -212,6 +218,10 @@ export class EstateContainer extends Container<Env> {
       const result = await boundedProviderJson(response) as { choices?: { finish_reason?: string; message?: { content?: string } }[]; content?: { type: string; text?: string }[]; stop_reason?: string; usage?: Record<string, unknown> };
       const usage = Object.fromEntries(Object.entries(result.usage ?? {}).filter(([key, value]) => ['input_tokens','output_tokens','prompt_tokens','completion_tokens','total_tokens'].includes(key) && typeof value === 'number' && Number.isFinite(value)));
       console.log(JSON.stringify({ event: 'estate_model_usage', jobId, kind: input.kind, budget: maxTokens, usage }));
+      const tokens = mergeProviderUsage(undefined, result.usage);
+      if (tokens) track(recordUserModelUsage(this.env, {
+        organisationId: job.organisation_id, userId: job.actor_user_id, day: usageDay, usage: tokens,
+      }));
       if (result.stop_reason === 'max_tokens' || result.choices?.[0]?.finish_reason === 'length') return Response.json({ error: 'Model output exceeded its budget; reduce the input or increase the configured budget' }, { status: 422 });
       const text = input.kind === 'vision' ? result.choices?.[0]?.message?.content : result.content?.filter(item => item.type === 'text').map(item => item.text ?? '').join('');
       if (!text) return Response.json({ error: 'Model returned no usable content' }, { status: 502 });

@@ -349,6 +349,26 @@ describe('standalone CRM DSH consumer boundary', () => {
     }
   });
 
+  it('records CRM AI usage under the separate Automation actor', async () => {
+    const { env, db } = await environment();
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({
+      content: [{ type: 'text', text: JSON.stringify({ ranks: [{ propertyId: 'property-a', score: 0.7 }] }) }],
+      usage: { input_tokens: 40, output_tokens: 12, cache_read_input_tokens: 8,
+        completion_tokens_details: { reasoning_tokens: 3 } },
+    }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const bridge = new CrmOfficeBridge(undefined as never, env);
+      const response = await bridge.fetch(new Request('https://dsh.internal/crm-ai/v1/match-rank', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-crm-agency-id': 'org-a' },
+        body: JSON.stringify({ requirement: { preferences: ['garden'] }, candidates: [{ propertyId: 'property-a', features: ['garden'] }] }),
+      }));
+      expect(response.status).toBe(200);
+      expect(db.raw.prepare("SELECT requests,input_tokens,output_tokens,cache_read_tokens,reasoning_tokens FROM model_usage_user_daily WHERE user_id='system'").get())
+        .toEqual({ requests: 1, input_tokens: 40, output_tokens: 12, cache_read_tokens: 8, reasoning_tokens: 3 });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('rejects oversized and invalid UTF-8 model responses on private CRM AI routes', async () => {
     const { env } = await environment();
     const fetch = vi.fn<typeof globalThis.fetch>()

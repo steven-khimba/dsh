@@ -6,10 +6,11 @@ import { PageHeader } from '../../shared/PageHeader.js';
 import {
   brochureLogoData, createSettingsClient, openConnection,
   type AgencyEmailAddress, type Appearance, type BrochureStyle, type ConnectionCapability, type ConnectionProvider, type OfficeConnection,
-  type OfficeMember, type VersionedBrochureStyle, type WorkspaceConversation,
+  type OfficeMember, type OrganisationUsage, type UsagePeriod, type VersionedBrochureStyle, type WorkspaceConversation,
 } from '../../adapters/settings-client.js';
 import type { AuditCursor, AuditEvent, AuditSearchFilters, AuditValue } from '../../adapters/audit-client.js';
 import { canRemoveMember, connectionCapabilities, grantedConnectionCapabilities } from './model.js';
+import { UsagePanel } from './UsagePanel.js';
 import { ValuationLearningReview } from './ValuationLearningReview.js';
 import './settings.css';
 
@@ -20,11 +21,11 @@ interface Confirmation { readonly title: string; readonly body: string; readonly
 interface InviteResult { readonly url: string; readonly expiresInDays: number }
 interface SectionState<T> { readonly organisationId: string; readonly value?: T; readonly error?: string }
 interface CommittedOrganisationSwitch { readonly organisationId: string; readonly name: string; readonly refreshing: boolean; readonly error?: string }
-export type SettingsSection = 'account' | 'agency' | 'connections' | 'team' | 'history' | 'advanced';
+export type SettingsSection = 'account' | 'agency' | 'connections' | 'team' | 'usage' | 'history' | 'advanced';
 
 export function settingsSectionFromHash(hash: string): SettingsSection {
   const candidate = hash.replace(/^#settings\/?/u, '');
-  return (['account', 'agency', 'connections', 'team', 'history', 'advanced'] as const).includes(candidate as SettingsSection)
+  return (['account', 'agency', 'connections', 'team', 'usage', 'history', 'advanced'] as const).includes(candidate as SettingsSection)
     ? candidate as SettingsSection : 'account';
 }
 
@@ -179,6 +180,9 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
   const [conversations, setConversations] = useState<readonly WorkspaceConversation[]>([]);
   const [historyAvailable, setHistoryAvailable] = useState(true);
   const [membersState, setMembersState] = useState<SectionState<readonly OfficeMember[]>>();
+  const [usageState, setUsageState] = useState<{ readonly organisationId: string; readonly period: UsagePeriod; readonly value: OrganisationUsage | undefined; readonly error: string | undefined; readonly refreshing: boolean }>();
+  const [usagePeriod, setUsagePeriod] = useState<UsagePeriod>('month');
+  const usageRequest = useRef<{ readonly organisationId: string; readonly period: UsagePeriod; readonly promise: Promise<void> } | null>(null);
   const [emailAddressesState, setEmailAddressesState] = useState<SectionState<readonly AgencyEmailAddress[]>>();
   const [brochureState, setBrochureState] = useState<{ readonly organisationId: string; readonly value: VersionedBrochureStyle }>();
   const [brochureRequestedOrganisation, setBrochureRequestedOrganisation] = useState<string>();
@@ -199,6 +203,9 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
   const connectionsError = connectionsState?.organisationId === profile.organisationId ? connectionsState.error : undefined;
   const members = membersState?.organisationId === profile.organisationId ? membersState.value : undefined;
   const membersError = membersState?.organisationId === profile.organisationId ? membersState.error : undefined;
+  const usage = usageState?.organisationId === profile.organisationId ? usageState.value : undefined;
+  const usageError = usageState?.organisationId === profile.organisationId ? usageState.error : undefined;
+  const usageRefreshing = usageState?.organisationId === profile.organisationId && usageState.refreshing;
   const emailAddresses = emailAddressesState?.organisationId === profile.organisationId ? emailAddressesState.value : undefined;
   const emailAddressesError = emailAddressesState?.organisationId === profile.organisationId ? emailAddressesState.error : undefined;
 
@@ -251,6 +258,35 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
       throw error;
     }
   }, [elevated, profile.organisationId, settings]);
+  const loadUsage = useCallback((period: UsagePeriod, force = false) => {
+    const organisationId = profile.organisationId;
+    if (!elevated || !organisationId) return;
+    if (!force && usageRequest.current?.organisationId === organisationId && usageRequest.current.period === period) return;
+    setUsageState(current => ({
+      organisationId, period, refreshing: true, error: undefined,
+      value: current?.organisationId === organisationId ? current.value : undefined,
+    }));
+    const request = settings.loadUsage(organisationId, period).then(value => {
+      if (settingsScope.current === organisationId && usageRequest.current?.promise === request) {
+        setUsageState({ organisationId, period, value, error: undefined, refreshing: false });
+      }
+    }).catch((error: unknown) => {
+      if (settingsScope.current === organisationId && usageRequest.current?.promise === request) {
+        setUsageState(current => ({
+          organisationId, period, refreshing: false,
+          value: current?.organisationId === organisationId ? current.value : undefined,
+          error: errorMessage(error),
+        }));
+      }
+    }).finally(() => {
+      if (usageRequest.current?.promise === request) usageRequest.current = null;
+    });
+    usageRequest.current = { organisationId, period, promise: request };
+  }, [elevated, profile.organisationId, settings]);
+  const selectUsagePeriod = useCallback((period: UsagePeriod) => {
+    if (period === usagePeriod) loadUsage(period, true);
+    else setUsagePeriod(period);
+  }, [loadUsage, usagePeriod]);
   const refreshConnections = useCallback(async () => {
     const organisationId = profile.organisationId;
     if (!organisationId) return;
@@ -308,15 +344,18 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
     consume(Promise.resolve().then(refreshMembers));
     consume(Promise.resolve().then(refreshEmailAddresses));
   }, [refreshConnections, refreshEmailAddresses, refreshHistory, refreshMembers]);
+  const requestedSection = settingsSectionFromHash(hash);
+  useEffect(() => {
+    if (requestedSection === 'usage' && elevated && profile.organisationId) loadUsage(usagePeriod);
+  }, [elevated, loadUsage, profile.organisationId, requestedSection, usagePeriod]);
   if (!organisation) return <PageHeader title="Choose an organisation" description="Select an organisation from your account menu before changing settings." />;
   const appearance = profile.theme?.appearance ?? 'system';
   const connection = (provider: ConnectionProvider) => connections?.find(item => item.provider === provider && item.status !== 'disconnected');
-  const requestedSection = settingsSectionFromHash(hash);
   const settingsSections: ReadonlyArray<readonly [SettingsSection, string]> = [
     ['account', 'Account & appearance'],
     ...(profile.agencyExperience || profile.crmScope || valuationReviewAvailable ? [['agency', 'Agency'] as const] : []),
     ['connections', 'Connections'],
-    ...(elevated ? [['team', 'Team'] as const] : []),
+    ...(elevated ? [['team', 'Team'] as const, ['usage', 'Usage'] as const] : []),
     ['history', 'History & audit'],
     ['advanced', 'Advanced'],
   ];
@@ -356,6 +395,12 @@ export function SettingsPage({ client, profile, hash, onNavigate, onLaunch, onPr
     </div>
     <div className="settings-section" hidden={!show('team')}>
     {elevated ? <SettingsPanel title="Your team" description="Invite a colleague with a private link. Each person gets their own workspace."><InviteForm owner={role === 'owner'} busy={busy.has('invite')} onSubmit={(email, inviteRole) => run('invite', async () => { setInvite(await settings.createInvitation(email, inviteRole)); })} />{invite ? <div className="settings-result"><strong>Invitation ready</strong><p>Share this link with your colleague. It expires in {invite.expiresInDays} days and only works for the invited email.</p><a href={invite.url}>{invite.url}</a></div> : null}{members ? <ul className="settings-member-list">{members.map(member => <li key={member.id}><span><strong>{member.email}</strong><small>{member.role}</small></span>{canRemoveMember(role, member) ? <button type="button" className="settings-button text danger-text" disabled={busy.has(`member-${member.id}`)} onClick={() => { consume(run(`member-${member.id}`, async () => { if (!await confirm('Remove this person’s access?', 'Their active sessions and tasks will stop. Their saved work stays retained.', 'Remove access')) return; await settings.removeMember(member.id); await refreshMembers(); })); }}>Remove access</button> : null}</li>)}</ul> : membersError ? <><p role="alert">Team members couldn’t be loaded. {membersError}</p><button type="button" className="settings-button quiet" onClick={() => { consume(refreshMembers()); }}>Try again</button></> : <p role="status">Loading team members…</p>}</SettingsPanel> : null}
+    </div>
+    <div className="settings-section" hidden={!show('usage')}>
+    {elevated && usage ? <UsagePanel value={usage} refreshing={usageRefreshing} error={usageError}
+      onPeriodChange={selectUsagePeriod} onRefresh={() => { loadUsage(usagePeriod, true); }} />
+      : elevated && usageError ? <section className="settings-card"><p role="alert">Usage couldn’t be loaded. {usageError}</p><button type="button" className="settings-button quiet" onClick={() => { loadUsage(usagePeriod, true); }}>Try again</button></section>
+        : elevated ? <section className="settings-card"><p role="status">Loading usage…</p></section> : null}
     </div>
     <div className="settings-section" hidden={!show('history')}>
     {elevated && profile.crmScope ? <AuditSearch key={organisation.id} settings={settings} /> : null}

@@ -2,7 +2,10 @@ import type { OfficeClient } from './office-client.js';
 import { createAuditClient, type AuditCursor, type AuditPage, type AuditSearchFilters } from './audit-client.js';
 import { parseAgencyEmailAddress, type AgencyEmailAddress } from './agency-email-address.js';
 
+import { parseOrganisationUsage, type OrganisationUsage, type UsagePeriod } from './usage-client.js';
+
 export type { AgencyEmailAddress } from './agency-email-address.js';
+export type { OrganisationUsage, UsagePeriod } from './usage-client.js';
 
 export type Appearance = 'system' | 'light' | 'dark';
 export type ConnectionProvider = 'google' | 'microsoft';
@@ -68,6 +71,7 @@ export interface SettingsClient {
   saveEmailAddresses(expectedOrganisationId: string, addresses: readonly AgencyEmailAddress[]): Promise<readonly AgencyEmailAddress[]>;
   loadBrochureStyle(): Promise<VersionedBrochureStyle>;
   saveBrochureStyle(value: VersionedBrochureStyle): Promise<VersionedBrochureStyle>;
+  loadUsage(expectedOrganisationId: string, period: UsagePeriod): Promise<OrganisationUsage>;
   searchAudit(filters: AuditSearchFilters, before?: AuditCursor, signal?: AbortSignal): Promise<AuditPage>;
 }
 
@@ -218,6 +222,10 @@ export function createSettingsClient(client: OfficeClient): SettingsClient {
       return parseEmailAddresses(await client.request<unknown>('/api/agency-email-addresses', json('PUT', { addresses })), expectedOrganisationId);
     },
     async loadBrochureStyle() { return parseStyle(await client.request<unknown>('/api/crm/brochure-style')); },
+    async loadUsage(expectedOrganisationId, period) {
+      const query = period === 'month' ? '' : `?period=${period}`;
+      return parseOrganisationUsage(await client.request<unknown>(`/api/usage${query}`), expectedOrganisationId);
+    },
     async saveBrochureStyle(value) { return parseStyle(await client.request<unknown>('/api/crm/brochure-style', json('PUT', value))); },
     async searchAudit(filters, before, signal) { return audit.search(filters, before, signal); },
   };

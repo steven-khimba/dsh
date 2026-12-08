@@ -92,6 +92,7 @@ interface OpenRouterSseState {
   thinkingSignatureDeltas: Map<number, { signature: string; frames: string[] }>;
   malformedToolInputs: number;
   usage?: TokenUsageSample;
+  onUsage?: (usage: TokenUsageSample) => void;
   stopReason?: string;
   summaryEmitted: boolean;
   activityMarkersInjected: boolean;
@@ -245,7 +246,10 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
     }
   };
   if (eventType) cleanUsage(usage);
-  if (eventType && usage !== undefined) state.usage = mergeProviderUsage(state.usage, usage);
+  if (eventType && usage !== undefined) {
+    state.usage = mergeProviderUsage(state.usage, usage);
+    if (state.usage) { try { state.onUsage?.(state.usage); } catch { /* usage callbacks cannot break model output */ } }
+  }
   if (payload.type === 'content_block_start' && typeof payload.content_block === 'object' && payload.content_block !== null && !Array.isArray(payload.content_block)) {
     const block = payload.content_block as Record<string, unknown>;
     const trackedIndex = trackBlockIndex(state, payload.index);
@@ -411,7 +415,7 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
 }
 
 /** Adapt OpenRouter's Anthropic-compatible stream to the native Harness subset. */
-export function normaliseOpenRouterSse(source: ReadableStream<Uint8Array>, onDiagnostic?: ModelStreamDiagnosticSink, upstreamModel = ''): ReadableStream<Uint8Array> {
+export function normaliseOpenRouterSse(source: ReadableStream<Uint8Array>, onDiagnostic?: ModelStreamDiagnosticSink, upstreamModel = '', onUsage?: (usage: TokenUsageSample) => void): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   let buffered = '';
@@ -419,7 +423,7 @@ export function normaliseOpenRouterSse(source: ReadableStream<Uint8Array>, onDia
     upstreamModel, serverToolIndexes: new Set(), blockIndexes: new Set(), citations: new Map(), outputText: '', sourcesInjected: false,
     hostedToolStarts: { web_search: 0, web_fetch: 0 }, clientToolInputs: new Map(), thinkingSignatureDeltas: new Map(),
     malformedToolInputs: 0,
-    summaryEmitted: false, activityMarkersInjected: false, stopped: false, onDiagnostic,
+    summaryEmitted: false, activityMarkersInjected: false, stopped: false, onDiagnostic, onUsage,
   };
   const drain = (controller: TransformStreamDefaultController<Uint8Array>) => {
     while (true) {

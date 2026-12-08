@@ -121,6 +121,7 @@ export async function classifyWorkspaceReadyFailure(response: Response): Promise
 export function observeAnthropicSse(
   source: ReadableStream<Uint8Array>,
   onDiagnostic: (diagnostic: Readonly<ModelStreamDiagnostic>) => void,
+  onUsage?: (usage: TokenUsageSample) => void,
 ): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder();
   let buffered = '';
@@ -150,7 +151,10 @@ export function observeAnthropicSse(
     const rawUsage = typeof message === 'object' && message !== null && !Array.isArray(message)
       ? (message as Record<string, unknown>).usage
       : (payload as Record<string, unknown>).usage;
-    if (rawUsage !== undefined) usage = mergeProviderUsage(usage, rawUsage);
+    if (rawUsage !== undefined) {
+      usage = mergeProviderUsage(usage, rawUsage);
+      if (usage) { try { onUsage?.(usage); } catch { /* usage callbacks cannot break model output */ } }
+    }
     if (!stopped && (eventName === 'message_stop' || (payload as Record<string, unknown>).type === 'message_stop')) {
       stopped = true;
       if (usage) emit({ type: 'usage_observed', usage });

@@ -8,6 +8,7 @@ const websitePagesOperation = readFileSync('db/operations/add-estate-website-pag
 const websiteMediaOperation = readFileSync('db/operations/add-estate-website-media.sql', 'utf8');
 const websitePagePause = readFileSync('db/operations/pause-estate-website-page-writes.sql', 'utf8');
 const estateQueryIndexesOperation = readFileSync('db/operations/add-estate-query-indexes.sql', 'utf8');
+const modelUsageOperation = readFileSync('db/operations/add-model-usage-user-daily.sql', 'utf8');
 const expectedTables = [
   'audit_events',
   'connections',
@@ -40,6 +41,7 @@ const expectedTables = [
   'login_identities',
   'memberships',
   'model_usage',
+  'model_usage_user_daily',
   'oauth_states',
   'office_drafts',
   'organisation_logos',
@@ -81,6 +83,7 @@ const expectedIndexes = [
   'estate_website_page_versions_page',
   'estate_website_pages_site',
   'login_identity_user',
+  'model_usage_user_daily_org_day',
   'office_drafts_expiry',
   'one_active_workspace',
   'sessions_expiry',
@@ -412,5 +415,22 @@ describe('website media operation', () => {
     raw.exec(`INSERT INTO estate_website_page_versions VALUES(
       'version-a','org-a','{"heroImage":{"mediaId":"00000000-0000-4000-8000-000000000001","alt":"Home"}}'
     )`);
+  });
+});
+
+describe('model usage operation', () => {
+  it('adds the approved per-user usage table idempotently and matches the canonical schema', () => {
+    const raw = freshDatabase();
+    raw.exec('PRAGMA foreign_keys=ON; DROP TABLE model_usage_user_daily;');
+    raw.exec(modelUsageOperation);
+    raw.exec(modelUsageOperation);
+    expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all())).not.toThrow();
+    expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='model_usage_user_daily_org_day'").all())
+      .toEqual([{ name: 'model_usage_user_daily_org_day' }]);
+    raw.exec("INSERT INTO organisations(id,name,daily_model_requests,created_at) VALUES('org-a','Org A',100,1)");
+    raw.exec("INSERT INTO model_usage_user_daily VALUES('org-a','alice','2026-12-08',1,10,20,3,4,5)");
+    expect(raw.prepare("SELECT requests,input_tokens,reasoning_tokens FROM model_usage_user_daily").get())
+      .toEqual({ requests: 1, input_tokens: 10, reasoning_tokens: 5 });
+    expect(() => raw.exec("INSERT INTO model_usage_user_daily VALUES('org-a','alice','2026-12-08',-1,0,0,0,0,0)")).toThrow();
   });
 });

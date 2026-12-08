@@ -100,11 +100,11 @@ export function resolveAccountLocation(value: string, access: AccountAccess): Ac
   if (hash === '#todo') return { section: 'todo', hash, redirected: false };
   if (hash === '#email') return { section: 'email', hash, redirected: false };
   if (hash === '#scheduled') return { section: 'scheduled', hash, redirected: false };
-  if (/^#settings\/(?:account|agency|connections|team|history|advanced)$/u.test(hash)) {
+  if (/^#settings\/(?:account|agency|connections|team|usage|history|advanced)$/u.test(hash)) {
     const settingsSection = hash.slice('#settings/'.length);
     const allowed = settingsSection !== 'agency' || access.agencyExperience || Boolean(access.crmScope)
       || (access.estateEnabled === true && access.settingsElevated === true);
-    const elevatedAllowed = settingsSection !== 'team' || access.settingsElevated === true;
+    const elevatedAllowed = settingsSection !== 'team' && settingsSection !== 'usage' || access.settingsElevated === true;
     return allowed && elevatedAllowed
       ? { section: 'settings', hash, redirected: false }
       : { section: 'settings', hash: '#settings/account', redirected: true };
