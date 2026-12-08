@@ -66,6 +66,9 @@ export interface Env {
   OPENROUTER_REASONING_EFFORT?: string;
   MAX_RUN_SECONDS: string;
   MAX_FILE_BYTES: string; MAX_STORAGE_BYTES: string;
+  /** SignuDoc e-signature install; absent disables the signing tools. */
+  SIGNUDOC_BASE_URL?: string; SIGNUDOC_API_KEY?: string;
+  SIGNUDOC_ALLOWED_ROLES?: string; SIGNUDOC_MAX_FILE_BYTES?: string;
   WEBSITE_MEDIA_MAX_STORAGE_BYTES?: string;
 }
 export interface Principal { userId: string; email: string; name: string; organisationId: string | null; sessionHash: string; activeCrmMembership?: number; }

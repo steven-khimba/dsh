@@ -2,9 +2,9 @@ import {
   createPropertyConversationThroughRuntime, type NativePropertyConversationInput,
 } from './native-property-conversation.js';
 import { verifyPropertyWorkContext } from './property-work-context.js';
-import { WorkspaceLiveActivityRuntime } from './workspace-live-activity-runtime.js';
+import { WorkspaceSigningRuntime } from './workspace-signing-runtime.js';
 
-export abstract class WorkspacePropertyRuntime extends WorkspaceLiveActivityRuntime {
+export abstract class WorkspacePropertyRuntime extends WorkspaceSigningRuntime {
   async createNativePropertyConversation(
     input: NativePropertyConversationInput, sessionHash: string, accessHash: string, prepared: boolean,
   ): Promise<Response> {

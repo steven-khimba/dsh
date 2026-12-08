@@ -23,6 +23,7 @@ import { TraceCorrelation } from './trace-correlation.js';
 import { installMockCalendar } from './mock-calendar.js';
 import { installTodoTools } from './todo-tools.js';
 import { installHelpTool } from './help-tool.js';
+import { installSignudocTools } from './signudoc-tools.js';
 import { apply as applyVisualize } from '@nagi-ovo/dsh-visualize';
 import { installDocumentPreviewRuntime } from './document-preview-runtime.js';
 import { installLiveVoiceRuntime } from './live-voice-runtime.js';
@@ -86,6 +87,9 @@ export async function apply(ctx: Context) {
     installMockCalendar(ctx);
     installTodoTools(ctx, flushPersistence);
     installHelpTool(ctx);
+    await ctx.inject(['userQuestions'], questionsContext => {
+      installSignudocTools(questionsContext, questionsContext.userQuestions);
+    });
     ctx.effect(() => installDocumentPreviewRuntime(ctx));
     const persistence = ctx.sessionPersistence;
     if (!(persistence instanceof RemotePersistence)) throw new Error('Hosted persistence service is unavailable.');

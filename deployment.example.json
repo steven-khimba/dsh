@@ -33,5 +33,10 @@
   },
   "estateSocialVideoDailyGenerations": 10,
   "estateSocialVideoDailyNarrationCharacters": 50000,
-  "estateMaxInstances": 3
+  "estateMaxInstances": 3,
+  "signudocBaseUrl": "",
+  "signudocAllowedRoles": [
+    "owner",
+    "admin"
+  ]
 }
