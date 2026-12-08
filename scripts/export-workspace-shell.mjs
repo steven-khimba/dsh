@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 const EXPORT_ORIGIN = 'https://workspace-export.invalid';
 const SHELL_ASSET = '/workspace-shell';
 const EXPECTED_GLOBALS = new Set([
-  '__DSH_BOOT__', '__DSH_REMOTE_ACCESS__', '__DSH_VISUALIZE_CONFIG__',
+  '__DSH_BOOT__', '__DSH_REMOTE_ACCESS__', '__DSH_VISUALIZE_CONFIG__', '__DSH_DIRECTORY_PICKER_BACKEND__',
 ]);
 const REQUIRED_ENTRIES = new Set([
   '@deepseek-ai/dsh-client-modules', '@deepseek-ai/dsh-api-session-controller',
@@ -83,8 +83,8 @@ export function validateWorkspaceShellDocument(html, graph, expectedVersion) {
   const roster = graph.entries.map(entry => entry.id);
   if (new Set(roster).size !== roster.length) throw new Error('Workspace shell graph contains duplicate entries.');
   for (const id of REQUIRED_ENTRIES) if (!roster.includes(id)) throw new Error(`Workspace shell graph is missing ${id}.`);
-  if (roster.includes('@deepseek-ai/dsh-client-ui-directory-picker-native')) {
-    throw new Error('Workspace shell exporter selected the local native directory picker instead of hosted browse.');
+  if (!html.includes('globalThis["__DSH_DIRECTORY_PICKER_BACKEND__"] = {"kind":"browse"}')) {
+    throw new Error('Workspace shell did not advertise the hosted browse directory picker.');
   }
   const batched = graph.batches.flatMap(batch => batch.entries ?? []);
   assert.deepEqual(new Set(batched), new Set(roster), 'Workspace shell batches do not cover the exact graph roster.');
@@ -255,6 +255,11 @@ async function mapLimit(values, limit, operation) {
 /** @param {{ root?: string }} [options] */
 export async function exportWorkspaceShell({ root = resolve('.') } = {}) {
   const upstream = /** @type {{ npmVersion: string }} */ (JSON.parse(await readFile(join(root, 'upstream.lock.json'), 'utf8')));
+  const npmLock = /** @type {{ packages?: Record<string, { version?: string }> } | null} */ (JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8')));
+  const lockedVersion = npmLock?.packages?.['node_modules/@deepseek-ai/dsh']?.version;
+  if (typeof upstream.npmVersion !== 'string' || lockedVersion !== upstream.npmVersion) {
+    throw new Error('The container’s locked @deepseek-ai/dsh version does not match the Harness pin in upstream.lock.json.');
+  }
   const temp = await mkdtemp(join(tmpdir(), 'dsh-workspace-shell-'));
   const home = join(temp, 'home');
   const workspace = join(temp, 'workspace');

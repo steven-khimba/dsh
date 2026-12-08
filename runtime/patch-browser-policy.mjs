@@ -5,8 +5,8 @@ import { browserPolicySource } from './browser-policy.mjs';
 const POLICY_SOURCE = browserPolicySource();
 const EXPECTED = Object.freeze({
   gateway: '9040b94bf15da33ff8a0756e7cd408b269c149657d5ca3a1b1692892a22bf1b0',
-  connection: 'b7d24b75a0d619b230d98fe27d5d01a2a7bfb6f58578ac184dded8dcc3afaf79',
-  authentication: '0944cd24dc6dc3d0b20ef2ca840a788de498eede4aa49154adc3dda9a02d9a6a',
+  connection: 'afb7e16a34fa8fb4f765cf2dbe0775eaabe1cafb62b9f1bbe91a9690b2d57987',
+  authentication: 'd71fb0cdbfcdd3c756e36727ecdf2e7c5076952483c643175321295dcc25edba',
 });
 
 /** @param {string} source */
@@ -98,7 +98,7 @@ export function patchGatewaySource(source) {
   const refreshed = refreshInstalledPolicy(source, 'gateway', 'dsh-api-gateway');
   if (refreshed !== undefined) return refreshed;
   if (digest(source) !== EXPECTED.gateway) {
-    throw new Error('dsh-api-gateway changed from pinned 0.2.3-alpha.3; review the browser product policy before building.');
+    throw new Error('dsh-api-gateway changed from pinned 0.2.3-alpha.4; review the browser product policy before building.');
   }
   let next = replaceOnce(source, 'import WebSocket, { WebSocketServer } from "ws";\n',
     `import WebSocket, { WebSocketServer } from "ws";\n${MARKER}\n${POLICY_SOURCE}\n`, 'api-gateway policy prelude');
@@ -124,7 +124,7 @@ export function patchConnectionSource(source) {
   const refreshed = refreshInstalledPolicy(source, 'connection', 'dsh-client-connection');
   if (refreshed !== undefined) return refreshed;
   if (digest(source) !== EXPECTED.connection) {
-    throw new Error('dsh-client-connection changed from pinned 0.2.3-alpha.3; review the browser product policy before building.');
+    throw new Error('dsh-client-connection changed from pinned 0.2.3-alpha.4; review the browser product policy before building.');
   }
   let next = replaceOnce(source, 'import { createScope } from "@deepseek-ai/dsh-scope";\n',
     `import { createScope } from "@deepseek-ai/dsh-scope";\n${MARKER}\n${POLICY_SOURCE}\n`, 'client-connection policy prelude');
@@ -144,7 +144,7 @@ export function patchAuthenticationSource(source) {
   const refreshed = refreshInstalledPolicy(source, 'authentication', 'dsh-host-authentication-token');
   if (refreshed !== undefined) return refreshed;
   if (digest(source) !== EXPECTED.authentication) {
-    throw new Error('dsh-host-authentication-token changed from pinned 0.2.3-alpha.3; review the browser product policy before building.');
+    throw new Error('dsh-host-authentication-token changed from pinned 0.2.3-alpha.4; review the browser product policy before building.');
   }
   let next = replaceOnce(source, 'import { Context } from "@deepseek-ai/cordis";\n',
     `import { Context } from "@deepseek-ai/cordis";\n${MARKER}\n${POLICY_SOURCE}\n`, 'authentication-token policy prelude');

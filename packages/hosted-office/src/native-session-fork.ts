@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Context } from '@deepseek-ai/cordis';
-import { type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session';
-import { buildForkSeed } from '@deepseek-ai/dsh-session/fork';
+import { buildForkSeed, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session';
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query';
 import type {} from '@deepseek-ai/dsh-workspace';
 import { gateway } from './client.js';

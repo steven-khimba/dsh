@@ -103,6 +103,12 @@
       "purpose": "Temporarily preserve DSH Marketing campaign-approval records and their campaign relationship during the production campaign constraint rebuild; renamed to the existing estate_campaign_approvals table before migration completion.",
       "approvedAt": "2026-11-14",
       "userApproval": "Approve the three migration tables"
+    },
+    {
+      "name": "model_usage_user_daily",
+      "purpose": "Store per-member, per-UTC-day model request and token aggregates for the administrator Usage report, with a reserved system actor for unattributed automation; no prompts, responses, credentials or CRM records.",
+      "approvedAt": "2026-12-08",
+      "userApproval": "tables approved, calendar periods, separate Automation row. implement the plan completely and test it ensure the code is to a high standard"
     }
   ]
 }

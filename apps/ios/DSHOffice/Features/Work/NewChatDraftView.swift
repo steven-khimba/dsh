@@ -132,10 +132,9 @@ struct NewChatDraftView: View {
     }
 
     private var openingChat: some View {
-        Color.clear
+        ChatAppearance.canvas
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .bottom, spacing: 0) { draftComposer }
-            .background(OfficeTheme.canvas)
             .navigationTitle("New chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -163,11 +162,11 @@ struct NewChatDraftView: View {
                 Text(issue).font(.footnote).foregroundStyle(OfficeTheme.secondaryText)
             }
         }
-        .frame(maxWidth: 580, alignment: .leading)
-        .padding(.horizontal, OfficeTheme.pageMargin)
-        .padding(.vertical, 8)
+        .frame(maxWidth: ChatAppearance.readingWidth, alignment: .leading)
+        .padding(.horizontal, ChatAppearance.pageMargin)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
-        .background(OfficeTheme.canvas)
     }
 
     @ViewBuilder

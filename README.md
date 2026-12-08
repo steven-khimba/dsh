@@ -6,7 +6,7 @@ The repository targets fresh installations. See [the operations guide](docs/OPER
 
 ## What is included
 
-- Pinned DeepSeek Harness `0.2.2-rc.5`, native web UI and a curated office preset.
+- Pinned DeepSeek Harness `0.2.3-alpha.4`, native web UI and a curated office preset.
 - Word, Excel and PowerPoint skills; PDF workflow; bundled Python libraries; LibreOffice conversion, recalculation and page rendering.
 - Google OpenID Connect login with PKCE, verified ID tokens, opaque HTTP-only sessions and invitation-only membership.
 - Accepting an invitation provisions a private workspace for that user in the organisation. After sign-in and any organisation selection, the private workspace opens. Agencies with Estate Agents enabled start on Properties inside the workspace. Account settings are available from the profile row at the bottom of the workspace sidebar and via `/#settings`; generated downloads remain in Work. Startup failures offer retry and account settings.
@@ -16,12 +16,12 @@ The repository targets fresh installations. See [the operations guide](docs/OPER
 - Native Automation tasks for one-off and recurring work, created from the UI or through chat and retained in durable workspace storage. A due task wakes an idle workspace automatically.
 - One Cloudflare Container and SQLite Durable Object per person per organisation, with a separate browser hostname. Model and provider secrets remain in the Worker and grant vault.
 - Ordered, retry-safe session events and native workspace metadata in Durable Object storage. Files and native attachments persist in private R2. A runtime restores files before loading Harness and saves generated files at tool boundaries.
-- Default limits: 10 running containers, 100 model requests per organisation per UTC day, one active task per workspace, 15-minute task limit, five-minute idle shutdown, 50 MiB per file, 1 GiB saved files and 256 MiB conversation/metadata storage per workspace.
+- Default limits: 10 running containers, 100 model requests per organisation per UTC day, one active task per workspace, 15-minute task limit, 30-minute idle shutdown, 50 MiB per file, 1 GiB saved files and 256 MiB conversation/metadata storage per workspace.
 - Account controls for downloading/deleting files, deleting conversations, deleting all workspace data, managing connections, creating invitation links and removing member access.
-- Office-focused Work, Files, Scheduled tasks, Connections and Settings navigation; recent-work Resume links, unsent starter drafts, and separate source files and generated deliverables.
-- A shared warm editorial appearance across the account page and native workspace. Settings → Appearance shows the active palette.
+- Office-focused workspace navigation for Today, To-Do, Calendar, Properties, People, Website, Scheduled tasks, Email, Settings and Agency Brand, with Connections in Settings; recent-work Resume links, unsent starter drafts, and separate source files and generated deliverables.
+- A shared warm editorial appearance across the account page and native workspace. Settings → Appearance offers System, Light and Dark colour schemes.
 
-There is no billing or public signup flow. No mail-send, calendar-write or connected-file-write tools are exposed. Arbitrary plugin installation is disabled in the curated profile.
+There is no billing or public signup flow. No mail-send or connected-file-write tools are exposed, and no real provider calendar is written; the private synthetic calendar can be created, updated and deleted only in mock sources that allow writes. Arbitrary plugin installation is disabled in the curated profile.
 
 ## Repository
 

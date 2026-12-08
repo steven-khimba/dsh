@@ -26,7 +26,7 @@ struct WorkView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(OfficeTheme.canvas)
+                .background(ChatAppearance.canvas)
             } else {
                 List {
                     pendingCreation
@@ -53,6 +53,8 @@ struct WorkView: View {
                             } label: {
                                 ConversationRow(conversation: conversation)
                             }
+                            .listRowBackground(ChatAppearance.canvas)
+                            .listRowSeparatorTint(ChatAppearance.divider)
                             .disabled(model.isCreatingConversation)
                             .swipeActions(allowsFullSwipe: false) {
                                 if model.canRenameConversation(conversation.id) {
@@ -102,7 +104,9 @@ struct WorkView: View {
                             .disabled(model.isLoading || model.isMutatingConversation)
                     }
                 }
-                .officeList()
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(ChatAppearance.canvas)
             }
         }
         .overlay {
@@ -238,8 +242,6 @@ private extension WorkView {
     private var newConversationButton: some View {
         Button { showingNewChat = true } label: {
             Label(model.pendingCreation == nil ? "New chat" : "Resume new chat", systemImage: "square.and.pencil")
-                .font(.body.weight(.semibold))
-                .frame(minHeight: OfficeTheme.minimumTarget)
         }
         .disabled(model.isMutatingConversation || model.isOpeningNewChat)
         .accessibilityIdentifier("work.newConversation")
@@ -443,17 +445,19 @@ private struct ConversationRenameEditor: View {
 
 private struct ConversationRow: View {
     let conversation: ConversationSummary
+
     var body: some View {
-        HStack(spacing: 12) {
-            OfficeIcon(systemImage: "bubble.left")
-            VStack(alignment: .leading, spacing: 4) {
-                Text(conversation.displayTitle).font(.body.weight(.semibold)).foregroundStyle(OfficeTheme.primaryText)
-                Text(createdAt.formatted(date: .abbreviated, time: .shortened))
-                    .font(.subheadline)
-                    .foregroundStyle(OfficeTheme.secondaryText)
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            Text(conversation.displayTitle)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(OfficeTheme.primaryText)
+                .lineLimit(2)
+            Text(createdAt.formatted(date: .abbreviated, time: .shortened))
+                .font(.footnote)
+                .foregroundStyle(OfficeTheme.secondaryText)
         }
-        .frame(minHeight: OfficeTheme.minimumTarget)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
 

@@ -22,9 +22,13 @@ export async function patchPresentedResults(
 \t\t\t\t\t\t\tcontextMenuProps: file.exact === true ? void 0 : getTriggerProps({`;
   const compactPreviewBefore = 'onPreview:()=>{openFile(file.path)},contextMenuProps:getTriggerProps({';
   const compactPreviewAfter = `onPreview:()=>{if(file.exact===true){window.open(\`/property-results/event/\${encodeURIComponent(sessionId)}/\${file.seq}/\${file.index}/preview\`,\`_blank\`,\`noopener,noreferrer\`);return}openFile(file.path)},contextMenuProps:file.exact===true?void 0:getTriggerProps({`;
-  if (client.includes(previewBefore)) client = client.replace(previewBefore, previewAfter);
+  const alphaPreviewBefore = 'openFile,contextMenuProps:getTriggerProps({kind:`file`,value:{sessionId,path:file.path}})';
+  const alphaPreviewAfter = `openFile,onPreview:()=>{if(file.exact===true){/* dsh-document-preview */if(/\\.(docx|xlsx|pptx|pdf)$/i.test(file.filename||file.path||"")){window.dispatchEvent(new CustomEvent("dsh-office:document-preview",{detail:{source:{owner:"workspace-event",sessionId,eventSeq:file.seq,index:file.index},filename:file.filename||file.path,downloadUrl:\`/property-results/event/\${encodeURIComponent(sessionId)}/\${file.seq}/\${file.index}/preview\`}}));return}window.open(\`/property-results/event/\${encodeURIComponent(sessionId)}/\${file.seq}/\${file.index}/preview\`,\`_blank\`,\`noopener,noreferrer\`);return}openFile(file.path)},contextMenuProps:file.exact===true?void 0:getTriggerProps({kind:\`file\`,value:{sessionId,path:file.path}})`;;
+  if (client.includes(alphaPreviewAfter)) { /* already patched */ }
+  else if (client.includes(previewBefore)) client = client.replace(previewBefore, previewAfter);
   else if (client.includes(compactPreviewBefore)) client = client.replace(compactPreviewBefore, compactPreviewAfter);
-  else if (!client.includes('/* dsh-document-preview */') && !client.includes(previewAfter) && !client.includes(compactPreviewAfter)) throw new Error('Deliverables client changed. Review the immutable presentation preview patch.');
+  else if (client.includes(alphaPreviewBefore)) client = client.replace(alphaPreviewBefore, alphaPreviewAfter);
+  else if (!client.includes('/* dsh-document-preview */')) throw new Error('Deliverables client changed. Review the immutable presentation preview patch.');
 
   const availableBefore = 'available: host !== null && host !== "error" && host.available,';
   const availableAfter = 'available: file.exact !== true && host !== null && host !== "error" && host.available,';

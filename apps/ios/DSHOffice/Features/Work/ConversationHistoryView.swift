@@ -7,6 +7,8 @@ struct ConversationHistoryView: View {
     let composeModel: ConversationComposeModel?
     private let focusComposerOnOpen: Bool
     @State private var followsLatest = true
+    @State private var isUserScrolling = false
+    @State private var jumpRequest = 0
     @State private var resultTransfer: ConversationResultTransfer?
     @State private var queueModel: ConversationQueueModel?
     @State private var captureCandidate: TodoMessageCaptureCandidate?
@@ -28,6 +30,7 @@ struct ConversationHistoryView: View {
 
     var body: some View {
         let title = valuationTitle
+        let items = model.transcriptItems
         Group {
             if model.isAccessUnavailable {
                 ContentUnavailableView(
@@ -36,13 +39,13 @@ struct ConversationHistoryView: View {
                     description: Text(model.failure ?? "Reopen this conversation after checking your account access.")
                 )
             } else {
-                transcript
-                    .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+                transcript(items)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { conversationFooter }
             }
         }
-        .background(OfficeTheme.canvas)
+        .background(ChatAppearance.canvas.ignoresSafeArea())
         .overlay {
-            if model.isLoading, model.transcriptItems.isEmpty, model.followState == nil {
+            if model.isLoading, items.isEmpty, model.followState == nil {
                 ProgressView().accessibilityLabel("Loading conversation history")
             }
         }
@@ -138,65 +141,8 @@ struct ConversationHistoryView: View {
         composeModel?.preference?.consented == true && composeModel?.preference?.disclosure != nil
     }
 
-    private var transcript: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    transcriptContents
-                    Color.clear.frame(height: 1).id("latest-message").accessibilityHidden(true)
-                }
-                .padding(.horizontal, OfficeTheme.pageMargin)
-                .padding(.vertical, 16)
-                .frame(maxWidth: 620)
-                .frame(maxWidth: .infinity)
-            }
-            .accessibilityIdentifier("work.conversation.transcript")
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .scrollDismissesKeyboard(.interactively)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentSize.height - geometry.visibleRect.maxY < 96
-            } action: { _, nearBottom in
-                followsLatest = nearBottom
-            }
-            .onChange(of: model.transcriptItems.last?.id) { previous, _ in
-                if previous == nil || followsLatest { proxy.scrollTo("latest-message", anchor: .bottom) }
-            }
-            .onChange(of: model.followState?.assistant) { _, _ in
-                if followsLatest { proxy.scrollTo("latest-message", anchor: .bottom) }
-            }
-            .onChange(of: model.followState?.activeTurn) { _, _ in
-                if followsLatest { proxy.scrollTo("latest-message", anchor: .bottom) }
-            }
-            .onChange(of: model.hasUnavailableTranscriptTail) { _, hasUnavailableTail in
-                if hasUnavailableTail, followsLatest { proxy.scrollTo("latest-message", anchor: .bottom) }
-            }
-            .refreshable {
-                await model.load()
-                composeModel?.updateSourceRevision(model.revision)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if !followsLatest {
-                    Button {
-                        proxy.scrollTo("latest-message", anchor: .bottom)
-                    } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.body.weight(.semibold))
-                            .frame(width: OfficeTheme.minimumTarget, height: OfficeTheme.minimumTarget)
-                            .background(OfficeTheme.surface, in: Circle())
-                            .overlay { Circle().strokeBorder(OfficeTheme.divider) }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(OfficeTheme.accent)
-                    .accessibilityLabel("Jump to latest message")
-                    .padding(OfficeTheme.pageMargin)
-                }
-            }
-        }
-    }
-
     @ViewBuilder
-    private var transcriptContents: some View {
-        let items = model.transcriptItems
+    private func transcriptContents(_ items: [ConversationTimelineItem]) -> some View {
         if model.displayedBefore != nil {
             Button("Load earlier history") { Task { await model.load(reset: false) } }
                 .frame(minHeight: OfficeTheme.minimumTarget).disabled(model.isLoading)
@@ -216,13 +162,10 @@ struct ConversationHistoryView: View {
         }
         if let assistant = model.followState?.assistant, !assistant.text.isEmpty {
             LiveAssistantRow(assistant: assistant, webURL: webURL)
-        } else if model.followState?.activeTurn != nil || model.followState?.assistant != nil {
-            if let notice = workingNotice(lastItem: items.last) {
-                ProgressView(notice).font(.footnote).foregroundStyle(OfficeTheme.secondaryText)
-            }
         } else if model.hasUnavailableTranscriptTail {
             if let webURL { ConversationWebLink(url: webURL) }
-        } else if model.hasLoaded, items.isEmpty, model.displayedBefore == nil, model.failure == nil {
+        } else if model.hasLoaded, items.isEmpty, model.displayedBefore == nil, model.failure == nil,
+                  model.followState?.activeTurn == nil, model.followState?.assistant == nil {
             Text("What can Reagent help with?")
                 .font(.title2.weight(.semibold))
                 .padding(.top, 24)
@@ -236,14 +179,20 @@ struct ConversationHistoryView: View {
         }
     }
 
-    private func workingNotice(lastItem: ConversationTimelineItem?) -> String? {
-        if model.isStoppingResponse { return "Stopping response…" }
-        if case let .activity(activity) = lastItem, activity.state == .running { return nil }
-        return "Reagent is working…"
-    }
-
     private func conversationNotice(_ text: String) -> some View {
         Text(text).font(.footnote).foregroundStyle(OfficeTheme.secondaryText)
+    }
+
+    private var conversationFooter: some View {
+        VStack(spacing: 0) {
+            if model.isStoppingResponse {
+                ConversationWorkingStatus(isStopping: true, turn: nil)
+            } else if !model.isReconnecting,
+                      model.followState?.activeTurn != nil || model.followState?.assistant != nil {
+                ConversationWorkingStatus(isStopping: false, turn: model.followState?.activeTurn)
+            }
+            composer
+        }
     }
 
     @ViewBuilder
@@ -257,15 +206,16 @@ struct ConversationHistoryView: View {
                 focusOnOpen: focusComposerOnOpen
             ) {
                 followsLatest = true
+                jumpRequest += 1
                 await model.load()
                 composeModel.updateSourceRevision(model.revision)
             }
         } else {
             conversationNotice("This conversation is read only.")
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, OfficeTheme.pageMargin)
+                .padding(.horizontal, ChatAppearance.pageMargin)
                 .padding(.vertical, 12)
-                .background(OfficeTheme.canvas)
+                .background(ChatAppearance.canvas)
         }
     }
 
@@ -319,102 +269,92 @@ struct ConversationHistoryView: View {
     }
 }
 
-private extension ConversationHistoryView {
-    var valuationTitle: (text: String, subtitle: String?) {
+extension ConversationHistoryView {
+    private func transcript(_ items: [ConversationTimelineItem]) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    transcriptContents(items)
+                    Color.clear.frame(height: 1).id("latest-message").accessibilityHidden(true)
+                }
+                .frame(maxWidth: ChatAppearance.readingWidth)
+                .padding(.horizontal, ChatAppearance.pageMargin)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("work.conversation.transcript")
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .scrollDismissesKeyboard(.interactively)
+            .onScrollPhaseChange { _, phase, context in
+                let wasUserScrolling = isUserScrolling
+                isUserScrolling = phase == .interacting || phase == .decelerating
+                if isUserScrolling || (wasUserScrolling && phase == .idle) {
+                    followsLatest = Self.isNearLatest(context.geometry)
+                }
+            }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                Self.isNearLatest(geometry)
+            } action: { _, nearBottom in
+                if isUserScrolling { followsLatest = nearBottom }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.visibleRect.height } action: { _, _ in
+                if followsLatest, !isUserScrolling { moveToLatest(proxy) }
+            }
+            .onChange(of: items.last) { previous, _ in
+                if previous == nil || (followsLatest && !isUserScrolling) { moveToLatest(proxy) }
+            }
+            .onChange(of: model.followState?.assistant) { _, _ in
+                if followsLatest, !isUserScrolling { moveToLatest(proxy) }
+            }
+            .onChange(of: model.hasUnavailableTranscriptTail) { _, hasUnavailableTail in
+                if hasUnavailableTail, followsLatest, !isUserScrolling { moveToLatest(proxy) }
+            }
+            .onChange(of: jumpRequest) { _, _ in moveToLatest(proxy) }
+            .refreshable {
+                await model.load()
+                composeModel?.updateSourceRevision(model.revision)
+            }
+            .overlay(alignment: .bottom) {
+                if !followsLatest {
+                    jumpToLatestButton(proxy)
+                }
+            }
+        }
+    }
+
+    private static func isNearLatest(_ geometry: ScrollGeometry) -> Bool {
+        geometry.contentSize.height - geometry.visibleRect.maxY < 88
+    }
+
+    private func moveToLatest(_ proxy: ScrollViewProxy) {
+        proxy.scrollTo("latest-message", anchor: .bottom)
+    }
+
+    private func jumpToLatestButton(_ proxy: ScrollViewProxy) -> some View {
+        Button {
+            followsLatest = true
+            moveToLatest(proxy)
+        } label: {
+            Image(systemName: "arrow.down")
+                .font(.body.weight(.semibold))
+                .frame(width: OfficeTheme.minimumTarget, height: OfficeTheme.minimumTarget)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(OfficeTheme.accent)
+        .reagentChatGlass()
+        .accessibilityLabel("Jump to latest message")
+        .accessibilityIdentifier("work.conversation.jumpToLatest")
+        .padding(.bottom, 8)
+    }
+
+    private var valuationTitle: (text: String, subtitle: String?) {
         let brief = model.displayedItems.lazy.compactMap { item -> ConversationValuationBrief? in
             guard case let .message(_, _, .user, text, false, _, _, _, _) = item else { return nil }
             return ConversationValuationBrief(message: text)
         }.first
         let title = ConversationValuationBrief.displayTitle(model.conversation.displayTitle, hasBrief: brief != nil)
         return (title, brief?.subtitle)
-    }
-}
-
-struct ConversationMessageRow: View {
-    let role: TimelineRole
-    let text: String
-    let time: Double?
-    let attachments: [TimelineAttachment]
-    let textTruncated: Bool
-    let voiceTranscriptIncomplete: Bool
-    let captureMessage: (() -> Void)?
-    let webURL: URL?
-
-    private var isUser: Bool { role == .user }
-
-    var body: some View {
-        let brief = isUser && !textTruncated ? ConversationValuationBrief(message: text) : nil
-        let isBubble = isUser && brief == nil
-        VStack(alignment: isBubble ? .trailing : .leading, spacing: 4) {
-            if !isUser {
-                Text("Reagent").font(.subheadline.weight(.semibold)).foregroundStyle(OfficeTheme.accent)
-            }
-            message(brief: brief)
-                .padding(.horizontal, isUser ? 12 : 0)
-                .padding(.vertical, isUser ? 8 : 0)
-                .background(isBubble ? OfficeTheme.accentWash : (isUser ? OfficeTheme.surface : .clear),
-                            in: RoundedRectangle(cornerRadius: OfficeTheme.controlRadius))
-            if let captureMessage {
-                Button(action: captureMessage) {
-                    Image(systemName: "checkmark.circle")
-                        .font(.subheadline)
-                        .foregroundStyle(OfficeTheme.secondaryText)
-                        .frame(width: OfficeTheme.minimumTarget, height: OfficeTheme.minimumTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Add to To-Do")
-                .accessibilityHint("Creates a to-do linked to this exact message")
-            }
-        }
-        .padding(.leading, isBubble ? 38 : 0)
-        .frame(maxWidth: .infinity, alignment: isBubble ? .trailing : .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(isUser ? "You" : "Reagent")
-        .accessibilityHint(time.map { date in
-            Date(timeIntervalSince1970: date / 1000).formatted(date: .abbreviated, time: .shortened)
-        } ?? "")
-    }
-
-    private func message(brief: ConversationValuationBrief?) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if !text.isEmpty {
-                if role == .assistant {
-                    ConversationAssistantMessage(text: text)
-                } else if let brief {
-                    ConversationValuationBriefView(brief: brief, originalRequest: text)
-                } else {
-                    Text(text).textSelection(.enabled)
-                }
-            }
-            if voiceTranscriptIncomplete {
-                Text("Incomplete voice segment").font(.caption).foregroundStyle(OfficeTheme.secondaryText)
-            }
-            ForEach(attachments) { attachment in
-                Label {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(attachment.name ?? (attachment.kind == "image" ? "Image" : "File"))
-                        Text(attachmentDetail(attachment))
-                            .font(.caption)
-                            .foregroundStyle(OfficeTheme.secondaryText)
-                    }
-                } icon: {
-                    Image(systemName: attachment.kind == "image" ? "photo" : "doc")
-                }
-                .accessibilityHint("Reference \(attachment.id)")
-            }
-            if let webURL, textTruncated || !attachments.isEmpty {
-                ConversationWebLink(url: webURL)
-            } else if textTruncated {
-                Text("Message excerpt").font(.caption).foregroundStyle(OfficeTheme.secondaryText)
-            }
-        }
-        .foregroundStyle(OfficeTheme.primaryText)
-    }
-
-    private func attachmentDetail(_ attachment: TimelineAttachment) -> String {
-        let size = attachment.bytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
-        return [attachment.mediaType, size].compactMap(\.self).joined(separator: " · ")
     }
 }
 

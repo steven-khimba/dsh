@@ -1,7 +1,6 @@
 # Reagent iPhone acceptance
 
-The [native iOS specification](codex://threads/01a1ea5d-b175-76d0-a93d-93ace1e2ae03)
-sets the target. A feature is accepted after an authorised user can complete
+The native iOS specification (maintained outside this repository) sets the target. A feature is accepted after an authorised user can complete
 the equivalent web and iPhone workflow against the same backend, including
 permission changes, conflicts and recovery. A gateway or Swift compile result
 alone is implementation evidence.

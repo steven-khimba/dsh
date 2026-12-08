@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { mergeProviderUsage, type TokenUsageSample } from './model-usage.js';
 import type { Env } from './types.js';
 
 type ModelEnv = Pick<Env, 'MODEL_PROVIDER' | 'DEEPSEEK_API_KEY' | 'DEEPSEEK_MODEL'
@@ -72,6 +73,7 @@ export type ModelStreamDiagnostic =
   | { type: 'hosted_tool_started'; tool: HostedWebTool; ordinal: number }
   | { type: 'hosted_tool_summary'; webSearchRequests: number; webFetchRequests: number; requested: number; executed: number }
   | { type: 'citations_collected'; count: number }
+  | { type: 'usage_observed'; usage: TokenUsageSample }
   | { type: 'stream_completed' }
   | { type: 'stream_malformed_tool_input'; toolCalls: number }
   | { type: 'stream_incomplete'; hostedToolsStarted: number };
@@ -89,6 +91,7 @@ interface OpenRouterSseState {
   clientToolInputs: Map<number, { json: string; overflow: boolean; sawDelta: boolean }>;
   thinkingSignatureDeltas: Map<number, { signature: string; frames: string[] }>;
   malformedToolInputs: number;
+  usage?: TokenUsageSample;
   stopReason?: string;
   summaryEmitted: boolean;
   activityMarkersInjected: boolean;
@@ -242,6 +245,7 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
     }
   };
   if (eventType) cleanUsage(usage);
+  if (eventType && usage !== undefined) state.usage = mergeProviderUsage(state.usage, usage);
   if (payload.type === 'content_block_start' && typeof payload.content_block === 'object' && payload.content_block !== null && !Array.isArray(payload.content_block)) {
     const block = payload.content_block as Record<string, unknown>;
     const trackedIndex = trackBlockIndex(state, payload.index);
@@ -386,6 +390,7 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
   }
   if (payload.type === 'message_stop' && !state.stopped) {
     state.stopped = true;
+    if (state.usage) emitDiagnostic(state, { type: 'usage_observed', usage: state.usage });
     if (state.citations.size) emitDiagnostic(state, { type: 'citations_collected', count: state.citations.size });
     if (state.malformedToolInputs && state.stopReason !== 'max_tokens') {
       emitDiagnostic(state, { type: 'stream_malformed_tool_input', toolCalls: state.malformedToolInputs });
@@ -441,10 +446,13 @@ export function normaliseOpenRouterSse(source: ReadableStream<Uint8Array>, onDia
       if (buffered) {
         for (const normalised of normaliseOpenRouterEvent(buffered, state)) controller.enqueue(encoder.encode(normalised));
       }
-      if (!state.stopped) emitDiagnostic(state, {
-        type: 'stream_incomplete',
-        hostedToolsStarted: state.hostedToolStarts.web_search + state.hostedToolStarts.web_fetch,
-      });
+      if (!state.stopped) {
+        if (state.usage) emitDiagnostic(state, { type: 'usage_observed', usage: state.usage });
+        emitDiagnostic(state, {
+          type: 'stream_incomplete',
+          hostedToolsStarted: state.hostedToolStarts.web_search + state.hostedToolStarts.web_fetch,
+        });
+      }
     },
   }));
 }

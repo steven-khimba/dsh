@@ -269,7 +269,8 @@ struct CalendarView: View {
                     Button { Task { await model.toggleSource(source.id) } } label: {
                         Label(
                             source.name,
-                            systemImage: model.selectedSourceIds.contains(source.id) ? "checkmark.circle.fill" : "circle"
+                            systemImage: model.selectedSourceIds.contains(source.id)
+                                ? "checkmark.circle.fill" : "circle"
                         )
                     }
                 }

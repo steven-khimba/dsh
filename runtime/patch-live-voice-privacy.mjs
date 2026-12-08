@@ -8,7 +8,7 @@ const officeVoiceId = id => typeof id === "string" && /^voice-[a-f0-9]{8}-[a-f0-
 
 const patches = {
   '@deepseek-ai/dsh-session-query': {
-    upstream: '0fb9f6cf49c88e5278c8a43a1a3eeb2c1a78a92e8810d395d359a8697785728a',
+    upstream: 'aca45e2aa3734661fcd4f56266eea9f02a542f861ef37e01ba31a09295552cd5',
     replacements: [
       ['for (const session of this._ctx.sessions.list()) {', 'for (const session of this._ctx.sessions.list()) {\n\t\t\tif (officeVoiceId(session.id)) continue;'],
       ['async load(sessionId, signal) {', 'async load(sessionId, signal) {\n\t\tif (officeVoiceId(sessionId)) throw notFound$1(sessionId);'],
@@ -24,13 +24,13 @@ const patches = {
     ],
   },
   '@deepseek-ai/dsh-session-projection-cache': {
-    upstream: 'faf307dce5db2fb7ff58b4c7d9e544fc7cad5de2f270a89326a8d7bb2bda9c80',
+    upstream: '6338a7c8031f025480b6f9bececce327ec4ffaf058f1a6f797d2b84d844fdd3f',
     replacements: [
       ['async put(id, identity, rows) {', 'async put(id, identity, rows) {\n\t\tif (officeVoiceId(id)) return;'],
     ],
   },
   '@deepseek-ai/dsh-api-session-controller': {
-    upstream: 'b67ec344710c2584060148a28e2b64d4e6a7c08c00d150db172c45465de05092',
+    upstream: '46b5f5f976e9b780bfca2e74a3fb64c8eb700b6927e5f92c71b86d3b290c4560',
     replacements: [
       ['async resolve(sessionId, observation) {', 'async resolve(sessionId, observation) {\n\t\tif (officeVoiceId(sessionId)) return { error: new RemoteError("session/not-found", "Session is unavailable", { sessionId }) };'],
       ['ctx.sessionProjections.onEventChanged((session, changes, seq) => {\n\t\t\tthis.broadcast(', 'ctx.sessionProjections.onEventChanged((session, changes, seq) => {\n\t\t\tif (officeVoiceId(session.id)) return;\n\t\t\tthis.broadcast('],

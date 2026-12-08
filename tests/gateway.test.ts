@@ -248,7 +248,9 @@ describe('gateway authorisation', () => {
     expect((await app.fetch(new Request(`https://w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}/`),env)).status).toBe(503);
     expect(stub.fetch).not.toHaveBeenCalled(); expect(stub.launch).not.toHaveBeenCalled();
     expect((await app.fetch(new Request(`${env.APP_ORIGIN}/`),env)).status).toBe(200);
-    expect(await (await app.fetch(new Request(`${env.APP_ORIGIN}/health`),env)).json()).toMatchObject({ status:'ok',harness:upstreamVersion.npmVersion,setupRequired:true });
+    const health = await app.fetch(new Request(`${env.APP_ORIGIN}/health`), env);
+    expect(health.headers.get('cache-control')).toBe('no-store');
+    expect(await health.json()).toMatchObject({ status: 'ok', harness: upstreamVersion.npmVersion, setupRequired: true });
   });
   it.each(['subdomain', 'shared'] as const)('keeps file mutations scoped to the signed-in private workspace in %s routing', async routing => {
     const { env, stub } = await environment(); env.WORKSPACE_ROUTING = routing;

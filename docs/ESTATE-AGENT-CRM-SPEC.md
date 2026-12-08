@@ -1,5 +1,7 @@
 # Private Irish Estate Agency CRM for DSH
 
+> **Status:** Design specification, not a current-state record. The CRM service owns these records; this document describes agreed product scope and acceptance criteria and does not imply that every workflow is implemented or enabled. Last updated 15 November 2026; see git history for changes.
+
 ## 1. Product definition and agreed boundaries
 
 Build a private CRM backend used exclusively by DSH. Staff access it through the existing Office plugin and chat. There is no standalone application, customer portal, public CRM API or separately exposed MCP server.

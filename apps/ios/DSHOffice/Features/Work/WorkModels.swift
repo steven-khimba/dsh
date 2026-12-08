@@ -41,6 +41,9 @@ protocol ConversationHistoryServing: Sendable {
         ConversationDeleting, ConversationRenaming, ConversationForking {
         private var attemptedCreation: Data?
         private let newConversationID = "ios-" + String(repeating: "a", count: 43)
+        let streamingChatEnabled: Bool
+        var streamingFollowAttempt = 0
+        var streamingStopRequested = false
         private var fixtureConversations = [
             ConversationSummary(
                 id: "conversation-1", title: "Preparing the campaign",
@@ -63,6 +66,10 @@ protocol ConversationHistoryServing: Sendable {
                 createdAt: 1_795_507_200_000, eventCount: 10, revision: "10"
             ),
         ]
+
+        init(streamingChat: Bool = false) {
+            streamingChatEnabled = streamingChat
+        }
 
         func createConversation(requestBody: Data) async throws -> ConversationSummary {
             guard let attemptedCreation else {
@@ -116,6 +123,9 @@ protocol ConversationHistoryServing: Sendable {
         }
 
         func history(conversationId: String, before _: Int?) async throws -> ConversationHistoryPage {
+            if streamingChatEnabled, conversationId == Self.streamingConversationID {
+                return streamingHistoryPage()
+            }
             if conversationId == newConversationID {
                 return ConversationHistoryPage(
                     conversationId: conversationId, revision: "0", eventCount: 0,

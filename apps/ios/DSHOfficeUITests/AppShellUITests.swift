@@ -118,14 +118,11 @@ final class AppShellUITests: XCTestCase {
         assertReadOnlyPropertyNotice(in: app)
 
         let peopleTab = app.tabBars.buttons["People"]
-        if peopleTab.exists { app.swipeUp() }
-        XCTAssertTrue(peopleTab.waitForNonExistence(timeout: 3))
+        app.swipeUp()
+        XCTAssertTrue(peopleTab.isHittable)
         XCTAssertTrue(app.tabBars.buttons["Properties"].isSelected)
-        attachScreenshot(from: app, name: "Floating tabs collapsed")
+        attachScreenshot(from: app, name: "Persistent tabs after scrolling")
 
-        app.swipeDown()
-        XCTAssertTrue(peopleTab.waitForExistence(timeout: 3))
-        attachScreenshot(from: app, name: "Floating tabs expanded")
         peopleTab.tap()
         XCTAssertTrue(app.staticTexts["Ada Lovelace"].waitForExistence(timeout: 2))
         app.staticTexts["Ada Lovelace"].tap()

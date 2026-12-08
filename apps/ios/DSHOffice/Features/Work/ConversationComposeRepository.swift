@@ -339,7 +339,9 @@ extension LiveConversationComposeRepository: NewChatDraftStoring {
     }
 
     func attachNewChatDraft(_ text: String, to conversation: ConversationSummary) async throws {
-        guard !retiredConversationIDs.contains(conversation.id) else { throw ConversationComposeError.invalidConversation }
+        guard !retiredConversationIDs.contains(conversation.id) else {
+            throw ConversationComposeError.invalidConversation
+        }
         let scope = draftScope(conversation.id)
         let content = try canonicalJSON(LocalChatDraft(text: text))
         if !text.isEmpty {

@@ -98,7 +98,7 @@ export async function auditFrontend(root) {
     }
     if (!shellManifest.entries?.includes('@dsh-office/hosted-office')
       || !shellManifest.entries?.includes('@deepseek-ai/dsh-client-ui-directory-picker-browse')
-      || shellManifest.entries?.includes('@deepseek-ai/dsh-client-ui-directory-picker-native')) {
+      || !shell.includes('globalThis["__DSH_DIRECTORY_PICKER_BACKEND__"] = {"kind":"browse"}')) {
       errors.push('Native workspace shell does not contain the hosted browser composition.');
     }
     for (const resource of shellManifest.resources ?? []) {

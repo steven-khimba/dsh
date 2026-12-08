@@ -53,7 +53,7 @@ describe('hosted read-only settings', () => {
     const patch = parse(await readFile(join(profile, 'cordis.patch.yml'), 'utf8')) as Array<{
       insert?: Array<{ id?: string; name?: string; config?: Record<string, unknown> }>;
     }>;
-    expect(hostedManifest.dependencies?.['@nagi-ovo/dsh-visualize']).toBe('file:../../vendor/dsh-visualize-0.1.10-dsh-alpha.3.tgz');
+    expect(hostedManifest.dependencies?.['@nagi-ovo/dsh-visualize']).toBe('file:../../vendor/dsh-visualize-0.1.10-dsh-alpha.4.tgz');
     expect(patch.flatMap(row => row.insert ?? []).some(row => row.id === 'dsh-visualize')).toBe(false);
   });
 });

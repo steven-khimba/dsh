@@ -1,3 +1,4 @@
+import { mergeProviderUsage, type TokenUsageSample } from './model-usage.js';
 import type { ModelStreamDiagnostic } from './model.js';
 import { boundedBody } from './security.js';
 import type { TraceArchive } from './trace-archive.js';
@@ -125,6 +126,7 @@ export function observeAnthropicSse(
   let buffered = '';
   let stopped = false;
   let inspectable = true;
+  let usage: TokenUsageSample | undefined;
   let scanOffset = 0;
   let previousLineEndStart: number | undefined;
   let previousLineEndEnd: number | undefined;
@@ -144,8 +146,14 @@ export function observeAnthropicSse(
     let payload: unknown;
     try { payload = JSON.parse(data.join('\n')); } catch { return; }
     if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return;
+    const message = (payload as Record<string, unknown>).message;
+    const rawUsage = typeof message === 'object' && message !== null && !Array.isArray(message)
+      ? (message as Record<string, unknown>).usage
+      : (payload as Record<string, unknown>).usage;
+    if (rawUsage !== undefined) usage = mergeProviderUsage(usage, rawUsage);
     if (!stopped && (eventName === 'message_stop' || (payload as Record<string, unknown>).type === 'message_stop')) {
       stopped = true;
+      if (usage) emit({ type: 'usage_observed', usage });
       emit({ type: 'stream_completed' });
     }
   };
@@ -201,7 +209,10 @@ export function observeAnthropicSse(
         drain(true);
         if (buffered) inspect(buffered);
       }
-      if (!stopped) emit({ type: 'stream_incomplete', hostedToolsStarted: 0 });
+      if (!stopped) {
+        if (usage) emit({ type: 'usage_observed', usage });
+        emit({ type: 'stream_incomplete', hostedToolsStarted: 0 });
+      }
     },
   }));
 }

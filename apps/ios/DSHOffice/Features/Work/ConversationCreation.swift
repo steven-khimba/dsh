@@ -100,7 +100,8 @@ struct ConversationCreationJournal: Sendable {
     }
 
     func beginFork(_ conversation: ConversationSummary) async throws -> PendingConversationCreation {
-        let source = ConversationForkSource(id: conversation.id, title: conversation.title, revision: conversation.revision)
+        let source = ConversationForkSource(
+            id: conversation.id, title: conversation.title, revision: conversation.revision)
         guard try await pendingOperation(sourceID: source.id) == nil else {
             throw OperationJournalError.requestIdentityConflict
         }

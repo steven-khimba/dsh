@@ -1,5 +1,9 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  exportWorkspaceShell,
   parseWorkspaceBootGraph,
   rewriteWorkspaceShellResources,
   validateWorkspaceShellDocument,
@@ -28,10 +32,24 @@ function document(graph = {
 <script>globalThis["__DSH_BOOT__"] = ${JSON.stringify(graph)}</script>
 <script>globalThis["__DSH_REMOTE_ACCESS__"] = {"type":"baseline","owner":true}</script>
 <script>globalThis["__DSH_VISUALIZE_CONFIG__"] = {"style":"whale"}</script>
+<script>globalThis["__DSH_DIRECTORY_PICKER_BACKEND__"] = {"kind":"browse"}</script>
 </head></html>`;
 }
 
 describe('native workspace shell export', () => {
+  it('rejects a container dependency lock that differs from the upstream pin before booting the local runtime', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-shell-pin-test-'));
+    try {
+      await Promise.all([
+        writeFile(join(root, 'upstream.lock.json'), JSON.stringify({ npmVersion: '0.2.3-alpha.3' })),
+        writeFile(join(root, 'package-lock.json'), JSON.stringify({ packages: { 'node_modules/@deepseek-ai/dsh': { version: '0.2.2-rc.5' } } })),
+      ]);
+      await expect(exportWorkspaceShell({ root })).rejects.toThrow('locked @deepseek-ai/dsh version does not match');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('parses, validates and rewrites both JSON and HTML plugin URLs', () => {
     const html = document().replace('</head>', '<script src="plugins/??all/client.js&amp;rev=123456789abc"></script></head>');
     const graph = parseWorkspaceBootGraph(html);
@@ -45,18 +63,9 @@ describe('native workspace shell export', () => {
     expect(parseWorkspaceBootGraph(rewritten).batches[0]!.url).toBe('plugins/??all/client.js&rev=123456789abc');
   });
 
-  it('rejects a host-local picker or changed index-injection contract', () => {
-    const native = structuredClone({
-      rev: '123456789abc', release: { version: '0.2.2-test', commit: 'abc1234' }, entries,
-      batches: [{ phase: 'application', url: 'plugins/??all/client.js&rev=123456789abc', entries: entries.map(row => row.id) }],
-    });
-    native.entries[native.entries.length - 1] = {
-      id: '@deepseek-ai/dsh-client-ui-directory-picker-native',
-      url: 'plugins/??@deepseek-ai/dsh-client-ui-directory-picker-native/client.js&rev=123456789abc',
-    };
-    const batch = native.batches[0]!;
-    batch.entries[batch.entries.length - 1] = native.entries.at(-1)!.id;
-    expect(() => validateWorkspaceShellDocument(document(native), native, '0.2.2-test')).toThrow(/missing .*directory-picker-browse/u);
+  it('rejects a native directory-picker advertisement or changed index-injection contract', () => {
+    const native = document().replace('{"kind":"browse"}', '{"kind":"native"}');
+    expect(() => validateWorkspaceShellDocument(native, parseWorkspaceBootGraph(native), '0.2.2-test')).toThrow(/hosted browse directory picker/u);
     const extra = document().replace('</head>', '<script>globalThis["UNEXPECTED"]={}</script></head>');
     expect(() => validateWorkspaceShellDocument(extra, parseWorkspaceBootGraph(extra), '0.2.2-test')).toThrow(/injections changed/u);
   });

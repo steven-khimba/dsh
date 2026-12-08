@@ -21,11 +21,11 @@ struct ConversationComposer: View {
                     .foregroundStyle(OfficeTheme.primaryText)
             }
         }
-        .frame(maxWidth: 580, alignment: .leading)
-        .padding(.horizontal, OfficeTheme.pageMargin)
-        .padding(.vertical, 8)
+        .frame(maxWidth: ChatAppearance.readingWidth, alignment: .leading)
+        .padding(.horizontal, ChatAppearance.pageMargin)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
-        .background(OfficeTheme.canvas)
         .sheet(isPresented: $showsPrivacy) {
             if let preference = model.preference, let disclosure = preference.disclosure {
                 privacySheet(disclosure, consented: preference.consented)
@@ -82,7 +82,7 @@ struct ConversationComposer: View {
     private var editor: some View {
         ChatComposerSurface(isFocused: inputFocused) {
             options
-            ChatMessageField(text: $model.draft)
+            ChatMessageField(text: $model.draft, isFollowingUp: steeringAvailable || stopResponse != nil || isStopping)
                 .focused($inputFocused)
                 .disabled(!canEdit)
                 .onChange(of: model.draft) { _, _ in model.draftChanged() }
@@ -119,8 +119,8 @@ struct ConversationComposer: View {
             }
             Button("AI privacy information", systemImage: "hand.raised") { showsPrivacy = true }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.body.weight(.semibold))
+            Image(systemName: "plus")
+                .font(.title3.weight(.medium))
                 .foregroundStyle(OfficeTheme.secondaryText)
                 .frame(width: OfficeTheme.minimumTarget, height: OfficeTheme.minimumTarget)
         }
@@ -222,30 +222,34 @@ struct ChatComposerSurface<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: OfficeTheme.panelRadius)
-        HStack(alignment: .bottom, spacing: 4) { content }
-            .padding(4)
-            .background(OfficeTheme.surface, in: shape)
-            .overlay {
-                shape.strokeBorder(isFocused ? OfficeTheme.accent : OfficeTheme.divider)
-                    .allowsHitTesting(false)
-            }
+        HStack(alignment: .bottom, spacing: 2) { content }
+            .padding(5)
+            .reagentChatGlass(isFocused: isFocused)
+            .shadow(color: Color.black.opacity(0.08), radius: 16, y: 6)
     }
 }
 
 struct ChatMessageField: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var text: String
+    var isFollowingUp = false
+
+    private var placeholder: LocalizedStringKey {
+        if isFollowingUp { return "Follow up" }
+        return dynamicTypeSize.isAccessibilitySize ? "Message" : "Message Reagent"
+    }
 
     var body: some View {
         TextField(
             "Message Reagent", text: $text,
-            prompt: Text("Message Reagent").foregroundStyle(OfficeTheme.secondaryText),
+            prompt: Text(placeholder).foregroundStyle(OfficeTheme.secondaryText),
             axis: .vertical
         )
         .lineLimit(1...5)
         .font(.body)
         .foregroundStyle(OfficeTheme.primaryText)
         .frame(minHeight: OfficeTheme.minimumTarget)
+        .padding(.leading, 2)
         .accessibilityIdentifier("work.composer.message")
     }
 }
@@ -267,10 +271,13 @@ struct ChatComposerAction: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.body.weight(.semibold))
+                .font(.subheadline.weight(.bold))
                 .foregroundStyle(isEnabled && prominent ? Color.white : OfficeTheme.secondaryText)
-                .frame(width: 36, height: 36)
-                .background(isEnabled && prominent ? OfficeTheme.actionFill : OfficeTheme.canvas, in: Circle())
+                .frame(width: 38, height: 38)
+                .background(
+                    isEnabled && prominent ? OfficeTheme.actionFill : OfficeTheme.divider.opacity(0.5),
+                    in: Circle()
+                )
                 .frame(width: OfficeTheme.minimumTarget, height: OfficeTheme.minimumTarget)
                 .contentShape(Rectangle())
         }

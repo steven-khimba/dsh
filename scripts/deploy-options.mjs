@@ -6,7 +6,7 @@ const supportedEnvironments = new Set(['staging', 'production']);
  * misspelled or reordered production command.
  *
  * @param {string[]} arguments_
- * @returns {{ environment: 'staging' | 'production', workerOnly: boolean }}
+ * @returns {{ environment: 'staging' | 'production', workerOnly: boolean, verifiedCurrentHarness?: string }}
  */
 export function parseDeploymentArguments(arguments_) {
   if (arguments_.length === 0) return { environment: 'staging', workerOnly: false };
@@ -20,7 +20,12 @@ export function parseDeploymentArguments(arguments_) {
   if (options.length === 1 && options[0] === '--worker-only') {
     return { environment: /** @type {'staging' | 'production'} */ (environment), workerOnly: true };
   }
-  throw new Error('Deployment accepts only an optional --worker-only flag after the environment.');
+  const [mode, verification, verifiedCurrentHarness] = options;
+  if (options.length === 3 && mode === '--worker-only' && verification === '--verified-current-harness'
+    && verifiedCurrentHarness?.trim() && !verifiedCurrentHarness.startsWith('-')) {
+    return { environment: /** @type {'staging' | 'production'} */ (environment), workerOnly: true, verifiedCurrentHarness };
+  }
+  throw new Error('Deployment accepts --worker-only after the environment, optionally followed by --verified-current-harness <version>.');
 }
 
 /** @param {boolean} workerOnly */

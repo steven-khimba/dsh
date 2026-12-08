@@ -23,7 +23,7 @@ it('requires clean SwiftLint output and rejects inline directives throughout its
     copyFileSync(fileURLToPath(import.meta.resolve('../scripts/lint-swift.mjs')), script);
     writeFileSync(join(binaries, 'swiftlint'), `#!/bin/sh
 if [ "$1" = version ]; then
-  echo 0.63.1
+  echo 0.65.1
   exit 0
 fi
 if [ -n "$SWIFT_LINT_FIXTURE_DIAGNOSTIC" ]; then

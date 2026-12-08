@@ -1,2 +1,2 @@
-export function deploy(environment: 'staging' | 'production', workerOnly: boolean, runChecks?: boolean, prepareRelease?: (configPath: string) => Promise<void>): Promise<void>;
+export function deploy(environment: 'staging' | 'production', workerOnly: boolean, runChecks?: boolean, prepareRelease?: (configPath: string) => Promise<void>, verifiedCurrentHarness?: string): Promise<void>;
 export function assertDeploymentHealth(value: unknown, setupOnly: boolean, releaseId: string): void;

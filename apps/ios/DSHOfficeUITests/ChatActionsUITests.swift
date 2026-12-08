@@ -2,6 +2,60 @@ import XCTest
 
 final class ChatActionsUITests: XCTestCase {
     @MainActor
+    func testStreamingConversationPreservesReadingPositionAndStopsAfterReconnect() {
+        let app = launchChatFixture(additionalArguments: ["--chat-stream-fixture"])
+        attachScreenshot(from: app, name: "Reagent chat history")
+        acceptFixtureChatPrivacy(in: app)
+        app.staticTexts["Preparing the campaign"].tap()
+
+        let stream = app.staticTexts["I’m reviewing recent buyer interest before drafting the campaign update."]
+        let status = app.descendants(matching: .any)["work.conversation.working"].firstMatch
+        XCTAssertTrue(stream.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.exists)
+        XCTAssertTrue(app.tabBars.buttons["Chat"].isHittable)
+        attachScreenshot(from: app, name: "Reagent chat running")
+
+        let transcript = app.scrollViews["work.conversation.transcript"]
+        transcript.swipeDown(velocity: .fast)
+        let jump = app.buttons["work.conversation.jumpToLatest"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 3))
+        XCTAssertGreaterThanOrEqual(jump.frame.height, 44)
+        attachScreenshot(from: app, name: "Reagent chat scrolled back")
+
+        let reconnecting = app.descendants(matching: .any)["work.conversation.reconnecting"].firstMatch
+        XCTAssertTrue(reconnecting.waitForExistence(timeout: 10))
+        XCTAssertTrue(reconnecting.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        XCTAssertTrue(jump.isHittable)
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Writing campaign update"].exists)
+
+        let stop = app.buttons["work.conversation.stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
+        stop.tap()
+
+        let saved = app.staticTexts["I kept the campaign notes gathered before you stopped the response."]
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(identifier: "work.conversation.copyReply").firstMatch.exists)
+        XCTAssertTrue(app.buttons["Expand research"].exists)
+        attachScreenshot(from: app, name: "Reagent chat at rest")
+    }
+
+    @MainActor
+    private func acceptFixtureChatPrivacy(in app: XCUIApplication) {
+        app.staticTexts["Vendor follow-up"].tap()
+        let review = app.buttons["Review AI privacy to start"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        review.tap()
+        app.buttons["I understand and agree"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["work.composer.message"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["Chat"].tap()
+    }
+
+    @MainActor
     func testConversationActivityShowsCompactRowsAndDisclosesDetails() {
         let app = launchChatFixture()
         let conversation = app.staticTexts["Property valuation"]
@@ -166,9 +220,9 @@ final class ChatActionsUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchChatFixture() -> XCUIApplication {
+    private func launchChatFixture(additionalArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--agency-fixture"]
+        app.launchArguments = ["--agency-fixture"] + additionalArguments
         app.launch()
         let chat = app.tabBars.buttons["Chat"]
         XCTAssertTrue(chat.waitForExistence(timeout: 5))

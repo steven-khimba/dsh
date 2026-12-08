@@ -62,7 +62,7 @@ struct AppShellView: View {
                 }
             }
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabBarMinimizeBehavior(.never)
         .tint(OfficeTheme.accent)
         .task(id: model.navigationRequest?.id) {
             handleNavigationRequest()
@@ -89,7 +89,11 @@ struct AppShellView: View {
             }
         case .properties:
             if let propertiesModel {
-                PropertiesView(model: propertiesModel, workModel: workModel)
+                PropertiesView(
+                    model: propertiesModel,
+                    workModel: workModel,
+                    showsAssignedInspections: model.profile?.crmScope == .full
+                )
             } else {
                 PlaceholderDirectoryView(
                     title: destination.title,

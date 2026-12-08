@@ -14,7 +14,7 @@ it('reads selected files from a gzip skill archive with tar 8 and retains the si
   const upstream = require.resolve('@deepseek-ai/dsh-upstream-skills');
   const source = patchUpstreamSkillArchiveSource(await readFile(upstream, 'utf8'));
   expect(patchUpstreamSkillArchiveSource(source)).toBe(source);
-  expect(() => patchUpstreamSkillArchiveSource(source + '\n')).toThrow('changed from 0.2.3-alpha.3');
+  expect(() => patchUpstreamSkillArchiveSource(source + '\n')).toThrow('changed from 0.2.3-alpha.4');
 
   const fixture = await mkdtemp(join(tmpdir(), 'dsh-skill-archive-'));
   const moduleDir = await mkdtemp(join(dirname(upstream), '.archive-test-'));

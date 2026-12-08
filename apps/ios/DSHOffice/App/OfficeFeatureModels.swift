@@ -49,7 +49,10 @@ struct OfficeFeatureModels {
                 tokens: tokens,
                 organisationId: organisationId,
                 workspaceId: workspaceId,
-                baseURL: baseURL
+                baseURL: baseURL,
+                inspectionPhotoStore: InspectionPhotoStore(
+                    userId: userId, organisationId: organisationId, workspaceId: workspaceId
+                )
             )),
             people: PeopleModel(repository: LivePeopleRepository(
                 api: api,
@@ -153,13 +156,13 @@ struct OfficeFeatureModels {
     }
 
     #if DEBUG
-    static var fixture: OfficeFeatureModels {
+    static func fixture(streamingChat: Bool = false) -> OfficeFeatureModels {
         let journal = fixtureOperationJournal
         let workspaceID = String(repeating: "a", count: 32)
         return OfficeFeatureModels(
             today: TodayModel(repository: FixtureTodayRepository()),
             work: WorkModel(
-                repository: FixtureConversationRepository(),
+                repository: FixtureConversationRepository(streamingChat: streamingChat),
                 composeRepository: FixtureConversationComposeRepository(),
                 deletionJournal: journal.map {
                     ConversationDeletionJournal(

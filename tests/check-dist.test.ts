@@ -80,7 +80,7 @@ describe('dist freshness gate', () => {
       body: `/* ${name} */`,
     }));
     for (const chunk of chunks) await writeFile(join(output, chunk.asset), chunk.body);
-    const shell = `<html><head><base href="/"><script src="${pluginPath}"></script><script data-dsh-static-transport></script><script type="application/json">{"recovery":{"generationReadyTimeoutMs":150000}}</script></head></html>`;
+    const shell = `<html><head><base href="/"><script src="${pluginPath}"></script><script>globalThis["__DSH_DIRECTORY_PICKER_BACKEND__"] = {"kind":"browse"}</script><script data-dsh-static-transport></script><script type="application/json">{"recovery":{"generationReadyTimeoutMs":150000}}</script></head></html>`;
     await writeFile(join(output, 'workspace-shell.html'), shell);
     await writeFile(join(metadata, 'workspace-shell.json'), JSON.stringify({
       version: 1, shell: '/workspace-shell', shellSha256: createHash('sha256').update(shell).digest('hex'),

@@ -16,16 +16,8 @@ const copies = [
     replacement: "if (token.type === 'plus' || token.type === 'star') {\n      ",
     escape: 'utils.escapeRegex(literal)',
   },
-  {
-    path: '@deepseek-ai/dsh-client-ui-sidebar-right/lib/client.js',
-    original: '97edda40337f19435b4a957d15a8f3f28e55f440b086c069c21d09a995fafcfa',
-    patched: '81413abaa84b97a8e2a7251b66b9fefdc08d0d5080d8d7945fe7adc33e516b4e',
-    from: 'const analysis=analyzeRepeatedExtglob(input.slice(token.startIndex+2,state.index),opts);',
-    to: 'const open=tokens[token.tokensIndex];',
-    replacement: 'if(token.type===`plus`||token.type===`star`){',
-    escape: 'utils.escapeRegex(literal)',
-    minified: true,
-  },
+  // The sidebar-right copy is no longer patched: DSH 0.2.3-alpha.4 ships its own
+  // bounded repeated-extglob analysis (maxExtglobRecursion).
   {
     path: 'playwright/lib/matchers/expect.js',
     original: '295d682462a9abe96db1905ec5f5f84c0997eaee1beb143f0b650af2b08d9400',

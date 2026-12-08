@@ -5,10 +5,14 @@ struct ConversationNavigationTitle: View {
     let subtitle: String?
     let isReconnecting: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(spacing: 1) {
-            Text(title).font(.headline).lineLimit(1)
+            Text(title)
+                .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
             if isReconnecting {
                 HStack(spacing: 4) {
                     ProgressView().controlSize(.mini)
@@ -16,28 +20,41 @@ struct ConversationNavigationTitle: View {
                 }
                 .foregroundStyle(colorScheme == .dark ? .orange : Color(red: 0.56, green: 0.29, blue: 0.04))
                 .transition(.opacity)
-                .accessibilityIdentifier("work.conversation.reconnecting")
-            } else if let subtitle {
+                .accessibilityHidden(true)
+            } else if let subtitle, !dynamicTypeSize.isAccessibilitySize {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(OfficeTheme.secondaryText)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 240)
         .animation(.easeInOut(duration: 0.2), value: isReconnecting)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityTitle)
+        .accessibilityIdentifier(isReconnecting ? "work.conversation.reconnecting" : "work.conversation.title")
     }
 
+    private var accessibilityTitle: String {
+        if isReconnecting { return "\(title), reconnecting" }
+        return [title, subtitle].compactMap(\.self).joined(separator: ", ")
+    }
 }
 
 struct ConversationActivityTimeline: View {
     let items: [ConversationActivity]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isExpanded = true
+    @State private var expansionOverride: Bool?
     @State private var detailExpansion: [String: Bool] = [:]
 
     private var title: String {
-        items.contains { $0.kind == .webSearch } ? "Research activity" : "Activity"
+        return items.contains { $0.kind == .webSearch } ? "Research" : "Activity"
+    }
+
+    private var isExpanded: Bool {
+        expansionOverride ?? items.contains { $0.state == .running }
     }
 
     var body: some View {
@@ -47,7 +64,7 @@ struct ConversationActivityTimeline: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, activity in
                         ConversationActivityRow(
-                            activity: activity, hasPrevious: index > 0, hasNext: index < items.count - 1,
+                            activity: activity, showsDivider: index < items.count - 1,
                             detailExpanded: Binding(
                                 get: { detailExpansion[activity.id] },
                                 set: { detailExpansion[activity.id] = $0 }
@@ -55,23 +72,33 @@ struct ConversationActivityTimeline: View {
                         )
                     }
                 }
-                .padding(.bottom, 8)
                 .transition(.opacity)
             }
         }
-        .overlay(alignment: .top) { Divider().accessibilityHidden(true) }
-        .overlay(alignment: .bottom) { Divider().accessibilityHidden(true) }
+        .padding(.horizontal, 12)
+        .background(ChatAppearance.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(ChatAppearance.divider)
+                .allowsHitTesting(false)
+        }
         .accessibilityElement(children: .contain)
     }
 
     private var header: some View {
         Button {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { isExpanded.toggle() }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                expansionOverride = !isExpanded
+            }
         } label: {
             HStack(spacing: 8) {
-                Text(title).font(.footnote.weight(.semibold))
+                Text(title).font(.subheadline.weight(.medium))
                 if !isExpanded, let running = items.last(where: { $0.state == .running }) {
+                    ProgressView().controlSize(.mini).accessibilityHidden(true)
                     Text(running.title).font(.caption).lineLimit(1)
+                } else if !isExpanded {
+                    Text("\(items.count) step\(items.count == 1 ? "" : "s")")
+                        .font(.caption)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.down")
@@ -90,8 +117,7 @@ struct ConversationActivityTimeline: View {
 
 private struct ConversationActivityRow: View {
     let activity: ConversationActivity
-    let hasPrevious: Bool
-    let hasNext: Bool
+    let showsDivider: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Binding var detailExpanded: Bool?
@@ -128,24 +154,25 @@ private struct ConversationActivityRow: View {
                     .font(.footnote)
                     .foregroundStyle(OfficeTheme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 38)
-                    .padding(.bottom, 8)
-                    .background(alignment: .leading) { if hasNext { rail } }
+                    .padding(.leading, 34)
+                    .padding(.trailing, 8)
+                    .padding(.bottom, 10)
                     .transition(.opacity)
                     .accessibilityIdentifier("work.conversation.activity.detail.\(activity.id)")
+            }
+            if showsDivider {
+                Divider().padding(.leading, 34).accessibilityHidden(true)
             }
         }
     }
 
     private var label: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .center, spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(OfficeTheme.accent)
-                .frame(width: 28, height: 28)
+                .frame(width: 24, height: 24)
                 .background(OfficeTheme.accentWash, in: Circle())
-                .background(OfficeTheme.canvas, in: Circle())
-                .padding(.top, 8)
                 .accessibilityHidden(true)
             let layout = dynamicType.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -168,25 +195,10 @@ private struct ConversationActivityRow: View {
                     }
                 }
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 7)
             .frame(minHeight: OfficeTheme.minimumTarget)
         }
-        .background(alignment: .leading) {
-            VStack(spacing: 0) {
-                if hasPrevious { rail.frame(height: 22) } else { Color.clear.frame(width: 28, height: 22) }
-                if hasNext { rail } else { Spacer(minLength: 0) }
-            }
-        }
         .contentShape(Rectangle())
-    }
-
-    private var rail: some View {
-        Rectangle()
-            .fill(OfficeTheme.divider)
-            .frame(width: 1)
-            .frame(width: 28)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 
     private var title: String {
@@ -199,10 +211,10 @@ private struct ConversationActivityRow: View {
 
     private var icon: String {
         switch activity.kind {
-        case .thinking: "clock"
+        case .thinking: "brain.head.profile"
         case .webSearch: activity.title == "Web page fetch" ? "globe" : "magnifyingglass"
-        case .tool: "wrench"
-        case .subagent: "arrow.triangle.branch"
+        case .tool: "terminal"
+        case .subagent: "person.2"
         }
     }
 
@@ -228,7 +240,11 @@ private struct ConversationActivityRow: View {
     }
 
     @ViewBuilder private var status: some View {
-        if activity.state == .completed {
+        if activity.state == .running {
+            ProgressView()
+                .controlSize(.mini)
+                .accessibilityHidden(true)
+        } else if activity.state == .completed {
             Image(systemName: "checkmark")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(OfficeTheme.accent)
@@ -236,7 +252,7 @@ private struct ConversationActivityRow: View {
         } else {
             Text(stateLabel)
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(activity.state == .running ? OfficeTheme.accent : OfficeTheme.secondaryText)
+                .foregroundStyle(OfficeTheme.secondaryText)
         }
     }
 }
@@ -258,15 +274,12 @@ struct LiveAssistantRow: View {
                 })
             }
             if !content.text.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Reagent")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(OfficeTheme.accent)
-                    ConversationAssistantMessage(text: content.text)
-                }
+                ConversationAssistantMessage(text: content.text)
             }
             if assistant.textTruncated, let webURL { ConversationWebLink(url: webURL) }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Reagent")
     }
 }
 
@@ -317,9 +330,8 @@ struct TimelineItemView: View {
         time: Double?, referenceId: String, filename: String, contentType: String,
         bytes: Int, digest: String, version: Int, createdAt: Double, attribution: TimelineAttribution?
     ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             resultHeader(filename: filename, contentType: contentType, bytes: bytes)
-            Divider()
             resultActions
             DisclosureGroup("File details") {
                 VStack(alignment: .leading, spacing: 6) {
@@ -340,12 +352,12 @@ struct TimelineItemView: View {
             }
             .font(.footnote)
         }
-        .padding(14)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(OfficeTheme.accentWash, in: RoundedRectangle(cornerRadius: OfficeTheme.controlRadius))
+        .background(ChatAppearance.surface, in: RoundedRectangle(cornerRadius: 16))
         .overlay {
-            RoundedRectangle(cornerRadius: OfficeTheme.controlRadius)
-                .strokeBorder(OfficeTheme.divider)
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(ChatAppearance.divider)
                 .allowsHitTesting(false)
         }
     }
@@ -353,11 +365,11 @@ struct TimelineItemView: View {
     private func resultHeader(filename: String, contentType: String, bytes: Int) -> some View {
         let isWord = contentType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-        return HStack(spacing: 12) {
+        return HStack(spacing: 10) {
             Image(systemName: "doc.text")
-                .font(.system(size: 18, weight: .medium))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 36, height: 40)
+                .frame(width: 32, height: 36)
                 .background(OfficeTheme.actionFill, in: RoundedRectangle(cornerRadius: 8))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
@@ -399,6 +411,8 @@ struct ConversationAssistantMessage: View {
         VStack(alignment: .leading, spacing: 10) {
             if !content.body.isEmpty {
                 Text(ConversationAssistantContent.markdown(content.body))
+                    .font(.body)
+                    .lineSpacing(3)
                     .foregroundStyle(OfficeTheme.primaryText)
                     .textSelection(.enabled)
             }
@@ -419,8 +433,13 @@ struct ConversationAssistantMessage: View {
                         .frame(minHeight: OfficeTheme.minimumTarget, alignment: .leading)
                 }
                 .tint(OfficeTheme.accent)
-                .padding(.horizontal, 10)
-                .officePanel()
+                .padding(.horizontal, 12)
+                .background(ChatAppearance.surface, in: RoundedRectangle(cornerRadius: 14))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14)
+                        .strokeBorder(ChatAppearance.divider)
+                        .allowsHitTesting(false)
+                }
                 .accessibilityIdentifier("work.conversation.sources")
             }
         }

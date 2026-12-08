@@ -786,6 +786,18 @@ therefore skips container image build, publication and instance rollout. Omit
 the flag for every ordinary release: the default deployment behaviour continues
 to publish and roll out effective Container changes.
 
+Before a Worker-only upload, the release script checks that the current gateway
+reports the same Harness pin as the checkout. Use a matching checkout for a
+Worker-only fix, or qualify a full container release when changing the pin.
+To repair a stale or unavailable `/health`, verify the Harness version in both
+active container images independently, then append
+`--verified-current-harness <version>` to that Worker-only command. The supplied
+version must match the checkout’s pin.
+Full releases use the checkout’s pin, including when rolling back.
+After any upload, `/health` must report the expected release ID and the Harness
+pin from `upstream.lock.json`. Verify running container images through Cloudflare
+when checking the container rollout.
+
 ### Cloudflare Workers Builds production releases
 
 Workers Builds can build the Linux image away from the developer's Mac. Run the relevant tests locally before committing. GitHub Actions runs the full `npm run check` (including the ownership guard), browser and runtime suites on pull requests and pushes to `main`. Wait for all three jobs on the exact commit pushed to `main`, then promote that same commit to the protected `release/production` branch. GitHub requires the `check`, `browser` and `runtime` checks from GitHub Actions on production-branch updates, including updates by administrators. Do not enable preview builds for this production Worker.

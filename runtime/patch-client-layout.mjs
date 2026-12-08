@@ -22,9 +22,12 @@ export async function patchClientLayout(path = new URL(import.meta.resolve('@dee
   ].join('\n\t\t\t');
   const compactDrawerBefore = 'const drawer=viewport<768&&!windowsTitlebar;const centeredSidebar=foldedLandscape&&viewport>=768;const sidebarCollapsed=narrow?!layoutInfo.narrowExpanded:layoutInfo.sidebar===0;const drawerOpen=drawer&&!sidebarCollapsed;';
   const compactDrawerAfter = 'const drawerBreakpoint=viewport<768&&!windowsTitlebar;const centeredSidebar=foldedLandscape&&viewport>=768;const sidebarCollapsed=narrow?!layoutInfo.narrowExpanded:layoutInfo.sidebar===0;const darwin=document.documentElement.dataset.platform===`darwin`;const drawer=drawerBreakpoint;const drawerOpen=drawer&&!sidebarCollapsed;';
+  const alphaDrawerBefore = 'const drawer=sidebarOccupied&&viewport<768&&!windowsTitlebar;const centeredSidebar=foldedLandscape&&viewport>=768;const sidebarCollapsed=!sidebarOccupied||(narrow?!layoutInfo.narrowExpanded:layoutInfo.sidebar===0);const drawerOpen=drawer&&!sidebarCollapsed;';
+  const alphaDrawerAfter = 'const darwin=document.documentElement.dataset.platform===`darwin`;const drawerBreakpoint=sidebarOccupied&&viewport<768&&!windowsTitlebar;const centeredSidebar=foldedLandscape&&viewport>=768;const sidebarCollapsed=!sidebarOccupied||(narrow?!layoutInfo.narrowExpanded:layoutInfo.sidebar===0);const drawer=drawerBreakpoint;const drawerOpen=drawer&&!sidebarCollapsed;';
   if (bundle.includes(drawerBefore)) bundle = bundle.replace(drawerBefore, drawerAfter);
   else if (bundle.includes(compactDrawerBefore)) bundle = bundle.replace(compactDrawerBefore, compactDrawerAfter);
-  else if (!bundle.includes(drawerAfter) && !bundle.includes(compactDrawerAfter)) {
+  else if (bundle.includes(alphaDrawerBefore)) bundle = bundle.replace(alphaDrawerBefore, alphaDrawerAfter);
+  else if (!bundle.includes(drawerAfter) && !bundle.includes(compactDrawerAfter) && !bundle.includes(alphaDrawerAfter)) {
     throw new Error('Harness client layout changed. Review the persistent navigation rail patch.');
   }
 
@@ -32,9 +35,12 @@ export async function patchClientLayout(path = new URL(import.meta.resolve('@dee
   const darwinAfter = 'const collapsedWidth = drawer || darwin || windowsTitlebar ? 0 : 56;';
   const compactDarwinBefore = 'const darwin=document.documentElement.dataset.platform===`darwin`;const collapsedWidth=drawer||darwin||windowsTitlebar?0:56;';
   const compactDarwinAfter = 'const collapsedWidth=drawer||darwin||windowsTitlebar?0:56;';
+  const alphaDarwinBefore = 'const darwin=document.documentElement.dataset.platform===`darwin`;const collapsedWidth=!sidebarOccupied||drawer||darwin||windowsTitlebar?0:56;';
+  const alphaDarwinAfter = 'const collapsedWidth=!sidebarOccupied||drawer||darwin||windowsTitlebar?0:56;';
   if (bundle.includes(darwinBefore)) bundle = bundle.replace(darwinBefore, darwinAfter);
   else if (bundle.includes(compactDarwinBefore)) bundle = bundle.replace(compactDarwinBefore, compactDarwinAfter);
-  else if (!bundle.includes(darwinAfter) && !bundle.includes(compactDarwinAfter)) {
+  else if (bundle.includes(alphaDarwinBefore)) bundle = bundle.replace(alphaDarwinBefore, alphaDarwinAfter);
+  else if (!bundle.includes(darwinAfter) && !bundle.includes(compactDarwinAfter) && !bundle.includes(alphaDarwinAfter)) {
     throw new Error('Harness client layout changed. Review the persistent navigation rail patch.');
   }
 

@@ -173,6 +173,18 @@ The file lives outside hosted workspace checkpoints and is discarded when the
 container is destroyed.
 See [the three approved tables](TABLE-APPROVALS.md#2026-11-21--private-email-address-book).
 
+DSH owns model usage accounting in the existing D1 database. `model_usage`
+remains the organisation-wide daily request counter that enforces the
+configured model request limit. `model_usage_user_daily` records per-member
+daily aggregates for the administrator Usage report: admitted requests,
+uncached input, output, cache read/write and reasoning tokens. The reserved
+`user_id` value `system` represents automation that runs without an acting
+member, such as a CRM bridge call. Rows contain no prompt, response, tool
+payload, credential or CRM record, are isolated to one organisation, are
+readable only by its owners and administrators, and are pruned after 400 days.
+It has no relationship to property or People records.
+See [the approval](TABLE-APPROVALS.md#2026-12-08--per-user-model-usage-aggregates).
+
 Agency valuation learning is bounded organisation-scoped configuration in the
 existing `estate_settings` record. It contains general interview, drafting,
 organisation and presentation rules, short feedback summaries, trial outcomes

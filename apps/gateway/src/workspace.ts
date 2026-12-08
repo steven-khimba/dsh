@@ -9,6 +9,7 @@ import { boundedBody, integerLimit, now, hash, safeFilename, sha256Hex, privateF
 import { handleMcp } from './mcp.js';
 import { consumeModelRequest } from './db.js';
 import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from './model.js';
+import { recordUserModelUsage, utcDay, type TokenUsageSample } from './model-usage.js';
 import { markUnreferencedWorkspaceAttachments } from './workspace-attachments.js';
 import { handleEstateRuntimeRequest, isValuationRegisterPath } from './estate-runtime-bridge.js';
 import { CurrentPropertyWorkUnavailable, currentPropertyWorkModelContext, handleCrmRuntimeRequest } from './crm-integration.js';
@@ -881,6 +882,9 @@ export class Workspace extends WorkspacePropertyRuntime {
     const body = currentPropertyWork ? withPropertyWorkContext(parsed, currentPropertyWork) : parsed;
     if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
     const diagnosticId = crypto.randomUUID();
+    const usageDay = utcDay();
+    let observedUsage: TokenUsageSample | undefined;
+    let usageRecorded = false;
     const trace = voiceRun ? undefined : await this.prepareTrace(claimedSessionId);
     if (trace) await this.scheduleTraceDrain();
     let pendingEvents = 0;
@@ -920,6 +924,13 @@ export class Workspace extends WorkspacePropertyRuntime {
     const logTerminal = (event: 'model_request_completed' | 'model_request_transport_finished' | 'model_request_incomplete' | 'model_request_malformed_tool_input' | 'model_request_cancelled' | 'model_request_provider_failed' | 'model_request_stream_failed', extra: Record<string, unknown> = {}) => {
       if (terminalLogged) return;
       terminalLogged = true;
+      if (!usageRecorded) {
+        usageRecorded = true;
+        this.ctx.waitUntil(recordUserModelUsage(this.env, {
+          organisationId: workspace.organisation_id, userId: workspace.user_id, day: usageDay,
+          requests: 1, usage: observedUsage,
+        }));
+      }
       const status = event === 'model_request_completed' ? 'completed' : event === 'model_request_cancelled' ? 'cancelled' : event === 'model_request_transport_finished' ? 'interrupted' : 'failed';
       if (trace && this.env.TRACE_ARCHIVE) this.ctx.waitUntil(trace.completeRequest(claimedSessionId, diagnosticId, { status, detail: { event, ...extra } }).catch(() => console.warn(JSON.stringify({ event: 'trace_terminal_save_failed', diagnosticId }))));
       const entry = { event, diagnosticId, sessionRef, effective, hostedToolSummary: observed.hostedToolSummary, citations: observed.citations, ...extra };
@@ -928,6 +939,7 @@ export class Workspace extends WorkspacePropertyRuntime {
     const onDiagnostic = (diagnostic: Readonly<ModelStreamDiagnostic>) => {
       if (diagnostic.type === 'hosted_tool_summary') observed.hostedToolSummary = diagnostic;
       else if (diagnostic.type === 'citations_collected') observed.citations = diagnostic.count;
+      else if (diagnostic.type === 'usage_observed') observedUsage = diagnostic.usage;
       else if (diagnostic.type === 'stream_completed') logTerminal('model_request_completed');
       else if (diagnostic.type === 'stream_malformed_tool_input') logTerminal('model_request_malformed_tool_input', { toolCalls: diagnostic.toolCalls });
       else if (diagnostic.type === 'stream_incomplete') logTerminal('model_request_incomplete', { hostedToolsStarted: diagnostic.hostedToolsStarted });

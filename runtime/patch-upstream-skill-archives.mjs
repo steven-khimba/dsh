@@ -11,7 +11,7 @@ export function patchUpstreamSkillArchiveSource(source) {
   const digest = createHash('sha256').update(source).digest('hex');
   if (digest === patchedDigest) return source;
   if (digest !== originalDigest) {
-    throw new Error('dsh-upstream-skills changed from 0.2.3-alpha.3. Review the tar compatibility patch.');
+    throw new Error('dsh-upstream-skills changed from 0.2.3-alpha.4. Review the tar compatibility patch.');
   }
 
   const start = source.indexOf('\tlet failure;');

@@ -69,6 +69,10 @@ the runtime. The file is outside the hosted workspace checkpoint and is
 discarded when the container is destroyed. This approval covers only those
 three tables and their stated purposes in the workspace email plugin.
 
+**Current note:** the plugin is now pinned at `dsh-email` 1.1.1. This approval
+remains scoped to the three tables and purposes above, whose schema is still
+`node_modules/dsh-email/lib/contacts.js`.
+
 ### 2026-11-17 — Website page identity migration
 
 Exact user approval: **“Approve this migration table”**, responding to the
@@ -205,3 +209,27 @@ The approved migration must use these exact table names only, preserve existing
 users and settings, introduce no helper table, retain CRM as the sole property
 authority, and fail closed if the reviewed empty legacy-property and artefact
 preconditions have changed.
+
+**Current note:** `google_login_transfers` from the 2026-11-11 list has since
+been retired; see `retiredTables` in `docs/table-permissions.json`. The entry
+above remains a historical approval record.
+
+### 2026-12-08 — Per-user model usage aggregates
+
+Exact user approval: **“tables approved, calendar periods, separate Automation
+row. implement the plan completely and test it ensure the code is to a high
+standard”**, responding to the proposal for `model_usage_user_daily` with
+calendar-period reporting and a separate Automation row.
+
+`model_usage_user_daily` stores per-member, per-UTC-day model usage aggregates:
+admitted request count, uncached input tokens, output tokens, cache read and
+write tokens, and reasoning tokens where the provider reports them. Unattributed
+automation uses the reserved `user_id` value `system`. It is owned by the DSH
+gateway identity and accounting surface and is scoped to one organisation. It
+contains no prompt, response, tool payload, credential or CRM record, and has no
+relationship to property or People records. Rows are retained for 400 days and
+then pruned by the daily scheduled job. The existing `model_usage` table remains
+the organisation-wide daily request quota counter. Existing D1 databases run
+`db/operations/add-model-usage-user-daily.sql` before deployment; no historical
+usage can be backfilled because earlier requests carried no user or token
+attribution. This approval covers only the named table and its index.

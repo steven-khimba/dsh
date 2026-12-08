@@ -23,6 +23,50 @@ enum OfficeTheme {
     }
 }
 
+enum ChatAppearance {
+    static let pageMargin: CGFloat = 16
+    static let readingWidth: CGFloat = 620
+    static let canvas = adaptive(light: 0xF9F6F1, dark: 0x0E1824)
+    static let surface = adaptive(light: 0xFFFDFA, dark: 0x1B2A3A)
+    static let divider = adaptive(light: 0xDDD8D0, dark: 0x35485A)
+    static let bubble = adaptive(light: 0xE5ECF4, dark: 0x243A51)
+
+    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(uiColor: UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(
+                red: CGFloat((rgb >> 16) & 0xFF) / 255,
+                green: CGFloat((rgb >> 8) & 0xFF) / 255,
+                blue: CGFloat(rgb & 0xFF) / 255,
+                alpha: 1
+            )
+        })
+    }
+}
+
+private struct ReagentChatGlass: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let isFocused: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 24)
+        if reduceTransparency {
+            content
+                .background(ChatAppearance.surface, in: shape)
+                .overlay {
+                    shape.strokeBorder(isFocused ? OfficeTheme.accent : ChatAppearance.divider)
+                        .allowsHitTesting(false)
+                }
+        } else {
+            content
+                .glassEffect(.regular, in: shape)
+                .overlay {
+                    if isFocused { shape.strokeBorder(OfficeTheme.accent).allowsHitTesting(false) }
+                }
+        }
+    }
+}
+
 struct OfficeMasthead<Content: View>: View {
     @ViewBuilder let content: Content
 
@@ -135,6 +179,10 @@ struct OfficeFactRow: View {
 }
 
 extension View {
+    func reagentChatGlass(isFocused: Bool = false) -> some View {
+        modifier(ReagentChatGlass(isFocused: isFocused))
+    }
+
     func officePanel() -> some View {
         let shape = RoundedRectangle(cornerRadius: OfficeTheme.panelRadius)
         return background(OfficeTheme.surface, in: shape)

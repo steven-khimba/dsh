@@ -12,7 +12,7 @@ xcodegen generate
 
 ## Lint
 
-Install [SwiftLint 0.63.1](https://github.com/realm/SwiftLint/releases/tag/0.63.1)
+Install [SwiftLint 0.65.1](https://github.com/realm/SwiftLint/releases/tag/0.65.1)
 on your PATH and run `npm run lint:swift` from the repository root. The same
 check runs in `npm run check` and CI. It covers application, unit-test and
 UI-test code. Lint and Swift compiler warnings fail their respective checks.

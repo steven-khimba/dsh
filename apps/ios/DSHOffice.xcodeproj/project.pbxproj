@@ -158,6 +158,7 @@
 		E9EE90C71A173BCF47F1F031 /* DocumentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90521E6AA7DD28F951374D47 /* DocumentModels.swift */; };
 		EC4549321A36784E81741375 /* AppConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1A45F72CF94A9FD1FCEE5E /* AppConfiguration.swift */; };
 		EC6688BEC5CB942892680285 /* EmailModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C935570B45A5091EDCE9BEF5 /* EmailModels.swift */; };
+		EDC6C1AF58DAC14F3C1C0425 /* ConversationMessageRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F665D6459F84185D6E9F7C0A /* ConversationMessageRow.swift */; };
 		EE3B59B2BF37FBC31CB520CB /* AccountSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82E01086333883FE20637E90 /* AccountSettingsView.swift */; };
 		EE97FEBFCEB15CF06615B4FA /* ConversationCreationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72EE4C378FBCD268739A1327 /* ConversationCreationTests.swift */; };
 		EF407DFCDD86677C12223921 /* TodoAssistantChangesRepositoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BCB3412CAB9752E43715C4D /* TodoAssistantChangesRepositoryTests.swift */; };
@@ -172,6 +173,7 @@
 		F8D1DD1862DBDE6236DFBAEC /* CalendarModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC4C1C034014E4C2F1208772 /* CalendarModel.swift */; };
 		F95EF79B9C6DC5ACAA43A930 /* LiveVoiceSessionFixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36DA003F9EF52F27ADED810D /* LiveVoiceSessionFixtures.swift */; };
 		FA032A7D2BFBA5F387F171B4 /* LiveVoiceAudioTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65773185D5701AC8127FC6CB /* LiveVoiceAudioTests.swift */; };
+		FC97FB794749D357039FEFEC /* FixtureConversationStreaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6553E02B15469D4104F7844F /* FixtureConversationStreaming.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -282,6 +284,7 @@
 		5F16720D65341C1E0C493E68 /* AuthorizationPresentationContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthorizationPresentationContext.swift; sourceTree = "<group>"; };
 		603A4731A3EBC46F52194E9C /* PropertyModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PropertyModels.swift; sourceTree = "<group>"; };
 		60CA3D4DACF57821A23C9728 /* CRMPayloadDecodingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CRMPayloadDecodingTests.swift; sourceTree = "<group>"; };
+		6553E02B15469D4104F7844F /* FixtureConversationStreaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixtureConversationStreaming.swift; sourceTree = "<group>"; };
 		65773185D5701AC8127FC6CB /* LiveVoiceAudioTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveVoiceAudioTests.swift; sourceTree = "<group>"; };
 		65F3EE7C166934C7BF04570A /* OperationJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperationJournal.swift; sourceTree = "<group>"; };
 		673FE668AE9D90B7F7E3918B /* LiveVoiceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveVoiceView.swift; sourceTree = "<group>"; };
@@ -375,6 +378,7 @@
 		E914BDF186687984FC2A1144 /* TodoMessageCaptureViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodoMessageCaptureViewTests.swift; sourceTree = "<group>"; };
 		EB5FF1952DF162D7201E214E /* PropertiesModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PropertiesModelTests.swift; sourceTree = "<group>"; };
 		F510480EE104C6FEAE51E182 /* FilesModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesModel.swift; sourceTree = "<group>"; };
+		F665D6459F84185D6E9F7C0A /* ConversationMessageRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationMessageRow.swift; sourceTree = "<group>"; };
 		F9369033E41794D8AFD7CE4A /* LiveVoiceAudioDiagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveVoiceAudioDiagnostics.swift; sourceTree = "<group>"; };
 		FA8F9E0132EE0DC25DAD69A5 /* CalendarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarView.swift; sourceTree = "<group>"; };
 		FB1A45F72CF94A9FD1FCEE5E /* AppConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppConfiguration.swift; sourceTree = "<group>"; };
@@ -448,6 +452,7 @@
 				523807D705F81C0289ED24FF /* ConversationDeletionJournal.swift */,
 				7264D35F67E97B8E70F95923 /* ConversationFollow.swift */,
 				162B22FF38685F7399DD0569 /* ConversationHistoryView.swift */,
+				F665D6459F84185D6E9F7C0A /* ConversationMessageRow.swift */,
 				812D1CF08B28A438BD8BFFBC /* ConversationQueue.swift */,
 				FB84F0FAFB30B3B1CA9A2FEB /* ConversationQueueSheet.swift */,
 				46596F0805D29675E1597737 /* ConversationRename.swift */,
@@ -455,6 +460,7 @@
 				DB5D1BD79A1DABA3483F4526 /* ConversationResultActions.swift */,
 				55F2BA65A01F4B3C19745340 /* ConversationResultTransfer.swift */,
 				9AA5D88B4950A0E5525FB0EF /* ConversationTimeline.swift */,
+				6553E02B15469D4104F7844F /* FixtureConversationStreaming.swift */,
 				8EBBF56F06CA0C77133C44C5 /* LiveVoiceAccess.swift */,
 				587752A1AE63EA24A33AF731 /* LiveVoiceAudio.swift */,
 				F9369033E41794D8AFD7CE4A /* LiveVoiceAudioDiagnostics.swift */,
@@ -1032,6 +1038,7 @@
 				3152203C479807073AA79EB2 /* ConversationDeletionJournal.swift in Sources */,
 				604749244538591211744D2D /* ConversationFollow.swift in Sources */,
 				8CEA2A6708F327440AA7C9A1 /* ConversationHistoryView.swift in Sources */,
+				EDC6C1AF58DAC14F3C1C0425 /* ConversationMessageRow.swift in Sources */,
 				895D4740C719388E8F139DFE /* ConversationQueue.swift in Sources */,
 				AE5F5FAAEC8A6883DF8EC3C6 /* ConversationQueueSheet.swift in Sources */,
 				A0D3292FFBF5EDB7E1CB2A1B /* ConversationRename.swift in Sources */,
@@ -1051,6 +1058,7 @@
 				84255FE8F3229FF033B458BC /* EncryptedFileVault.swift in Sources */,
 				9350B1AE1AA299ECCF5774D1 /* FilesModel.swift in Sources */,
 				EFD4711807BD6C58F08F4066 /* FilesView.swift in Sources */,
+				FC97FB794749D357039FEFEC /* FixtureConversationStreaming.swift in Sources */,
 				46741F928BC8ADD521483179 /* FixtureTodoRepository.swift in Sources */,
 				8629CA8841B282D8E4761BB9 /* GoogleAuthorizationSession.swift in Sources */,
 				5D55E04454C798DD51C031FB /* GoogleAuthorizing.swift in Sources */,

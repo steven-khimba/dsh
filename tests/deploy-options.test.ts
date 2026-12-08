@@ -14,11 +14,19 @@ describe('deployment options', () => {
     expect(containerRolloutArguments(true)).toEqual(['--containers-rollout', 'none']);
   });
 
+  it('accepts a verified container pin for a single Worker-only repair', () => {
+    expect(parseDeploymentArguments(['production', '--worker-only', '--verified-current-harness', '0.2.3-alpha.3']))
+      .toEqual({ environment: 'production', workerOnly: true, verifiedCurrentHarness: '0.2.3-alpha.3' });
+  });
+
   it.each([
     ['preview'],
     ['--worker-only'],
     ['--worker-only', 'production'],
     ['production', '--worker-only', '--worker-only'],
+    ['production', '--verified-current-harness', '0.2.3-alpha.3'],
+    ['production', '--worker-only', '--verified-current-harness'],
+    ['production', '--worker-only', '--verified-current-harness', '--worker-only'],
     ['production', '--unknown'],
   ])('rejects an ambiguous or unsupported command: %j', (...arguments_) => {
     expect(() => parseDeploymentArguments(arguments_)).toThrow();

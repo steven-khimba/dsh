@@ -11,7 +11,7 @@ struct DSHOfficeApp: App {
     if arguments.contains("--agency-fixture") || arguments.contains("--workspace-fixture") {
       _model = State(initialValue: AppModel(
         capabilities: arguments.contains("--agency-fixture") ? .agencyFixture : .generalWorkspace,
-        featureModels: .fixture
+        featureModels: .fixture(streamingChat: arguments.contains("--chat-stream-fixture"))
       ))
       return
     }
