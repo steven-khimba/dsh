@@ -13,7 +13,7 @@ export const runtimeBaseFiles = [
   'packages/hosted-office/package.json',
   'packages/estate-agents/package.json',
   'packages/crm-tools/package.json',
-  'vendor/dsh-visualize-0.1.10-dsh-alpha.3.tgz',
+  'vendor/dsh-visualize-0.1.10-dsh-alpha.4.tgz',
   'runtime/requirements.lock.txt',
   'scripts/patch-picomatch.mjs',
 ];
