@@ -47,6 +47,42 @@ send, remind or void.
 include `member` if every colleague may send. The gateway enforces the same
 rule, so a stale page or a direct request cannot bypass it.
 
+## Signing in to SignuDoc
+
+Reagent can also be SignuDoc's identity provider, so colleagues who already
+have a Reagent session sign in to the SignuDoc web interface without a second
+password. SignuDoc supports any OpenID Connect issuer, and Reagent exposes one
+at `https://<appOrigin>/oidc` for first-party apps. Signers are unaffected:
+they still open emailed signing links and need no account.
+
+Reagent's side is deployment settings plus two Worker secrets:
+
+```json
+{
+  "oidcClientId": "signudoc",
+  "oidcRedirectUris": ["https://signatures.turingandco.com/api/auth/callback/sso"]
+}
+```
+
+```sh
+# An RSA private JWK, for example from:
+# node --input-type=module -e "import { generateKeyPair, exportJWK } from 'jose'; const { privateKey } = await generateKeyPair('RS256', { extractable: true }); console.log(JSON.stringify({ ...await exportJWK(privateKey), kid: 'reagent-oidc' }))"
+node scripts/run.mjs wrangler secret put OIDC_SIGNING_KEY --env production
+node scripts/run.mjs wrangler secret put OIDC_CLIENT_SECRET --env production
+```
+
+On the SignuDoc install, set `SSO_ISSUER=https://reagent.khimba.ai/oidc`,
+`SSO_CLIENT_ID` and `SSO_CLIENT_SECRET` to the same client, and
+`SSO_NAME=Reagent`. Then `PASSWORD_SIGNIN=off` (keep one or two addresses in
+`PASSWORD_SIGN_IN_ALLOWED_EMAILS` as a way in if Reagent is unavailable).
+With passwords off, the SignuDoc sign-in page offers only **Continue with
+Reagent**. Someone without a Reagent session is sent to Reagent's sign-in and
+returned to the pending SignuDoc authorization request afterwards.
+
+Leaving `oidcClientId` empty disables `/oidc`; SignuDoc then keeps its own
+sign-in. Only one client is supported, and only the redirect addresses listed
+here are accepted.
+
 ## Configuration
 
 Deployment settings (`deployment.<environment>.json`):

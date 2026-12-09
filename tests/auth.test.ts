@@ -114,6 +114,30 @@ describe('Reagent Google sign-in',()=>{
     expect(await browserRead.json()).toMatchObject({ authenticated: false });
   });
 
+  it('returns to a remembered OIDC authorization request after sign-in', async () => {
+    const f = await fixture();
+    f.env.OIDC_CLIENT_ID = 'signudoc';
+    f.env.OIDC_CLIENT_SECRET = 'signudoc-secret';
+    f.env.OIDC_REDIRECT_URIS = 'https://sign.example.com/api/auth/callback/sso';
+    f.env.OIDC_SIGNING_KEY = JSON.stringify({ kty: 'RSA', n: 'test', e: 'AQAB', d: 'test' });
+    const authorize = new URL(`${f.env.APP_ORIGIN}/oidc/authorize`);
+    authorize.search = new URLSearchParams({
+      client_id: 'signudoc', redirect_uri: 'https://sign.example.com/api/auth/callback/sso',
+      response_type: 'code', state: 'state-1', nonce: 'nonce-1',
+      code_challenge: 'a'.repeat(43), code_challenge_method: 'S256',
+    }).toString();
+    const pending = await app.fetch(new Request(authorize), f.env);
+    expect(pending.status).toBe(303);
+    const oidcCookie = pending.headers.get('set-cookie')!.split(';')[0]!;
+    const flow = await f.start(await f.invite());
+    const { response } = await f.finish(flow, {}, { cookie: `${flow.cookie}; ${oidcCookie}` });
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location')!);
+    expect(location.pathname).toBe('/oidc/authorize');
+    expect(location.searchParams.get('state')).toBe('state-1');
+    expect(location.searchParams.get('code_challenge')).toBe('a'.repeat(43));
+  });
+
   it('keeps native provider state usable after a callback from the wrong browser', async () => {
     const f = await fixture();
     const flow = await f.startNative(await f.invite());

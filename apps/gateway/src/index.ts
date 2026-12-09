@@ -27,6 +27,7 @@ import { getCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { auth, authenticated, organisationContext, readPrincipal, sessionCookie } from './auth.js';
+import { oidcProvider } from './oidc-provider.js';
 import { websiteEditorAuthenticated, websiteEditorExchange } from './website-editor-auth.js';
 import { email } from './email.js';
 import { mockCalendar } from './calendar-mock.js';
@@ -129,7 +130,7 @@ app.use('*', async (c, next) => {
   if (c.env.SETUP_ONLY !== 'true') return next();
   if (/^\/(?:api\/mobile\/v1|auth\/native)(?:\/|$)/u.test(c.req.path)) return nativeError(503, 'Account setup is in progress');
   if (c.req.path === '/api/me') return c.json({ authenticated: false, loginConfigured: false, setupRequired: true, environment: c.env.ENVIRONMENT });
-  if (/^\/(?:api|auth|connections|workspace|office-panel)(?:\/|$)/.test(c.req.path)) return c.json({ error: 'Account setup is in progress. Sign-in is not available yet.' }, 503);
+  if (/^\/(?:api|auth|oidc|connections|workspace|office-panel)(?:\/|$)/.test(c.req.path)) return c.json({ error: 'Account setup is in progress. Sign-in is not available yet.' }, 503);
   return next();
 });
 app.all(websiteIntakePath, c => forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
@@ -163,6 +164,7 @@ app.get('/ios/open/organisations/:organisationId/workspaces/:workspaceId/convers
   c.text('Open this conversation in Reagent on your iPhone.', 200, { 'Cache-Control': 'no-store' }));
 app.route('/auth/native', nativeAuthSessionRoutes);
 app.route('/auth', auth);
+app.route('/oidc', oidcProvider);
 app.route('/connections', connections);
 app.get('/api/me', async c => {
   const timing = new ServerTiming();

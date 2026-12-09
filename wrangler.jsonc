@@ -28,6 +28,8 @@
     "APP_ORIGIN": "http://localhost:8787",
     "WORKSPACE_DOMAIN": "localhost",
     "GOOGLE_LOGIN_CLIENT_ID": "",
+    "OIDC_CLIENT_ID": "",
+    "OIDC_REDIRECT_URIS": "",
     "GOOGLE_CLIENT_ID": "",
     "MICROSOFT_CLIENT_ID": "",
     "MICROSOFT_TENANT": "organizations",

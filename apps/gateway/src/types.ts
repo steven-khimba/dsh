@@ -69,6 +69,8 @@ export interface Env {
   /** SignuDoc e-signature install; absent disables the signing tools. */
   SIGNUDOC_BASE_URL?: string; SIGNUDOC_API_KEY?: string;
   SIGNUDOC_ALLOWED_ROLES?: string; SIGNUDOC_MAX_FILE_BYTES?: string;
+  /** OIDC provider for first-party apps; absent disables /oidc. */
+  OIDC_CLIENT_ID?: string; OIDC_CLIENT_SECRET?: string; OIDC_REDIRECT_URIS?: string; OIDC_SIGNING_KEY?: string;
   WEBSITE_MEDIA_MAX_STORAGE_BYTES?: string;
 }
 export interface Principal { userId: string; email: string; name: string; organisationId: string | null; sessionHash: string; activeCrmMembership?: number; }

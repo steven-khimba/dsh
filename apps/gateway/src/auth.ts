@@ -3,7 +3,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { readDirectory, transientDirectoryFailure } from './crm-directory-retry.js';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import type { MiddlewareHandler } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import type { AppBindings, Env, Principal } from './types.js';
 import { boundedBody, boundedJson, hash, now, randomToken, seal, unbase64url, unseal, requireSameOrigin } from './security.js';
 import { audit, privateWorkspace } from './db.js';
@@ -27,6 +27,19 @@ import {
 
 export const cookieOptions = (env: Env) => ({ httpOnly: true, secure: env.ENVIRONMENT !== 'local', sameSite: 'Lax' as const, path: '/' });
 export const sessionCookie = (env: Env) => env.ENVIRONMENT === 'local' ? 'office_session' : '__Host-office_session';
+const oidcReturnPurpose = 'oidc:return';
+const oidcReturnCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'}office_oidc_return`;
+/** Remembers a validated /oidc/authorize query across sign-in, so the browser returns to the requesting app. */
+export async function setOidcReturn(c: Context<AppBindings>, query: string): Promise<void> {
+  setCookie(c, oidcReturnCookie(c.env), await seal({ query }, oidcReturnPurpose, c.env.TOKEN_ENCRYPTION_KEYS),
+    { ...cookieOptions(c.env), maxAge: 600 });
+}
+export async function takeOidcReturn(c: Context<AppBindings>): Promise<string | undefined> {
+  const value = getCookie(c, oidcReturnCookie(c.env));
+  if (!value) return undefined;
+  deleteCookie(c, oidcReturnCookie(c.env), cookieOptions(c.env));
+  try { return (await unseal<{ query: string }>(value, oidcReturnPurpose, c.env.TOKEN_ENCRYPTION_KEYS)).query; } catch { return undefined; }
+}
 const flowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'}office_login_google`;
 const nativeFlowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__Host-'}office_login_google_native`;
 const loginPurpose = 'login:google';
@@ -401,6 +414,8 @@ auth.get('/callback/google', async c => {
       return c.redirect(await issueWebsiteEditorCode(c.env, websiteEditor,
         { userId, organisationId, sessionHash, email: identity.email, name: identity.name }), 303);
     }
+    const oidcReturn = await takeOidcReturn(c);
+    if (oidcReturn) return c.redirect(`${c.env.APP_ORIGIN}/oidc/authorize?${oidcReturn}`, 303);
     if (returnTo) return c.redirect(`${linkedOrganisation ? `${c.env.APP_ORIGIN}/account` : accountURL}#${returnTo}`);
     return c.redirect(organisation?.estate_enabled === 1 ? accountURL : c.env.APP_ORIGIN);
   } catch (error) {
