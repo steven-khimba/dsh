@@ -4,7 +4,7 @@ import type { Env } from './types.js';
 
 const estateWelcomeImage = '/images/estate-welcome.webp';
 const sharedAccountPaths = [
-  '/health', '/auth', '/connections', '/office-panel', '/account', '/api/mobile/v1', '/ios/open',
+  '/health', '/auth', '/oidc', '/connections', '/office-panel', '/account', '/api/mobile/v1', '/ios/open',
   websiteIntakePath, buyerEvidenceWebsitePath, ...consumerPortalWebsitePaths, ...websiteCataloguePaths,
   // The build owns hashed modules under one reserved namespace.
   '/office-assets', '/appearance.js', '/paper-tokens.css', '/office-theme.css',
@@ -13,7 +13,7 @@ const sharedAccountPaths = [
   estateWelcomeImage, '/office-assets',
   '/api/me', '/api/organisation', '/api/preferences', '/api/estate-agents',
   '/api/today', '/api/drafts', '/api/calendar-mock', '/api/todo', '/api/email', '/api/files', '/api/property-results', '/api/property-files', '/api/document-previews',
-  '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo', '/api/agency-email-addresses', '/api/website-pages',
+  '/api/conversations', '/api/members', '/api/invitations', '/api/office-logo', '/api/agency-email-addresses', '/api/website-pages', '/api/usage',
   '/website/v1/staff',
 ];
 

@@ -131,4 +131,14 @@ describe('OIDC provider', () => {
     const response = await app.fetch(accountRequest('/oidc/.well-known/openid-configuration'), f.env);
     expect(response.status).toBe(503);
   });
+
+  it('serves discovery in shared workspace routing', async () => {
+    const f = await fixture();
+    f.env.WORKSPACE_ROUTING = 'shared';
+    const response = await app.fetch(new Request('https://office.example.com/oidc/.well-known/openid-configuration'), f.env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ issuer: 'https://office.example.com/oidc' });
+    const jwks = await app.fetch(new Request('https://office.example.com/oidc/jwks.json'), f.env);
+    expect(jwks.status).toBe(200);
+  });
 });

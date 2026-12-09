@@ -180,6 +180,8 @@ describe('model usage accounting', () => {
 
     const admin = await app.fetch(accountRequest('/api/usage?period=week'), env);
     expect(admin.status).toBe(200);
+    env.WORKSPACE_ROUTING = 'shared';
+    expect((await app.fetch(accountRequest('/api/usage?period=week'), env)).status).toBe(200);
     expect(admin.headers.get('cache-control')).toContain('no-store');
     const body = await admin.json() as { organisationId: string; period: string; totals: { requests: number } };
     expect(body.organisationId).toBe('org-a');
