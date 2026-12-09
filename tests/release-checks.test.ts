@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { verifyReleaseChecks, verifyWorkersBuildSource } from '../scripts/release-checks.mjs';
 
 const sha = 'a'.repeat(40);
-const jobs = ['check', 'browser', 'runtime'].map(name => ({ name, status: 'completed', conclusion: 'success' }));
+const jobs = ['check', 'browser', 'runtime', 'ios'].map(name => ({ name, status: 'completed', conclusion: 'success' }));
 const run = { id: 123, head_sha: sha, event: 'push', head_branch: 'main', status: 'completed', conclusion: 'success' };
 function api(runs: unknown[], resultJobs: unknown[]) {
   return vi.fn(async (url: string | URL | Request) => new Response(JSON.stringify(

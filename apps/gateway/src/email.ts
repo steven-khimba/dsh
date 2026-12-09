@@ -15,7 +15,7 @@ import { mockEmail } from './email-mock.js';
 import { modelConnection } from './model.js';
 import { mergeProviderUsage, recordUserModelUsage, utcDay } from './model-usage.js';
 import { hasScope, localConnectionScopes } from './providers.js';
-import { boundedBody, now, seal, unseal } from './security.js';
+import { now, seal, unseal, boundedJson } from './security.js';
 import type { AppBindings, ConnectionRecord, Env, Principal, Provider } from './types.js';
 
 const googleMailScope = 'https://www.googleapis.com/auth/gmail.readonly';
@@ -149,7 +149,7 @@ async function providerJSONWithAccessToken(c: EmailContext, connection: LiveConn
     const message = response.status === 401 ? 'Reconnect this office account.' : response.status === 403 ? 'This account cannot read the requested email.' : response.status === 429 ? 'Email provider is busy. Try again shortly.' : 'Email provider could not complete the request.';
     throw new HTTPException(response.status === 429 ? 503 : response.status === 401 || response.status === 403 ? 403 : 502, { message });
   }
-  try { return JSON.parse(new TextDecoder().decode(await boundedBody(response, 2 * 1024 * 1024))); }
+  try { return await boundedJson(response, 2 * 1024 * 1024); }
   catch (error) {
     if (error instanceof HTTPException) throw error;
     throw new HTTPException(502, { message: 'Email provider returned an invalid response.' });
@@ -405,7 +405,7 @@ async function aiReply(c: EmailContext) {
   const principal = c.get('principal');
   await membership(c.env, principal);
   let raw: unknown;
-  try { raw = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, MAX_AI_REPLY_BYTES))); }
+  try { raw = await boundedJson(c.req.raw, MAX_AI_REPLY_BYTES); }
   catch { throw new HTTPException(400, { message: 'The email is too large or invalid.' }); }
   const parsed = aiReplyInput.safeParse(raw);
   if (!parsed.success) throw new HTTPException(400, { message: 'The email cannot be used to draft a reply.' });
@@ -454,7 +454,7 @@ async function aiReply(c: EmailContext) {
       : 'The AI drafting service could not prepare a reply.' });
   }
   let result: unknown;
-  try { result = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(response, MAX_AI_PROVIDER_BYTES))); }
+  try { result = await boundedJson(response, MAX_AI_PROVIDER_BYTES); }
   catch { throw new HTTPException(502, { message: 'The AI drafting service returned an unreadable reply.' }); }
   const text = providerReplyText(result);
   const usage = mergeProviderUsage(undefined, (result as { usage?: unknown }).usage);

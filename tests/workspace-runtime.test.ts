@@ -616,7 +616,7 @@ describe('workspace lifecycle races', () => {
     Object.assign(workspace, { checkpointRuntime: flush, destroy: vi.fn().mockResolvedValue(undefined) });
 
     await expect(workspace.deleteArtifact(artifact.id, artifact.version)).rejects.toMatchObject({ name: 'WorkspaceSaveIncompleteError' });
-    expect(workspace.listArtifacts()).toHaveLength(1);
+    expect(await workspace.listArtifacts()).toHaveLength(1);
     expect(files.delete).not.toHaveBeenCalled();
     const startRuntime = vi.spyOn(workspace as any, 'startRuntime').mockResolvedValue(undefined);
     await expect(workspace.launch()).resolves.toBeUndefined();
@@ -624,7 +624,7 @@ describe('workspace lifecycle races', () => {
 
     flush.mockResolvedValue(new Response('{"ok":true}'));
     await expect(workspace.deleteArtifact(artifact.id, artifact.version)).resolves.toBe(true);
-    expect(workspace.listArtifacts()).toEqual([]);
+    expect(await workspace.listArtifacts()).toEqual([]);
     expect(files.delete).toHaveBeenCalledTimes(1);
   });
   it('does not delete a newer same-name file through a stale account snapshot', async () => {
@@ -633,18 +633,18 @@ describe('workspace lifecycle races', () => {
     await workspace.putArtifact('report.txt', new TextEncoder().encode('second'), 'text/plain', 'generated', 'current');
 
     await expect(workspace.deleteArtifact(first.id, first.version)).resolves.toBe(false);
-    expect(workspace.listArtifacts()).toHaveLength(2);
+    expect(await workspace.listArtifacts()).toHaveLength(2);
     expect(files.delete).not.toHaveBeenCalled();
 
     const restored = await workspace.putArtifact('report.txt', new TextEncoder().encode('first'), 'text/plain', 'generated', 'current');
     expect(restored.id).not.toBe(first.id);
     expect(restored.version).toBeGreaterThan(first.version);
     await expect(workspace.deleteArtifact(first.id, first.version)).resolves.toBe(false);
-    expect(workspace.listArtifacts()).toHaveLength(3);
+    expect(await workspace.listArtifacts()).toHaveLength(3);
     expect(files.delete).not.toHaveBeenCalled();
 
     await expect(workspace.deleteArtifact(restored.id, restored.version)).resolves.toBe(true);
-    expect(workspace.listArtifacts()).toEqual([]);
+    expect(await workspace.listArtifacts()).toEqual([]);
   });
   it('serialises concurrent destructive file operations and blocks launch until both finish', async () => {
     const { workspace, files } = await fixture();
@@ -669,7 +669,7 @@ describe('workspace lifecycle races', () => {
     finishDeletion();
     await expect(Promise.all([firstDeletion, secondDeletion])).resolves.toEqual([true, true]);
     expect(files.delete).toHaveBeenCalledTimes(2);
-    expect(workspace.listArtifacts()).toEqual([]);
+    expect(await workspace.listArtifacts()).toEqual([]);
     await expect(workspace.launch()).resolves.toBeUndefined();
   });
   it('does not delete conversation attachments through the account file API', async () => {
@@ -677,7 +677,7 @@ describe('workspace lifecycle races', () => {
     const attachment = await workspace.putArtifact('__attachments__/chat.txt', new TextEncoder().encode('private chat file'), 'text/plain', 'attachment');
 
     await expect(workspace.deleteArtifact(attachment.id, attachment.version)).resolves.toBe(false);
-    expect(workspace.listArtifacts()).toContainEqual(expect.objectContaining({ id: attachment.id, kind: 'attachment' }));
+    expect(await workspace.listArtifacts()).toContainEqual(expect.objectContaining({ id: attachment.id, kind: 'attachment' }));
     expect(files.delete).not.toHaveBeenCalled();
   });
   it('deletes a workspace that has never been initialised', async () => {
@@ -705,7 +705,7 @@ describe('workspace lifecycle races', () => {
     expect(values.get('deleted')).toBe(true);
     expect(values.has('deletionPending')).toBe(false);
     expect(db.raw.prepare('SELECT deleted_at FROM workspaces WHERE id=?').get(row.id)).toMatchObject({ deleted_at: expect.any(Number) });
-    expect(workspace.listArtifacts()).toEqual([]);
+    expect(await workspace.listArtifacts()).toEqual([]);
     values.set('deletionPending', { workspaceId: row.id });
     expect(await workspace.resumeWorkspaceDeletion()).toBe(false);
     expect(values.has('deletionPending')).toBe(false);
@@ -718,7 +718,7 @@ describe('workspace lifecycle races', () => {
     const save = workspace.putArtifact('report.txt', new TextEncoder().encode('private report'), 'text/plain', 'generated', 'current');
     const rejection = expect(save).rejects.toThrow('Stale runtime');
     await uploadStarted; values.set('epoch', 'replacement'); finish(); await rejection;
-    expect(workspace.listArtifacts()).toEqual([]);
+    expect(await workspace.listArtifacts()).toEqual([]);
     expect(files.delete).toHaveBeenCalledTimes(1);
   });
   it('creates an immutable artifact version when reverting to earlier bytes', async () => {
@@ -729,7 +729,7 @@ describe('workspace lifecycle races', () => {
     const restored = await save('first');
     expect(restored.id).not.toBe(original.id);
     expect(restored.version).toBeGreaterThan(updated.version);
-    expect(workspace.listArtifacts().map(file => file.id)).toEqual([restored.id, updated.id, original.id]);
+    expect((await workspace.listArtifacts()).map(file => file.id)).toEqual([restored.id, updated.id, original.id]);
     expect(files.put).toHaveBeenCalledTimes(3);
   });
   it('keeps a pinned exact preview readable across same-MIME overwrite and revert until explicit deletion', async () => {
@@ -760,7 +760,7 @@ describe('workspace lifecycle races', () => {
       method: 'DELETE', headers: { 'x-file-version': String(restored.version) },
     }), 'current');
     expect(await removed.json()).toEqual({ deleted: true });
-    expect(workspace.listArtifacts()).toEqual([]);
+    expect(await workspace.listArtifacts()).toEqual([]);
     expect((await workspace.propertyResult(sessionId, reference.referenceId)).status).toBe(404);
     expect(removeObject).toHaveBeenCalledTimes(3);
   });
@@ -773,7 +773,7 @@ describe('workspace lifecycle races', () => {
     const [first, second] = await Promise.all([save(), save()]);
     expect(second).toEqual(first);
     expect(files.put).toHaveBeenCalledTimes(1);
-    expect(workspace.listArtifacts()).toHaveLength(1);
+    expect(await workspace.listArtifacts()).toHaveLength(1);
   });
   it('isolates MIME and kind identities while sharing only an identical tuple', async () => {
     const { workspace, files, env } = await fixture();
@@ -785,7 +785,7 @@ describe('workspace lifecycle races', () => {
     expect(source.id).not.toBe(generated.id);
     await expect(workspace.putArtifact('report.txt', bytes, 'text/csv', 'generated')).rejects.toThrow('storage limit');
     expect(files.put).toHaveBeenCalledTimes(2);
-    expect(workspace.listArtifacts()).toEqual(expect.arrayContaining([
+    expect(await workspace.listArtifacts()).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: generated.id, kind: 'generated', content_type: 'text/plain' }),
       expect.objectContaining({ id: source.id, kind: 'source', content_type: 'text/plain' }),
     ]));
@@ -815,7 +815,7 @@ describe('workspace lifecycle races', () => {
       method: 'DELETE', headers: { 'x-file-version': String(visual.version) },
     }), 'current');
     expect(await removed.json()).toEqual({ deleted: true });
-    expect(workspace.listArtifacts()).toEqual([]);
+    expect(await workspace.listArtifacts()).toEqual([]);
     expect(files.delete).toHaveBeenCalledTimes(1);
   });
   it('only accepts native removal for the current saved version and allows recreation', async () => {
@@ -831,10 +831,10 @@ describe('workspace lifecycle races', () => {
     expect(await (await remove(first)).json()).toEqual({ deleted: false });
     expect(files.delete).not.toHaveBeenCalled();
     expect(await (await remove(restored)).json()).toEqual({ deleted: true });
-    expect(workspace.listArtifacts()).toEqual([]);
+    expect(await workspace.listArtifacts()).toEqual([]);
     expect(files.delete).toHaveBeenCalledTimes(3);
     await save('second');
-    expect(workspace.listArtifacts()).toHaveLength(1);
+    expect(await workspace.listArtifacts()).toHaveLength(1);
   });
   it('keeps a deleted file version deleted when the old runtime retries it', async () => {
     const { workspace, files } = await fixture();
@@ -842,11 +842,11 @@ describe('workspace lifecycle races', () => {
     const file = await workspace.putArtifact('report.txt', bytes, 'text/plain', 'generated', 'current');
     await workspace.deleteArtifact(file.id, file.version);
     await expect(workspace.putArtifact('report.txt', bytes, 'text/plain', 'generated', 'current')).rejects.toThrow('Stale runtime');
-    expect(workspace.listArtifacts()).toEqual([]);
+    expect(await workspace.listArtifacts()).toEqual([]);
     expect(files.delete).toHaveBeenCalledTimes(1);
     // An explicit account upload is a new user action and may restore this content.
     await workspace.putArtifact('report.txt', bytes, 'text/plain', 'source');
-    expect(workspace.listArtifacts()).toHaveLength(1);
+    expect(await workspace.listArtifacts()).toHaveLength(1);
   });
   it('refuses an expired runtime before any model request or task claim', async () => {
     const { request } = await fixture(); const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);

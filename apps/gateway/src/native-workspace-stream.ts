@@ -640,8 +640,6 @@ export function nativeConversationSse(socket: WebSocket, options: NativeConversa
   } });
 }
 
-export const nativeFollowOpenForTest = followOpen;
-
 /** Open the owner stream using only the already validated native principal. */
 const streamQuery = z.strictObject({
   controls: z.literal('1').optional(),

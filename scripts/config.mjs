@@ -1,4 +1,4 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { z } from 'zod';
@@ -160,7 +160,11 @@ export async function configuration(environment = 'staging', outputPath, release
   config.secrets={required:requiredSecretNames(settings)};
   config.routes=workerRoutes(origin.hostname,settings);
   const path=outputPath ? resolve(outputPath) : resolve(`.wrangler.${environment}.json`);
-  await writeFile(path,JSON.stringify(config,null,2)+'\n',outputPath?{flag:'wx',mode:0o600}:undefined);return{settings,config,path};
+  // Generated configs carry secret *names*; still write them `wx` + 0600 and
+  // remove any stale default-path file first so a previous 0644 file cannot
+  // linger or be clobbered silently.
+  if(!outputPath)await rm(path,{force:true});
+  await writeFile(path,JSON.stringify(config,null,2)+'\n',{flag:'wx',mode:0o600});return{settings,config,path};
 }
 /** @param {string[]} args @param {import('node:child_process').SpawnSyncOptions} [options] */
 export function command(args, options={}) {

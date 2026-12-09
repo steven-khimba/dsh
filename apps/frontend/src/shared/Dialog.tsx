@@ -17,10 +17,11 @@ export interface DialogProps {
   readonly role?: 'dialog' | 'alertdialog';
   readonly closeLabel?: string;
   readonly presentation?: 'confirmation' | 'editor' | undefined;
+  readonly className?: string;
 }
 
 /** Native modal behaviour supplies focus trapping and Escape; React owns its contents. */
-export function Dialog({ open, title, children, onClose, busy = false, role = 'dialog', closeLabel = `Close ${title}`, presentation = 'confirmation' }: DialogProps) {
+export function Dialog({ open, title, children, onClose, busy = false, role = 'dialog', closeLabel = `Close ${title}`, presentation = 'confirmation', className }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const heading = useId();
@@ -39,7 +40,7 @@ export function Dialog({ open, title, children, onClose, busy = false, role = 'd
   useEffect(() => {
     if (open && active && ref.current?.open) titleRef.current?.focus({ preventScroll: true });
   }, [active, open, title]);
-  return <dialog ref={ref} className={`office-dialog office-dialog--${presentation}`} role={role} aria-labelledby={heading}
+  return <dialog ref={ref} className={`office-dialog office-dialog--${presentation}${className ? ` ${className}` : ''}`} role={role} aria-labelledby={heading}
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <header className="dialog-heading"><h2 ref={titleRef} id={heading} tabIndex={-1}>{title}</h2>
       <GhostIconButton type="button" icon="close" label={closeLabel} disabled={busy} onClick={onClose} />

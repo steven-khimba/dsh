@@ -2,12 +2,12 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { audit } from './db.js';
-import { loginRateLimited } from './login-rate-limit.js';
+import { loginRateLimitedForRequest } from './login-rate-limit.js';
 import {
   appleConfiguration, type AppleIdentity, validateAppleCode, verifyAppleIdentity,
 } from './native-apple.js';
-import { issueNativeSession, nativeLoginEnabled, nativeOrganisationEnabled } from './native-sessions.js';
-import { boundedJson, hash, now, randomToken, seal, unseal } from './security.js';
+import { issueAuditedNativeSession, nativeLoginEnabled, nativeOrganisationEnabled } from './native-sessions.js';
+import { boundedJson, hash, now, randomToken, seal, unseal, token43Schema } from './security.js';
 import type { AppBindings, Env } from './types.js';
 
 const emailProofPurpose = 'invite:apple:email';
@@ -17,7 +17,7 @@ const appleExchangePurpose = 'invite:apple:exchange';
 const proofLifetime = 10 * 60;
 const resendDelay = 60;
 const maximumAttempts = 5;
-const token43 = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+const token43 = token43Schema;
 const verificationCode = z.string().regex(/^\d{8}$/u);
 const identityToken = z.string().min(1).max(32 * 1024);
 const authorizationCode = z.string().min(1).max(4096);
@@ -112,21 +112,6 @@ function accepted(challengeId: string) {
 
 const dummyChallenge = (inviteHash: string) => hash(`invite:apple:dummy\0${inviteHash}`);
 
-async function issueAuditedSession(env: Env, userId: string) {
-  const credentials = await issueNativeSession(env, userId);
-  const selected = await env.DB.prepare(`SELECT organisation_id FROM sessions
-    WHERE token_kind='ios' AND user_id=? AND device_id=?`).bind(userId, credentials.deviceId)
-    .first<{ organisation_id: string | null }>();
-  try {
-    await audit(env, 'login', 'success', { userId, organisationId: selected?.organisation_id ?? null });
-  } catch (error) {
-    await env.DB.prepare(`DELETE FROM sessions WHERE token_kind='ios' AND user_id=? AND device_id=?`)
-      .bind(userId, credentials.deviceId).run();
-    throw error;
-  }
-  return credentials;
-}
-
 export const nativeAppleInvitation = new Hono<AppBindings>();
 
 nativeAppleInvitation.post('/invitation/start', async c => {
@@ -135,7 +120,7 @@ nativeAppleInvitation.post('/invitation/start', async c => {
     throw new HTTPException(503, { message: 'Apple invitation enrolment is unavailable.' });
   }
   const clientKey = c.req.header('cf-connecting-ip');
-  if (clientKey && loginRateLimited(`native-apple-invitation:${clientKey}`)) {
+  if (await loginRateLimitedForRequest(clientKey, c.env, 'native-apple-invitation')) {
     throw new HTTPException(429, { message: 'Too many verification attempts. Try again shortly.' });
   }
   const input = z.object({ invitationToken: token43 }).strict().parse(await boundedJson(c.req.raw, 2048));
@@ -169,6 +154,9 @@ nativeAppleInvitation.post('/invitation/start', async c => {
 });
 
 nativeAppleInvitation.post('/invitation/resend', async c => {
+  if (await loginRateLimitedForRequest(c.req.header('cf-connecting-ip'), c.env, 'native-apple-invitation-resend')) {
+    throw new HTTPException(429, { message: 'Too many verification attempts. Try again shortly.' });
+  }
   const delivery = sender(c.env);
   if (!delivery || !appleConfiguration(c.env) || !nativeLoginEnabled(c.env)) {
     throw new HTTPException(503, { message: 'Apple invitation enrolment is unavailable.' });
@@ -186,7 +174,7 @@ nativeAppleInvitation.post('/invitation/resend', async c => {
   const record = await invitation(c.env, inviteHash);
   if (!record || !sameInvitation(record, current)) return c.json(accepted(input.challengeId), 202);
   const code = eightDigitCode();
-  const next: EmailProof = { ...current, codeHash: await codeDigest(current.challengeId, code), attempts: 0, lastSentAt: now() };
+  const next: EmailProof = { ...current, codeHash: await codeDigest(current.challengeId, code), lastSentAt: now() };
   const payload = await seal(next, emailProofPurpose, c.env.TOKEN_ENCRYPTION_KEYS);
   const updated = await c.env.DB.prepare(`UPDATE oauth_states SET payload=?,expires_at=?
     WHERE state_hash=? AND purpose=? AND payload=? AND expires_at>? RETURNING state_hash`)
@@ -203,6 +191,9 @@ nativeAppleInvitation.post('/invitation/resend', async c => {
 });
 
 nativeAppleInvitation.post('/invitation/verify', async c => {
+  if (await loginRateLimitedForRequest(c.req.header('cf-connecting-ip'), c.env, 'native-apple-invitation-verify')) {
+    throw new HTTPException(429, { message: 'Too many verification attempts. Try again shortly.' });
+  }
   const input = z.object({ invitationToken: token43, challengeId: token43, code: verificationCode }).strict()
     .parse(await boundedJson(c.req.raw, 2048));
   const inviteHash = await hash(input.invitationToken);
@@ -368,5 +359,5 @@ nativeAppleInvitation.post('/invitation/apple/complete', async c => {
     console.error(JSON.stringify({ event: 'completed_mutation_audit_failed', action: 'invitation_redeem',
       category: error instanceof Error ? error.name : 'Unknown' }));
   }
-  return c.json(await issueAuditedSession(c.env, userId));
+  return c.json(await issueAuditedNativeSession(c.env, userId));
 });

@@ -304,7 +304,7 @@ export async function publicWebsiteMediaResponse(
       'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
     } });
   } catch {
-    return Response.json({ error: 'Website image is temporarily unavailable.' },
+    return Response.json({ error: { code: 'unavailable', message: 'Website image is temporarily unavailable.' } },
       { status: 503, headers: { 'cache-control': 'no-store' } });
   }
 }

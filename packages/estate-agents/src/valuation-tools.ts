@@ -20,7 +20,8 @@ const manualPropertyLabel = 'Enter property details';
 const eircode = '(?:[AC-FHKNPRTV-Y][0-9]{2}|D6W) ?[0-9AC-FHKNPRTV-Y]{4}';
 const eircodeQuery = new RegExp(`^${eircode}$`, 'iu');
 const addressEircodes = new RegExp(`\\b${eircode}\\b`, 'giu');
-const compactEircode = (value: string) => value.toUpperCase().replace(' ', '');
+const trailingEircode = new RegExp(`\\b${eircode}\\.?$`, 'iu');
+const compactEircode = (value: string) => value.toUpperCase().replace(/\s+/gu, '');
 function searchQuery(value: string): string {
   const query=value.trim();
   if(query.length<3||query.length>200)throw new Error('Property search must contain 3–200 characters.');
@@ -36,6 +37,7 @@ type Candidate = {
   category?: string | null;
   marketingType?: string | null;
   factsStatus?: string | null;
+  eircode?: string;
 };
 
 function record(value: Json): Record<string, Json> | undefined {
@@ -53,7 +55,22 @@ function candidate(value: Json): Candidate | undefined {
     category:typeof item.category==='string'||item.category===null?item.category:undefined,
     marketingType:typeof item.marketingType==='string'||item.marketingType===null?item.marketingType:undefined,
     factsStatus:typeof item.factsStatus==='string'||item.factsStatus===null?item.factsStatus:undefined,
+    eircode:typeof item.eircode==='string'&&item.eircode.trim()?item.eircode:undefined,
   };
+}
+
+/**
+ * How strongly a candidate's Eircode is established. The gateway's CRM
+ * projection currently carries only address text, so a structured field
+ * match is strongest, a trailing address token (the conventional position
+ * for a property's own Eircode) is next, and a mid-address mention is weakest.
+ */
+function eircodeMatch(item: Candidate, code: string): 'structured' | 'trailing' | 'mention' | undefined {
+  if (item.eircode && compactEircode(item.eircode) === code) return 'structured';
+  const trailing = item.address.trim().match(trailingEircode);
+  if (trailing && compactEircode(trailing[0]!) === code) return 'trailing';
+  if ((item.address.match(addressEircodes) ?? []).some(value => compactEircode(value) === code)) return 'mention';
+  return undefined;
 }
 
 function candidateList(value: Json): Candidate[] {
@@ -105,6 +122,49 @@ async function readValuationProperty(
   return{outcome:'selected',query,property,provenance:{source:'crm',sourceRevision,selection}};
 }
 
+interface ValuationConfirmationExec {
+  readonly agent?: Parameters<UserQuestionService['ask']>[0]['agent'];
+  readonly signal: AbortSignal;
+}
+
+const valuationReviewFields: ParameterSchemaSpec = {
+  review_confirmed: { type: 'boolean' as const, required: true },
+  material_facts_confirmed: { type: 'boolean' as const, required: true },
+  reliance_and_conflicts_confirmed: { type: 'boolean' as const, required: true },
+  inspection_scope_confirmed: { type: 'boolean' as const, required: true },
+  tax_and_costs_confirmed: { type: 'boolean' as const, required: true },
+  signatory_qualified_confirmed: { type: 'boolean' as const, required: true },
+  confirmed_by: { type: 'string' as const, required: true, description: 'Name of the qualified valuer who completed the full professional review.' },
+  qualifications: { type: 'string' as const, required: true, description: 'Reviewer qualifications and authority.' },
+  confirmed_at: { type: 'string' as const, required: true, description: 'Review completion date, YYYY-MM-DD.' },
+  selected_method_ids: { type: 'array' as const, required: true, items: { type: 'string' as const }, description: 'Supported valuation method ids selected for the review.' },
+};
+
+/** Ask the valuer to confirm the complete review; anything but the named label cancels. */
+async function askValuationConfirmation(
+  userQuestions: UserQuestions,
+  input: { readonly summary: string; readonly confirmedBy: string },
+  exec: ValuationConfirmationExec,
+): Promise<boolean> {
+  let answer: Awaited<ReturnType<UserQuestionService['ask']>>;
+  try {
+    answer = await userQuestions.ask({
+      questions: [{
+        id: 'valuation_final_confirm',
+        header: 'Confirm final valuation',
+        question: `Confirm ${input.confirmedBy} completed the full professional review?`,
+        detail: input.summary,
+        options: [{ label: 'Confirm final', description: 'Record this confirmation and allow a final (not draft) valuation report for this exact review.' }],
+      }],
+      agent: exec.agent,
+      signal: exec.signal,
+    });
+  } catch { return false; }
+  const selection = answer.answers.find(item => item.id === 'valuation_final_confirm');
+  if (!selection || (selection.custom !== undefined && selection.custom.trim() !== '')) return false;
+  return selection.selected.length === 1 && selection.selected[0] === 'Confirm final';
+}
+
 export function valuationTools(request: Request, userQuestions: UserQuestions): ToolDefinition[] {
   const post = (name: string, suffix: string, description: string, properties: ParameterSchemaSpec) => defineTool({
     name, description, parameters: { input: { type: 'object', required: true, additionalProperties: false, properties: { ...mutation, ...properties } } },
@@ -115,7 +175,7 @@ export function valuationTools(request: Request, userQuestions: UserQuestions): 
   return [
     defineTool({
       name: 'estate_valuation_property_search',
-      description: 'Search the current agency’s CRM for the subject. A supplied Eircode selects a unique exact match without a prompt, or returns no match for off-file research. Other identifiers use the native property picker.',
+      description: 'Search the current agency’s CRM for the subject. A supplied Eircode selects a unique exact match (structured Eircode field or trailing address Eircode) without a prompt, or returns no match for off-file research; a mid-address mention requires picker confirmation. Other identifiers use the native property picker.',
       parameters: {
         query: { type: 'string', required: true, description: 'Use the subject Eircode alone if supplied. Otherwise use a property address or distinctive search phrase, 3–200 characters.' },
       },
@@ -133,11 +193,18 @@ export function valuationTools(request: Request, userQuestions: UserQuestions): 
         const search=await request(`${propertyBase}?q=${encodeURIComponent(query)}`, { signal: exec.signal,sessionId });
         const candidates=candidateList(search);
         if(code){
-          const exact=candidates.filter(item=>(item.address.match(addressEircodes)??[]).some(value=>compactEircode(value)===code));
+          const exact=candidates.filter(item=>{const match=eircodeMatch(item,code);return match==='structured'||match==='trailing';});
           if(!record(search)?.truncated&&exact.length===1){
             return readValuationProperty(request, exact[0]!, query, sessionId, exec.signal, 'exact_eircode');
           }
-          return{outcome:'no_matches',query,offFileSupported:true};
+          const mentionOnly=candidates.some(item=>eircodeMatch(item,code)==='mention');
+          if(!mentionOnly)return{outcome:'no_matches',query,offFileSupported:true};
+          // A mid-address mention does not establish that the Eircode is this
+          // property's own. Voice has no picker, so never auto-bind here;
+          // other sessions fall through to explicit picker confirmation.
+          if(sessionId.startsWith('voice-')){
+            return{outcome:'unavailable',reason:'eircode_match_requires_confirmation',query,retrySearch:true};
+          }
         }
         if(candidates.length===0)return{outcome:'no_matches',query,offFileSupported:true};
         const labels=candidateLabels(candidates);
@@ -205,6 +272,36 @@ export function valuationTools(request: Request, userQuestions: UserQuestions): 
         action: { type: 'string', required: true, enum: ['exclude_report'] },
         reportId: { ...reportId, required: true, description: 'Report to exclude. Respect do-not-learn locally if the service is unavailable.' },
       }),
+    defineTool({
+      name: 'estate_valuation_confirm_final',
+      description: 'Record the instructed valuer\'s confirmation of the complete professional review before building a final report. Shows a Confirm/Cancel card naming the valuer and your summary, then records a gateway receipt bound to the exact review payload digest. Include the returned receipt as professional_review.confirmation_receipt when building; without a valid receipt the report renders as a draft even when every confirmation flag is true, and changing the payload afterwards invalidates the receipt.',
+      parameters: {
+        input: {
+          type: 'object', required: true, additionalProperties: false,
+          properties: {
+            reviewPayload: {
+              type: 'object', required: true, additionalProperties: false,
+              description: 'The exact professional_review object you will pass to the report builder (all confirmation flags, confirmed_by, qualifications, confirmed_at, selected_method_ids).',
+              properties: valuationReviewFields,
+            },
+            summary: { type: 'string', required: true, description: 'One-paragraph summary shown on the confirmation card: subject, amount, basis and key assumptions being confirmed.' },
+          },
+        },
+      },
+      output,
+      isConcurrencySafe: () => false,
+      execute: async (args, exec) => {
+        const input = args.input as { reviewPayload: Record<string, Json>; summary: string };
+        const confirmedBy = typeof input.reviewPayload.confirmed_by === 'string' && input.reviewPayload.confirmed_by.trim() !== ''
+          ? input.reviewPayload.confirmed_by : 'the valuer';
+        const confirmed = await askValuationConfirmation(userQuestions, { summary: input.summary, confirmedBy }, exec);
+        if (!confirmed) return { outcome: 'not_confirmed' } as Json;
+        const receipt = await request('/estate-agents/valuations/confirm', {
+          signal: exec.signal, method: 'POST', body: input as Json, sessionId: exec.agent?.id,
+        });
+        return { outcome: 'confirmed', receipt } as Json;
+      },
+    }),
     defineTool({
       name: 'estate_valuation_check_price_register',
       description: 'Batch-check up to six public residential comparable sales against the stored official Irish Property Price Register snapshot. Results include the source and snapshot dates. A matched address or Eircode and sale date identifies the declaration. Possible rows by date and price alone require independent corroboration.',

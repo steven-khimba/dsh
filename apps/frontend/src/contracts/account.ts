@@ -1,3 +1,4 @@
+import { asRecord as record } from '../shared/unknown.js';
 export interface OfficeOrganisation {
   readonly id: string;
   readonly name: string;
@@ -74,11 +75,6 @@ export interface TodayResponse {
   readonly drafts?: readonly TodayDraftSummary[];
   readonly propertyDraftsUnavailable?: boolean;
 }
-
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
 
 export function isOfficeProfile(value: unknown): value is OfficeProfile {
   const candidate = record(value);

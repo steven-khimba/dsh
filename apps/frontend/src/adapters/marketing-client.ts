@@ -1,3 +1,4 @@
+import { sha256Hex } from '../shared/crypto.js';
 import type { OfficeClient } from './office-client.js';
 import { removeVoiceRecording, saveVoiceRecording, type VoiceRecordingDraft } from './voice-storage.js';
 
@@ -468,7 +469,7 @@ export const createMarketingOperationId = (): string => crypto.randomUUID();
 const json = (method: 'POST' | 'PATCH', body: unknown, operationId?: string): RequestInit => ({ method, headers: { 'content-type': 'application/json', ...(operationId ? { 'x-idempotency-key': operationId } : {}) }, body: JSON.stringify(body) });
 const withSignal = (init: RequestInit = {}, signal?: AbortSignal): RequestInit => signal ? { ...init, signal } : init;
 const encode = (value: string): string => encodeURIComponent(value);
-const sha256 = async (part: Blob): Promise<string> => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await part.arrayBuffer()))).map(byte => byte.toString(16).padStart(2, '0')).join('');
+const sha256 = async (part: Blob): Promise<string> => sha256Hex(await part.arrayBuffer());
 
 /** Fetch one exact campaign through the existing permission-checked owner. */
 export async function loadMarketingCampaign(client: OfficeClient, id: string, signal?: AbortSignal): Promise<EstateCampaign> {

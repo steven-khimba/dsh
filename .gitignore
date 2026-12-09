@@ -11,6 +11,8 @@ coverage/
 test-results/
 test-results-*/
 .playwright-cli/
+.playwright-mcp/
+*.stream.jsonl
 runtime/.dsh/
 *.log
 .DS_Store

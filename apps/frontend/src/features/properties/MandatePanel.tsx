@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type SubmitEvent, type ReactNode } from "react";
 import type { JsonRecord, PropertyClient, PropertyInstruction } from "../../adapters/property-client.js";
 import { encodeSignedReport } from "../../adapters/property-register-client.js";
+import { sha256Hex } from "../../shared/crypto.js";
 import { openDocumentPreview } from "../../shared/document-preview.js";
 import { errorMessage, formText, idempotencyKey, jsonRecord, Status } from "./internal.js";
 import { humanise } from "./model.js";
@@ -387,10 +388,10 @@ function EngagementLetterPanel({ client, subject, readOnly, canAttach }: Mandate
 
   async function uploadPdf<T>(operation: string, input: JsonRecord, file: File): Promise<T> {
     if (await file.slice(0, 5).text() !== "%PDF-") throw new Error("Choose a valid agreement PDF.");
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
+    const digest = await sha256Hex(await file.arrayBuffer());
     const contentBase64 = await encodeSignedReport(file);
     if (!isMounted()) throw new DOMException("The engagement letter panel closed.", "AbortError");
-    const intent = JSON.stringify([operation, input, file.name, [...digest]]);
+    const intent = JSON.stringify([operation, input, file.name, digest]);
     const existing = attachmentRequest.current;
     const key = existing?.intent === intent ? existing.key : idempotencyKey("mandate-attachment");
     attachmentRequest.current = { intent, key };

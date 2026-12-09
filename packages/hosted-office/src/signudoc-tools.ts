@@ -2,9 +2,10 @@ import type { Context } from '@deepseek-ai/cordis';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import type { UserQuestionService } from '@deepseek-ai/dsh-user-questions';
 import { captureStableFile } from './files.js';
+import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
-import { gateway } from './client.js';
+import { boundedJson, gateway } from './client.js';
 
 /**
  * Document signing tools. The API key lives in the Worker; these tools read the
@@ -24,9 +25,13 @@ const output = {
 };
 
 function signingLimit(): number {
-  const configured = Number(process.env.OFFICE_SIGNUDOC_MAX_FILE_BYTES ?? '');
-  if (!Number.isSafeInteger(configured) || configured < 1) return defaultMaximumBytes;
-  return Math.min(configured, defaultMaximumBytes);
+  const configured = process.env.OFFICE_SIGNUDOC_MAX_FILE_BYTES;
+  if (configured === undefined || configured === '') return defaultMaximumBytes;
+  const parsed = Number(configured);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new Error('Invalid OFFICE_SIGNUDOC_MAX_FILE_BYTES deployment limit');
+  }
+  return Math.min(parsed, defaultMaximumBytes);
 }
 
 async function signingRequest(path: string, options: {
@@ -50,10 +55,7 @@ async function signingRequest(path: string, options: {
     redirect: 'manual',
     signal: AbortSignal.any([options.signal, AbortSignal.timeout(60_000)]),
   });
-  const raw = await response.text();
-  let value: Json;
-  try { value = raw === '' ? {} : JSON.parse(raw) as Json; }
-  catch { throw new Error('Signing returned an unreadable response.'); }
+  const value = await boundedJson(response, { unreadableMessage: 'Signing returned an unreadable response.' });
   if (!response.ok) {
     const envelope = typeof value === 'object' && value !== null && !Array.isArray(value) ? value : {};
     const error = typeof envelope.error === 'object' && envelope.error !== null && !Array.isArray(envelope.error)
@@ -66,7 +68,7 @@ async function signingRequest(path: string, options: {
 }
 
 /** Read one PDF from the private workspace with the same path rules as saved files. */
-export async function readWorkspacePdf(requested: string, signal: AbortSignal): Promise<{ name: string; bytes: Buffer }> {
+export async function readWorkspacePdf(requested: string, signal: AbortSignal): Promise<{ name: string; bytes: Buffer; digest: string }> {
   const trimmed = requested.trim();
   if (trimmed === '' || trimmed.includes('\\') || trimmed.split('/').some(part => part === '' || part === '.' || part === '..')
     || [...trimmed].some(character => character.charCodeAt(0) <= 31)) {
@@ -80,7 +82,7 @@ export async function readWorkspacePdf(requested: string, signal: AbortSignal): 
   if (bytes.length < 5 || bytes.subarray(0, 5).toString('latin1') !== '%PDF-') {
     throw new Error('Only PDF documents can be sent for signature.');
   }
-  return { name: relative(root, target), bytes };
+  return { name: relative(root, target), bytes, digest: createHash('sha256').update(bytes).digest('hex') };
 }
 
 interface SignerInput { readonly ref?: string; readonly name: string; readonly email: string; readonly order?: number }
@@ -105,32 +107,90 @@ const signerSchema = {
 } as const;
 
 const confirmationId = 'signudoc-send-confirm';
+const voidConfirmationId = 'signudoc-void-confirm';
 
-/** Ask the person to approve the send. Anything other than one explicit Send cancels. */
-export async function confirmSend(
+interface ConfirmationExec {
+  readonly agent?: Parameters<UserQuestionService['ask']>[0]['agent'];
+  readonly signal: AbortSignal;
+}
+
+/** Ask one explicit-choice confirmation; anything other than the named label cancels. */
+async function askConfirmation(
   userQuestions: UserQuestions,
-  input: { readonly recipient: string; readonly title: string; readonly expiresInDays?: number },
-  exec: { readonly agent?: Parameters<UserQuestionService['ask']>[0]['agent']; readonly signal: AbortSignal },
+  spec: {
+    readonly id: string;
+    readonly header: string;
+    readonly question: string;
+    readonly detail: string;
+    readonly label: string;
+    readonly labelDescription: string;
+  },
+  exec: ConfirmationExec,
 ): Promise<boolean> {
   let answer: Awaited<ReturnType<UserQuestionService['ask']>>;
   try {
     answer = await userQuestions.ask({
       questions: [{
-        id: confirmationId,
-        header: 'Send for signing',
-        question: `Send ${input.recipient} “${input.title}” for signing?`,
-        detail: input.expiresInDays === undefined
-          ? 'SignuDoc will email the signing link. Nothing is sent unless you choose Send.'
-          : `SignuDoc will email the signing link. The invitation expires in ${input.expiresInDays} days.`,
-        options: [{ label: 'Send', description: 'Create the envelope and email the signing link now.' }],
+        id: spec.id,
+        header: spec.header,
+        question: spec.question,
+        detail: spec.detail,
+        options: [{ label: spec.label, description: spec.labelDescription }],
       }],
       agent: exec.agent,
       signal: exec.signal,
     });
   } catch { return false; }
-  const selection = answer.answers.find(item => item.id === confirmationId);
+  const selection = answer.answers.find(item => item.id === spec.id);
   if (!selection || (selection.custom !== undefined && selection.custom.trim() !== '')) return false;
-  return selection.selected.length === 1 && selection.selected[0] === 'Send';
+  return selection.selected.length === 1 && selection.selected[0] === spec.label;
+}
+
+/**
+ * Ask the person to approve the send. Anything other than one explicit Send
+ * cancels. When `document` is supplied the confirmed question names the exact
+ * file (path, size and SHA-256 digest) the approval binds to.
+ */
+export async function confirmSend(
+  userQuestions: UserQuestions,
+  input: {
+    readonly recipient: string;
+    readonly title: string;
+    readonly expiresInDays?: number;
+    readonly document?: { readonly path: string; readonly size: number; readonly digest: string };
+  },
+  exec: ConfirmationExec,
+): Promise<boolean> {
+  const expiry = input.expiresInDays === undefined
+    ? ''
+    : ` The invitation expires in ${input.expiresInDays} days.`;
+  const documentDetail = input.document === undefined
+    ? ''
+    : ` Document: ${input.document.path} (${input.document.size} bytes, sha256 ${input.document.digest}).`;
+  return askConfirmation(userQuestions, {
+    id: confirmationId,
+    header: 'Send for signing',
+    question: `Send ${input.recipient} “${input.title}” for signing?`,
+    detail: `SignuDoc will email the signing link.${expiry}${documentDetail} Nothing is sent unless you choose Send.`,
+    label: 'Send',
+    labelDescription: 'Create the envelope and email the signing link now.',
+  }, exec);
+}
+
+/** Ask the person to approve voiding one envelope. Anything other than one explicit Void cancels. */
+export async function confirmVoid(
+  userQuestions: UserQuestions,
+  input: { readonly envelopeId: string; readonly reason: string },
+  exec: ConfirmationExec,
+): Promise<boolean> {
+  return askConfirmation(userQuestions, {
+    id: voidConfirmationId,
+    header: 'Void envelope',
+    question: `Void envelope ${input.envelopeId}?`,
+    detail: `Reason: ${input.reason}. A voided envelope cannot be signed. Nothing is voided unless you choose Void.`,
+    label: 'Void',
+    labelDescription: 'Void this envelope now.',
+  }, exec);
 }
 
 export function signudocTools(userQuestions: UserQuestions): ToolDefinition[] {
@@ -162,17 +222,24 @@ export function signudocTools(userQuestions: UserQuestions): ToolDefinition[] {
       async execute(args, exec): Promise<Json> {
         const signers = signersFrom(args.signers);
         const recipientLabel = signers.map(signer => `${String(signer.name)} <${String(signer.email)}>`).join(', ');
+        // Capture and hash the exact document before asking, so the approval
+        // binds to these bytes; re-read and compare immediately before POST.
+        const document = await readWorkspacePdf(args.path, exec.signal);
         const confirmed = await confirmSend(userQuestions, {
           recipient: recipientLabel, title: args.title,
+          document: { path: document.name, size: document.bytes.length, digest: document.digest },
           ...(args.expiresInDays === undefined ? {} : { expiresInDays: args.expiresInDays }),
         }, { ...(exec.agent === undefined ? {} : { agent: exec.agent }), signal: exec.signal });
         if (!confirmed) return { outcome: 'cancelled', reason: 'The person did not confirm the send.' };
-        const document = await readWorkspacePdf(args.path, exec.signal);
+        const current = await readWorkspacePdf(args.path, exec.signal);
+        if (current.name !== document.name || current.digest !== document.digest) {
+          throw new Error('The document changed after confirmation; nothing was sent. Confirm the new version before sending.');
+        }
         const form = new FormData();
-        form.append('file', new Blob([new Uint8Array(document.bytes)], { type: 'application/pdf' }), document.name);
+        form.append('file', new Blob([new Uint8Array(current.bytes)], { type: 'application/pdf' }), current.name);
         form.append('data', JSON.stringify({
           title: args.title,
-          filename: document.name,
+          filename: current.name,
           signers,
           copyRecipients: (args.copyRecipients ?? []).map(recipient => ({ name: recipient.name, email: recipient.email })),
           ...(args.expiresInDays === undefined ? {} : { send: { expiresInDays: args.expiresInDays } }),
@@ -225,8 +292,8 @@ export function signudocTools(userQuestions: UserQuestions): ToolDefinition[] {
       },
       output, isConcurrencySafe: () => false,
       async execute(args, exec): Promise<Json> {
-        const confirmed = await confirmSend(userQuestions, {
-          recipient: `the signers of envelope ${args.envelopeId}`, title: `void: ${args.reason}`,
+        const confirmed = await confirmVoid(userQuestions, {
+          envelopeId: args.envelopeId, reason: args.reason,
         }, { ...(exec.agent === undefined ? {} : { agent: exec.agent }), signal: exec.signal });
         if (!confirmed) return { outcome: 'cancelled', reason: 'The person did not confirm the void.' };
         return signingRequest(`/signudoc/envelopes/${encodeURIComponent(args.envelopeId)}/void`, {

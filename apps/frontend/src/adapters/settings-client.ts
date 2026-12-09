@@ -1,4 +1,5 @@
 import type { OfficeClient } from './office-client.js';
+import { asRecord as record } from '../shared/unknown.js';
 import { createAuditClient, type AuditCursor, type AuditPage, type AuditSearchFilters } from './audit-client.js';
 import { parseAgencyEmailAddress, type AgencyEmailAddress } from './agency-email-address.js';
 
@@ -75,10 +76,7 @@ export interface SettingsClient {
   searchAudit(filters: AuditSearchFilters, before?: AuditCursor, signal?: AbortSignal): Promise<AuditPage>;
 }
 
-type UnknownRecord = Record<string, unknown>;
 
-const record = (value: unknown): UnknownRecord | undefined =>
-  typeof value === 'object' && value !== null && !Array.isArray(value) ? value as UnknownRecord : undefined;
 
 function json(method: 'POST' | 'PUT', body: unknown): RequestInit {
   return { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
@@ -239,13 +237,14 @@ export async function brochureLogoData(file: File): Promise<string> {
   return `data:${file.type};base64,${btoa(binary)}`;
 }
 
+const connectionProviderHosts = new Set(['accounts.google.com', 'login.microsoftonline.com']);
+
 export function openConnection(url: string): void {
   const destination = new URL(url, location.origin);
-  if (!['https:', 'http:'].includes(destination.protocol)) throw new Error('The connection destination was not valid.');
+  const sameOrigin = destination.origin === location.origin;
+  if (destination.protocol !== 'https:' || destination.username || destination.password
+    || (!sameOrigin && !connectionProviderHosts.has(destination.hostname))) {
+    throw new Error('The connection destination was not valid.');
+  }
   location.assign(destination.href);
-}
-
-export function connectionCallback(provider: ConnectionProvider): string {
-  const path = `/connections/${provider}/callback`;
-  return typeof location === 'undefined' ? path : new URL(path, location.origin).href;
 }

@@ -14,14 +14,8 @@ export default defineConfig({
   resolve: { alias: { 'cloudflare:workers': resolve('tests/cloudflare.ts'), '@cloudflare/containers': resolve('tests/containers.ts') } },
   test: {
     include: ['tests/**/*.test.ts'], testTimeout: 15000, restoreMocks: true, unstubGlobals: true,
-    // Coverage is opt-in (`npx vitest run --coverage`, needs
-    // @vitest/coverage-v8) so the default gate stays fast; thresholds guard
-    // the gateway and adapter surfaces where regressions cost most.
-    coverage: {
-      provider: 'v8',
-      reporter: ['text', 'json-summary'],
-      include: ['apps/gateway/src/**', 'apps/frontend/src/adapters/**'],
-      thresholds: { lines: 60, functions: 60, branches: 50 },
-    },
+    // No coverage gate: @vitest/coverage-v8 is not a dependency and the
+    // previous thresholds never ran (see fixtodo §7). Reintroduce coverage
+    // only together with the provider package and a wired `--coverage` run.
   },
 });

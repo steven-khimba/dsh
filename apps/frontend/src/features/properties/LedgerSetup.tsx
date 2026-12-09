@@ -2,19 +2,15 @@ import { useCallback, useState } from "react";
 import type { PropertyClient } from "../../adapters/property-client.js";
 import { encodeSignedReport, registerObject, registerRecords, registerText, type PropertyRegisterClient } from "../../adapters/property-register-client.js";
 import { PartySearchPicker } from "./DealActions.js";
-import { formText, Status } from "./internal.js";
+import { cents, formText, Status, eurFormatter } from "./internal.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 type Props = { readonly operation: PropertyRegisterClient; readonly propertyClient: PropertyClient };
 type Row = ReturnType<typeof registerObject>;
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 
-function cents(input: string): number {
-  const parsed = /^(-?)(\d{1,12})(?:\.(\d{1,2}))?$/u.exec(input);
-  if (!parsed) throw new RangeError("Enter an amount in euros and cents.");
-  const amount = Number(parsed[2]) * 100 + Number((parsed[3] ?? "").padEnd(2, "0"));
-  return parsed[1] === "-" ? -amount : amount;
-}
+// Ledger opening balances may be negative; other property amounts use the
+// positive-only canonical parser from internal.js.
 
 export function LedgerSetup(props: Props) {
   const [open, setOpen] = useState(false);
@@ -52,7 +48,7 @@ function Setup({ operation, propertyClient }: Props) {
       setSaved("");
       mutation.run("ledger.bank_account.add", () => ({
         expectedRevision: data.revision, id: formText(values, "id"), name: formText(values, "name"),
-        moneyKind: formText(values, "moneyKind"), verifiedOpeningBalanceCents: cents(formText(values, "opening")),
+        moneyKind: formText(values, "moneyKind"), verifiedOpeningBalanceCents: cents(formText(values, "opening"), { allowNegative: true }),
       }), response => {
         const id = registerText(registerObject(response)["id"]);
         setSaved(id ? `Bank account saved with reference ${id}.` : "Bank account saved.");
@@ -80,7 +76,7 @@ function Setup({ operation, propertyClient }: Props) {
         if (!partyId) throw new Error("Choose the exact People record for the client matter.");
         const reference = formText(values, "reference");
         return { expectedRevision: data.revision, id: reference, reference, partyId,
-          expectedReceiptCents: cents(formText(values, "expected")), entitlementSource: formText(values, "source") };
+          expectedReceiptCents: cents(formText(values, "expected"), { allowNegative: true }), entitlementSource: formText(values, "source") };
       }, response => {
         const id = registerText(registerObject(response)["id"]);
         setSaved(id ? `Client matter saved with reference ${id}.` : "Client matter saved.");

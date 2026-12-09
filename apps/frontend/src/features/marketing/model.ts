@@ -1,4 +1,5 @@
 import type { CampaignContent, CreateMarketingPropertyInput, EstateCampaign, FactSuggestion, MarketingProperty } from '../../adapters/marketing-client.js';
+import { asRecord as record } from '../../shared/unknown.js';
 import { decodeEntityRouteSegment } from '../../contracts/entity-route.js';
 
 export type FactInputType = 'text' | 'date' | 'boolean';
@@ -22,7 +23,6 @@ const base: readonly [string, FactInputType][] = [
   ['berEpi', 'text'], ['berExempt', 'boolean'], ['berExemptionReason', 'text'],
 ];
 const letting: readonly [string, FactInputType][] = [['rentPeriod', 'text'], ['furnishing', 'text'], ['availability', 'date']];
-const record = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const title = (key: string) => labels[key] ?? key.replace(/([a-z])([A-Z])/gu, '$1 $2').replace(/^./u, character => character.toUpperCase());
 export const factValuePresent = (value: unknown): boolean => value !== '' && value !== null && value !== undefined;
 export type MarketingGenerationPrerequisite = 'facts' | 'brand';

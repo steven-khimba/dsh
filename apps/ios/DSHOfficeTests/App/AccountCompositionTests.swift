@@ -115,6 +115,35 @@ final class AccountCompositionTests: XCTestCase {
         XCTAssertEqual(restoration, .unavailable)
     }
 
+    func testColdLaunchUnauthorizedPurgesAllLocalDrafts() async throws {
+        let store = AccountMemorySessionStore(session: session)
+        let transport = AccountTransport(initialOrganisation: "org-a", failProfileUnauthorized: true)
+        let api = try APIClient(baseURL: XCTUnwrap(URL(string: "https://reagent.khimba.ai")), transport: transport)
+        let authentication = try AuthenticationClient(
+            api: api, store: store, authorizer: AccountGoogleAuthorizer(),
+            callbackURL: XCTUnwrap(URL(string: "https://reagent.khimba.ai/ios/auth/callback")),
+            now: { Date(timeIntervalSince1970: 500) })
+        let drafts = try draftStore()
+        let model = try AppModel(configuration: AppConfiguration(origin: "https://reagent.khimba.ai"),
+            api: api, authentication: authentication, operationJournal: operationJournal(),
+            documentStore: documentStore(), draftStore: drafts)
+        // A previous user's draft exists, but cold launch has loaded no
+        // profile, so cleanup cannot be scoped to that user.
+        let draftScope = DraftScope(userID: "user-one", organisationID: "org-a",
+            workspaceID: "workspace-org-a", kind: "conversation", resourceID: "conversation-one")
+        try await drafts.save(scope: draftScope, baseRevision: "revision-one", authoredContent: Data("unsent".utf8))
+
+        await model.bootstrap()
+
+        XCTAssertEqual(model.phase, .signedOut)
+        XCTAssertNil(model.profile)
+        XCTAssertNil(try store.load())
+        XCTAssertEqual(model.errorMessage, "Your secure session ended. Sign in again to continue.")
+        let restoration = try await drafts.restore(
+            scope: draftScope, currentRevision: "revision-one", isAuthorized: { true })
+        XCTAssertEqual(restoration, .unavailable)
+    }
+
     func testAccountSettingsUseUnscopedEndpoints() async throws {
         let store = AccountMemorySessionStore(session: session)
         let transport = AccountTransport(initialOrganisation: "org-a")
@@ -420,20 +449,28 @@ private actor AccountTransport: HTTPTransport {
     private let initialOrganisation: String?
     private let gateSelection: Bool
     private var failFirstProfile: Bool
+    private let failProfileUnauthorized: Bool
     private var selectionStarted = false
     private var selectionStartWaiter: CheckedContinuation<Void, Never>?
     private var selectionWaiter: CheckedContinuation<Void, Never>?
     private var settingRequests: [(path: String, organisation: String?)] = []
 
-    init(initialOrganisation: String?, gateSelection: Bool = false, failFirstProfile: Bool = false) {
+    init(initialOrganisation: String?, gateSelection: Bool = false, failFirstProfile: Bool = false,
+         failProfileUnauthorized: Bool = false) {
         self.initialOrganisation = initialOrganisation
         self.gateSelection = gateSelection
         self.failFirstProfile = failFirstProfile
+        self.failProfileUnauthorized = failProfileUnauthorized
     }
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         switch (request.httpMethod, request.url?.path) {
         case ("GET", "/api/mobile/v1/profile"):
+            if failProfileUnauthorized {
+                let payload: [String: Any] = ["code": "session_expired", "message": "Session expired.",
+                    "requestId": "request-one", "retryable": false]
+                return try payloadResponse(request: request, status: 401, payload: payload)
+            }
             if failFirstProfile {
                 failFirstProfile = false
                 throw URLError(.notConnectedToInternet)
@@ -456,13 +493,13 @@ private actor AccountTransport: HTTPTransport {
             ))
             let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String]
             let appearance = body?["appearance"] ?? "system"
-            return try jsonResponse(request: request, payload: ["theme": ["appearance": appearance]])
+            return try payloadResponse(request: request, status: 200, payload: ["theme": ["appearance": appearance]])
         case ("GET", "/api/mobile/v1/devices"):
             settingRequests.append((
                 request.url?.path ?? "",
                 request.value(forHTTPHeaderField: "X-Office-Organisation")
             ))
-            return try jsonResponse(request: request, payload: ["devices": [
+            return try payloadResponse(request: request, status: 200, payload: ["devices": [
                 ["id": currentDeviceID, "createdAt": 100, "lastUsedAt": 300, "current": true],
                 ["id": otherDeviceID, "createdAt": 50, "lastUsedAt": 200, "current": false],
             ]])
@@ -471,9 +508,9 @@ private actor AccountTransport: HTTPTransport {
                 request.url?.path ?? "",
                 request.value(forHTTPHeaderField: "X-Office-Organisation")
             ))
-            return try emptyResponse(request: request)
+            return try payloadResponse(request: request, status: 204, payload: [:])
         case ("DELETE", "/api/mobile/v1/devices/current"):
-            return try emptyResponse(request: request)
+            return try payloadResponse(request: request, status: 204, payload: [:])
         default:
             throw APIClientError.http(status: 404)
         }
@@ -489,26 +526,15 @@ private actor AccountTransport: HTTPTransport {
         selectionWaiter = nil
     }
 
-    func accountSettingRequests() -> [(path: String, organisation: String?)] {
-        settingRequests
-    }
+    func accountSettingRequests() -> [(path: String, organisation: String?)] { settingRequests }
 
-    private func response(
-        request: URLRequest,
-        organisationId: String?
-    ) throws -> (Data, HTTPURLResponse) {
+    private func response(request: URLRequest, organisationId: String?) throws -> (Data, HTTPURLResponse) {
         var payload: [String: Any] = [
-            "authenticated": true,
-            "user": ["id": "user-one", "email": "agent@example.com", "name": "Agent"],
-            "organisations": [
-                ["id": "org-a", "name": "Agency A", "role": "owner"],
-                ["id": "org-b", "name": "Agency B", "role": "member"],
-            ],
-            "agencyExperience": true,
-            "crmScope": "full",
-            "crmPeopleEnabled": true,
-            "estateAgents": ["enabled": true, "voiceEnabled": true],
-            "theme": ["appearance": "dark"],
+            "authenticated": true, "user": ["id": "user-one", "email": "agent@example.com", "name": "Agent"],
+            "organisations": [["id": "org-a", "name": "Agency A", "role": "owner"],
+                ["id": "org-b", "name": "Agency B", "role": "member"]],
+            "agencyExperience": true, "crmScope": "full", "crmPeopleEnabled": true,
+            "estateAgents": ["enabled": true, "voiceEnabled": true], "theme": ["appearance": "dark"],
             "deviceId": currentDeviceID,
         ]
         if let organisationId {
@@ -516,38 +542,19 @@ private actor AccountTransport: HTTPTransport {
             payload["workspaceId"] = "workspace-\(organisationId)"
         }
         let url = try XCTUnwrap(request.url)
-        let responseHeaders = if request.httpMethod == "POST", let organisationId {
-            ["X-Office-Organisation": organisationId]
-        } else {
-            [String: String]()
-        }
+        let headers: [String: String] = request.httpMethod == "POST" && organisationId != nil
+            ? ["X-Office-Organisation": organisationId ?? ""] : [:]
         let response = try XCTUnwrap(
-            HTTPURLResponse(
-                url: url,
-                statusCode: 200,
-                httpVersion: "HTTP/2",
-                headerFields: responseHeaders
-            )
-        )
+            HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/2", headerFields: headers))
         return try (JSONSerialization.data(withJSONObject: payload), response)
     }
 
-    private func jsonResponse(
-        request: URLRequest,
-        payload: [String: Any]
+    private func payloadResponse(
+        request: URLRequest, status: Int, payload: [String: Any]
     ) throws -> (Data, HTTPURLResponse) {
         let url = try XCTUnwrap(request.url)
         let response = try XCTUnwrap(
-            HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/2", headerFields: [:])
-        )
+            HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/2", headerFields: [:]))
         return try (JSONSerialization.data(withJSONObject: payload), response)
-    }
-
-    private func emptyResponse(request: URLRequest) throws -> (Data, HTTPURLResponse) {
-        let url = try XCTUnwrap(request.url)
-        let response = try XCTUnwrap(
-            HTTPURLResponse(url: url, statusCode: 204, httpVersion: "HTTP/2", headerFields: [:])
-        )
-        return (Data(), response)
     }
 }

@@ -64,6 +64,7 @@ const expectedIndexes = [
   'estate_assets_property',
   'estate_assets_provenance',
   'estate_brand_analysis_job_owner',
+  'estate_campaign_approvals_campaign',
   'estate_campaign_files_campaign_lookup',
   'estate_draft_material_expiry',
   'estate_draft_material_owner',
@@ -82,6 +83,8 @@ const expectedIndexes = [
   'estate_website_media_recovery',
   'estate_website_page_versions_page',
   'estate_website_pages_site',
+  'invitations_expiry',
+  'invitations_organisation',
   'login_identity_user',
   'model_usage_user_daily_org_day',
   'office_drafts_expiry',
@@ -91,6 +94,8 @@ const expectedIndexes = [
   'sessions_ios_device',
   'sessions_ios_previous_refresh',
   'sessions_ios_refresh',
+  'workspace_sessions_expiry',
+  'workspace_tickets_expiry',
 ];
 
 function freshDatabase() {

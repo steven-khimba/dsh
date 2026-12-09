@@ -1,12 +1,12 @@
 import { useCallback, useState } from "react";
 import { downloadRegisterFile, registerObject, registerRecords, registerText, type PropertyRegisterClient, type RegisterRecord } from "../../adapters/property-register-client.js";
-import { Status } from "./internal.js";
+import { Status, eurFormatter } from "./internal.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 import { LandlordStatementAccess } from "./LandlordStatementAccess.js";
 
 type Row = ReturnType<typeof registerObject>;
 
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 
 function amount(value: unknown): string {
   return typeof value === "number" && Number.isSafeInteger(value) ? euro.format(value / 100) : "Unavailable";

@@ -180,6 +180,27 @@ describe('document preview runtime', () => {
     } finally { await runtime.dispose(); }
   });
 
+  it('rejects an archive signature that does not end exactly at EOF', async () => {
+    const runtime = new DocumentPreviewRuntime(pageRenderer);
+    try {
+      const original = officeRequest(baseDocx);
+      const bytes = Buffer.from(original.bytesBase64, 'base64');
+      // Trailing garbage after the real EOCD: the record plus its (zero-length)
+      // comment no longer ends at EOF, so the archive is ambiguous.
+      const trailed = Buffer.concat([bytes, Buffer.from('trailing-garbage')]);
+      await expect(runtime.submit({ ...original, digest: createHash('sha256').update(trailed).digest('hex'), bytesBase64: trailed.toString('base64') }))
+        .rejects.toMatchObject({ status: 415, code: 'invalid_document' });
+      // A fake EOCD signature inside trailing data with a bogus comment length
+      // must not be accepted in place of the real record.
+      const fake = Buffer.alloc(22);
+      fake.set([0x50, 0x4b, 0x05, 0x06], 0);
+      fake.writeUInt16LE(7, 20);
+      const withFake = Buffer.concat([bytes, fake]);
+      await expect(runtime.submit({ ...original, digest: createHash('sha256').update(withFake).digest('hex'), bytesBase64: withFake.toString('base64') }))
+        .rejects.toMatchObject({ status: 415, code: 'invalid_document' });
+    } finally { await runtime.dispose(); }
+  });
+
   it('rejects alternate Unicode archive paths', async () => {
     const bytes = Buffer.from(zipSync({
       '[Content_Types].xml': strToU8('<Types/>'),

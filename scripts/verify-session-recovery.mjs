@@ -3,12 +3,16 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { fixtureEnvironment } from './fixture-environment.mjs';
+import { freePort, sleep } from './verify-harness.mjs';
 
 await mkdir('.data', { recursive: true });
 const dataRoot = await mkdtemp(resolve('.data/session-recovery-'));
 const receiptPath = resolve('.data/session-recovery-receipt.json');
-const runtimeBase = 'http://127.0.0.1:8080';
-const fixtureBase = 'http://127.0.0.1:8799';
+const runtimePort = await freePort();
+const fixturePort = await freePort();
+const runtimeBase = `http://127.0.0.1:${runtimePort}`;
+const fixtureBase = `http://127.0.0.1:${fixturePort}`;
 let smokeOutput = '';
 
 /** @typedef {{ type?: string, text?: string }} MessageBlock */
@@ -20,7 +24,11 @@ let smokeOutput = '';
 
 const smoke = spawn(process.execPath, ['scripts/smoke.mjs'], {
   cwd: resolve('.'),
-  env: { ...process.env, OFFICE_SMOKE_DATA: dataRoot, OFFICE_SMOKE_RECOVERY: '1' },
+  env: {
+    ...fixtureEnvironment(),
+    OFFICE_SMOKE_DATA: dataRoot, OFFICE_SMOKE_RECOVERY: '1',
+    OFFICE_BRIDGE_PORT: String(runtimePort), OFFICE_SMOKE_GATEWAY_PORT: String(fixturePort),
+  },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 for (const stream of [smoke.stdout, smoke.stderr]) stream.on('data', chunk => {
@@ -39,7 +47,7 @@ async function waitFor(name, fn, timeoutMs = 45_000) {
   let lastError;
   while (Date.now() < deadline) {
     try { const value = await fn(); if (value) return value; } catch (error) { lastError = error; }
-    await new Promise(resolve => { setTimeout(resolve, 25); });
+    await sleep(25);
   }
   throw new Error(`Timed out waiting for ${name}${lastError instanceof Error ? `: ${lastError.message}` : ''}\n${smokeOutput}`);
 }
@@ -156,7 +164,7 @@ try {
     const replies = history.filter(event => event.type === 'assistant/message');
     return replies.some(event => messageText(event) === 'STEERED_OK') ? history : undefined;
   });
-  await new Promise(resolve => { setTimeout(resolve, 1_300); });
+  await sleep(1_300);
   const settledSteeredEvents = await events(steered.sessionId);
   const replies = finalEvents.filter(event => event.type === 'assistant/message');
   assert.equal(messageText(replies.at(-1)), 'STEERED_OK');
@@ -254,7 +262,7 @@ try {
     const history = await events(cancelled.sessionId);
     return history.some(event => event.type === 'turn/end' && event.data.reason?.kind === 'aborted') ? history : undefined;
   });
-  await new Promise(resolve => { setTimeout(resolve, 1_300); });
+  await sleep(1_300);
   const settledCancelledEvents = await events(cancelled.sessionId);
   assert.equal(cancelledEvents.filter(event => event.type === 'llm/retry').length, 1);
   assert.equal(settledCancelledEvents.filter(event => event.type === 'llm/retry-started').length, 0, 'Cancellation must stop the pending retry');
@@ -290,7 +298,7 @@ try {
     return history.some(event => event.type === 'turn/end' && event.data.reason?.kind === 'completed');
   });
   // Let the idle checkpoint finish before checking its lease decision.
-  await new Promise(resolvePromise => { setTimeout(resolvePromise, 150); });
+  await sleep(150);
   assert.ok((await runLeases()).includes(lease.sessionId), 'An idle owner must retain its lease while a detached job is live');
   const failRunEnd = await fetch(`${fixtureBase}/fixture/fail-run-end`, {
     method: 'POST',

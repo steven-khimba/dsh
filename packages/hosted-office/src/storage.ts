@@ -20,10 +20,20 @@ export function installStorage(ctx: Context) {
           setGlobal: value => change({ op: 'global', value }),
           async close() { unitClosed = true; opened.delete(descriptor.name); },
         };
-        if (closed) throw new Error('Storage backend is closed'); opened.set(descriptor.name, unit); return unit;
+        // Shutdown may have begun while the open RPC was in flight; close the
+        // just-created unit instead of registering (and leaking) it.
+        if (closed) { await unit.close(); throw new Error('Storage backend is closed'); }
+        opened.set(descriptor.name, unit); return unit;
       } finally { opening.delete(descriptor.name); }
     } },
-    async close() { closed = true; for (const unit of opened.values()) await unit.close(); },
+    async close() {
+      closed = true;
+      // Snapshot and detach first: unit.close() removes itself from `opened`,
+      // and one failing close must not strand the remaining units.
+      const units = [...opened.values()];
+      opened.clear();
+      await Promise.allSettled(units.map(unit => unit.close()));
+    },
   };
   ctx.effect(() => { const unregister = ctx.storage.backend.register('hosted', backend); return async () => { unregister(); await backend.close(); }; });
   ctx.provide(storageBackendServiceKey('hosted'), backend);

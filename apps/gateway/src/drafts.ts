@@ -3,7 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet } from './crm-property-store.js';
 import { privateWorkspace } from './db.js';
-import { boundedBody, now } from './security.js';
+import { boundedBody, now, decodeJsonBytes } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 type DraftIdentity = Pick<Principal, 'userId' | 'organisationId'>;
@@ -174,18 +174,18 @@ async function propertyAvailable(env: Env, identity: DraftIdentity, propertyId: 
 
 async function inputBody(request: Request): Promise<unknown> {
   const bytes = await boundedBody(request, 96 * 1024);
-  try { return JSON.parse(new TextDecoder().decode(bytes)); }
+  try { return decodeJsonBytes(bytes); }
   catch { throw new HTTPException(400, { message: 'Invalid draft data' }); }
 }
 
 async function handle(request: Request, env: Env, identity: DraftIdentity, id?: string): Promise<Response> {
-  if (!identity.organisationId) return json({ error: 'Choose an organisation first' }, 409);
+  if (!identity.organisationId) return json({ error: { code: 'conflict', message: 'Choose an organisation first' } }, 409);
   const active = await env.DB.prepare(`SELECT 1 FROM memberships m JOIN organisations o ON o.id=m.organisation_id
     WHERE m.organisation_id=? AND m.user_id=? AND m.status='active' AND o.deleted_at IS NULL`)
     .bind(identity.organisationId, identity.userId).first();
-  if (!active) return json({ error: 'Organisation access is not permitted' }, 403);
+  if (!active) return json({ error: { code: 'forbidden', message: 'Organisation access is not permitted' } }, 403);
   if (!id) {
-    if (request.method !== 'GET') return json({ error: 'Invalid draft operation' }, 405);
+    if (request.method !== 'GET') return json({ error: { code: 'method_not_allowed', message: 'Invalid draft operation' } }, 405);
     return json(await listPrivateDrafts(env, identity));
   }
   const draftId = idSchema.parse(id);
@@ -196,7 +196,7 @@ async function handle(request: Request, env: Env, identity: DraftIdentity, id?: 
     if (chat?.resource_id && (await deletedDraftResources(env, identity, [chat])).has(chat.resource_id)) {
       return deletedChatDraftResponse();
     }
-    return row ? json({ draft: draftView(row) }) : json({ error: 'Private draft not found' }, 404);
+    return row ? json({ draft: draftView(row) }) : json({ error: { code: 'not_found', message: 'Private draft not found' } }, 404);
   }
   if (request.method === 'DELETE') {
     const revision = z.uuid().parse(request.headers.get('if-match')?.replace(/^"(.*)"$/u, '$1'));
@@ -207,7 +207,7 @@ async function handle(request: Request, env: Env, identity: DraftIdentity, id?: 
     return current ? json({ code: 'draft_conflict', error: 'The private draft changed on another device.', current: draftView(current) }, 409)
       : new Response(null, { status: 204, headers: privateHeaders });
   }
-  if (request.method !== 'PUT') return json({ error: 'Invalid draft operation' }, 405);
+  if (request.method !== 'PUT') return json({ error: { code: 'method_not_allowed', message: 'Invalid draft operation' } }, 405);
   const input = draftInput.parse(await inputBody(request));
   if (input.kind === 'chat' && input.resourceId) {
     const workspace = await privateWorkspace(env, identity);
@@ -222,7 +222,7 @@ export async function savePrivateDraft(env: Env, identity: DraftIdentity, draftI
   const base = JSON.stringify(input.baseRevision);
   const resource = input.resourceId ?? null;
   if (propertyDraftKinds.has(input.kind) && (!resource || !await propertyAvailable(env, identity, resource))) {
-    return json({ error: 'Property not found' }, 404);
+    return json({ error: { code: 'not_found', message: 'Property not found' } }, 404);
   }
   const time = now();
   const prior = await getDraft(env, identity, draftId);
@@ -248,7 +248,7 @@ export async function savePrivateDraft(env: Env, identity: DraftIdentity, draftI
   if (current && replay(current)) return json({ draft: draftView(current) });
   return current || input.revision !== null
     ? json({ code: 'draft_conflict', error: 'The private draft changed on another device.', current: current ? draftView(current) : null }, 409)
-    : json({ error: 'This private draft could not be saved. Check your access and available draft space.' }, 422);
+    : json({ error: { code: 'unprocessable', message: 'This private draft could not be saved. Check your access and available draft space.' } }, 422);
 }
 
 export const drafts = new Hono<AppBindings>();
@@ -259,15 +259,15 @@ drafts.on(['GET', 'PUT', 'DELETE'], '/:id', c => handle(c.req.raw, c.env, c.get(
 export async function workspaceDraftRequest(request: Request, env: Env, identity: DraftIdentity): Promise<Response> {
   const expected = request.headers.get('x-office-organisation');
   if (expected !== null && expected !== identity.organisationId) return json({ code: 'organisation_changed', error: 'Your organisation changed.' }, 409);
-  if (request.method !== 'GET' && !expected) return json({ error: 'Refresh before editing private drafts.' }, 428);
+  if (request.method !== 'GET' && !expected) return json({ error: { code: 'precondition_required', message: 'Refresh before editing private drafts.' } }, 428);
   const path = new URL(request.url).pathname;
   try {
     const id = path === '/office-drafts' ? undefined : decodeURIComponent(path.slice('/office-drafts/'.length));
     return await handle(request, env, identity, id);
   } catch (error) {
     if (error instanceof HTTPException) return json({ error: error.message }, error.status);
-    if (error instanceof z.ZodError || error instanceof URIError) return json({ error: 'Invalid draft data' }, 400);
+    if (error instanceof z.ZodError || error instanceof URIError) return json({ error: { code: 'invalid_request', message: 'Invalid draft data' } }, 400);
     console.error(JSON.stringify({ event: 'workspace_draft_failed', category: error instanceof Error ? error.name : 'Unknown' }));
-    return json({ error: 'Private draft could not be loaded. Try again.' }, 500);
+    return json({ error: { code: 'request_failed', message: 'Private draft could not be loaded. Try again.' } }, 500);
   }
 }

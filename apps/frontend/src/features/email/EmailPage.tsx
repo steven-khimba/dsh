@@ -3,6 +3,7 @@ import type { AgencyEmailAddress } from '../../adapters/agency-email-client.js';
 import type { EmailAccount, EmailDraftList, EmailFolder } from '../../adapters/email-client.js';
 import type { FeatureProps } from '../../contracts/application.js';
 type TodoCaptureInput = Parameters<NonNullable<FeatureProps['onAddTodo']>>[0];
+import { ConfirmDialog } from '../../shared/Dialog.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { createEmailController, type EmailController } from './controller.js';
 import { DraftsView } from './DraftsView.js';
@@ -24,15 +25,12 @@ export interface EmailPageProps {
   readonly createController?: (options: { readonly organisationId: string; readonly workspaceId: string }) => EmailController;
 }
 
-export function confirmDraftDiscard(
-  dirty: boolean,
-  destination: 'compose' | 'inbox',
-  confirm: (message: string) => boolean = message => window.confirm(message),
-): boolean {
-  if (!dirty) return true;
-  return confirm(destination === 'compose'
+export type DraftDiscardDestination = 'compose' | 'inbox';
+
+export function discardUnsavedDraftMessage(destination: DraftDiscardDestination): string {
+  return destination === 'compose'
     ? 'Discard unsaved edits and create a new draft?'
-    : 'Discard unsaved edits and open the inbox?');
+    : 'Discard unsaved edits and open the inbox?';
 }
 
 function DemoEmailPage({ organisationId, workspaceId, onAddTodo, requestedMessageId, requestedMessageKey, createController = createEmailController }: Pick<EmailPageProps, 'organisationId' | 'workspaceId' | 'createController' | 'onAddTodo' | 'requestedMessageId' | 'requestedMessageKey'>) {
@@ -49,6 +47,7 @@ function DemoEmailPage({ organisationId, workspaceId, onAddTodo, requestedMessag
   const [loading, setLoading] = useState(true);
   const [draftsError, setDraftsError] = useState('');
   const [draftDirty, setDraftDirty] = useState(false);
+  const [pendingDiscard, setPendingDiscard] = useState<{ readonly destination: DraftDiscardDestination; readonly folder?: string }>();
   const [draftBusy, setDraftBusy] = useState(false);
   const [startupAttempt, setStartupAttempt] = useState(0);
   const draftsRequest = useRef<Promise<EmailDraftList> | undefined>(undefined);
@@ -123,7 +122,12 @@ function DemoEmailPage({ organisationId, workspaceId, onAddTodo, requestedMessag
   };
   const openDraft = (id: string) => { setRequestedDraft(id); setTab('drafts'); loadDrafts().catch(() => undefined); };
   const compose = async () => {
-    if (!controller || composeGeneration.current !== undefined || !confirmDraftDiscard(draftDirty, 'compose')) return;
+    if (!controller || composeGeneration.current !== undefined) return;
+    if (draftDirty) { setPendingDiscard({ destination: 'compose' }); return; }
+    await createDraft();
+  };
+  const createDraft = async () => {
+    if (!controller) return;
     const generation = runtimeGeneration.current;
     const abort = new AbortController();
     composeGeneration.current = generation;
@@ -156,8 +160,7 @@ function DemoEmailPage({ organisationId, workspaceId, onAddTodo, requestedMessag
       }
     }
   };
-  const openInbox = (folder = '') => {
-    if (!confirmDraftDiscard(draftDirty, 'inbox')) return;
+  const leaveToInbox = (folder = '') => {
     draftsAbort.current?.abort();
     draftsAbort.current = undefined;
     draftsRequest.current = undefined;
@@ -167,6 +170,10 @@ function DemoEmailPage({ organisationId, workspaceId, onAddTodo, requestedMessag
     setDraftDirty(false);
     setRequestedFolder(folder);
     setTab('mailbox');
+  };
+  const openInbox = (folder = '') => {
+    if (draftDirty) { setPendingDiscard({ destination: 'inbox', folder }); return; }
+    leaveToInbox(folder);
   };
   const reportDraftDirty = useCallback((value: boolean) => { setDraftDirty(value); }, []);
   const reportDraftBusy = useCallback((value: boolean) => { setDraftBusy(value); }, []);
@@ -194,6 +201,12 @@ function DemoEmailPage({ organisationId, workspaceId, onAddTodo, requestedMessag
       : <MailboxView controller={controller} accounts={accounts} account={activeAccount || defaultAccount || accounts[0]?.name || ''} onAccountChange={setActiveAccount} onDraft={openDraft} onShowDrafts={showDrafts} onFoldersChange={setFolders} requestedFolder={requestedFolder} composeButton={composeButton} {...requestedMessageId ? { requestedMessageId } : {}} {...requestedMessageKey ? { requestedMessageKey } : {}} {...onAddTodo ? { onAddTodo } : {}} />
       : drafts ? <DraftsView controller={controller} workspaceId={workspaceId} initial={drafts} onDirtyChange={reportDraftDirty} onBusyChange={reportDraftBusy} {...(requestedDraft === undefined ? {} : { requestedDraft })} />
       : <div className="email-empty">{draftsError ? <><h3>Drafts unavailable</h3><p className="email-alert error" role="alert">{draftsError}</p><button type="button" onClick={showDrafts}>Try again</button></> : <p role="status">Loading drafts…</p>}</div>}
+    <ConfirmDialog open={pendingDiscard !== undefined} title="Discard unsaved edits?" confirmLabel="Discard edits" destructive busy={draftBusy} onClose={() => { setPendingDiscard(undefined); }} onConfirm={() => {
+      const pending = pendingDiscard;
+      setPendingDiscard(undefined);
+      if (pending?.destination === 'compose') createDraft().catch(() => undefined);
+      else if (pending) leaveToInbox(pending.folder ?? '');
+    }}><p>{pendingDiscard ? discardUnsavedDraftMessage(pendingDiscard.destination) : ''}</p></ConfirmDialog>
   </section>;
 }
 

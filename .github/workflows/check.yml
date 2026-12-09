@@ -35,9 +35,9 @@ jobs:
           mkdir -p "$destination"
           archive="$destination/portable_swiftlint.zip"
           curl --fail --silent --show-error --location \
-            https://github.com/realm/SwiftLint/releases/download/0.63.1/portable_swiftlint.zip \
+            https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip \
             --output "$archive"
-          printf '%s  %s\n' '0e6369741b694b701e9bd4e4fe9b408a5946d4bb076b79ea6ec2bce428475739' "$archive" | shasum -a 256 --check
+          printf '%s  %s\n' 'c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0' "$archive" | shasum -a 256 --check
           unzip -j "$archive" swiftlint -d "$destination"
           printf '%s\n' "$destination" >> "$GITHUB_PATH"
       - run: npm run check
@@ -68,13 +68,15 @@ jobs:
         run: npm run test:browser-policy
       - if: matrix.shard == 1
         run: npm run test:frontend:workspace
+      - if: matrix.shard == 1
+        run: npm run test:frontend:crm
 
   # Keep one stable required-check name for branch protection and production
   # release verification while the suite runs across four isolated machines.
   browser:
     if: always()
     needs: browser_shard
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require every browser shard
@@ -82,8 +84,26 @@ jobs:
           SHARD_RESULT: ${{ needs.browser_shard.result }}
         run: test "$SHARD_RESULT" = success
 
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run iOS unit and UI tests
+        shell: bash
+        run: |
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; print(next(d["udid"] for group in devices.values() for d in group if d.get("isAvailable") and d.get("name","").startswith("iPhone")))')"
+          test -n "$device"
+          xcodebuild test \
+            -project apps/ios/DSHOffice.xcodeproj \
+            -scheme DSHOffice \
+            -destination "platform=iOS Simulator,id=$device" \
+            -resultBundlePath "$RUNNER_TEMP/ios-tests.xcresult"
+
   runtime:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       NODE_OPTIONS: --max-old-space-size=4096

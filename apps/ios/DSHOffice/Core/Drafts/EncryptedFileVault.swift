@@ -92,6 +92,12 @@ actor EncryptedFileVault {
     if fileManager.fileExists(atPath: url.path) { try fileManager.removeItem(at: url) }
   }
 
+  /// Removes a record file by its on-disk stem (as returned by recordsForPurge).
+  func removeRecord(stem: String) throws {
+    let url = directory.appendingPathComponent(stem + Self.suffix, isDirectory: false)
+    if fileManager.fileExists(atPath: url.path) { try fileManager.removeItem(at: url) }
+  }
+
   func removeAll() throws {
     for url in try recordURLs() { try fileManager.removeItem(at: url) }
   }

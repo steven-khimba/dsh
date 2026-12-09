@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { membership, privateWorkspace } from './db.js';
-import { boundedBody } from './security.js';
+import { boundedBody, decodeJsonBytes } from './security.js';
 import { nativeError, nativeOwnerResponse } from './native-errors.js';
 import type { AppBindings } from './types.js';
 
@@ -214,7 +214,7 @@ function writableSource(sources: MockCalendarSource[], calendarId: MockCalendarS
 
 async function readJson(request: Request): Promise<unknown> {
   const bytes = await boundedBody(request, 16 * 1024);
-  try { return JSON.parse(new TextDecoder().decode(bytes)); }
+  try { return decodeJsonBytes(bytes); }
   catch { throw new CalendarRequestError(400, 'invalid_json', 'The calendar request body is not valid JSON.'); }
 }
 

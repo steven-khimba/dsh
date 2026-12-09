@@ -1,3 +1,4 @@
+import { downloadBlob } from "../shared/download.js";
 import type { OfficeClient } from "./office-client.js";
 
 type JsonRecord = Readonly<Record<string, unknown>>;
@@ -87,12 +88,5 @@ export function downloadSignedReport(filename: string, base64: string) {
 
 export function downloadRegisterFile(filename: string, base64: string, contentType = "application/octet-stream") {
   const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes], { type: contentType }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => { URL.revokeObjectURL(url); }, 1_000);
+  downloadBlob(filename, new Blob([bytes], { type: contentType }));
 }

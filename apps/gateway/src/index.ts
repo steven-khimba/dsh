@@ -1,14 +1,10 @@
 import upstreamVersion from '../../../upstream.lock.json';
-import { drafts, purgeExpiredDrafts, workspaceDraftRequest } from './drafts.js';
-import { purgeEstateDraftMaterial } from './estate-draft-material.js';
-import { estateVoiceEnabled, purgeEstateVoiceDrafts } from './estate-voice.js';
-import { estateAgents, processEstateJobs } from './estate-agents.js';
-import { pruneValuationLearning } from './valuation-learning.js';
+import { drafts, workspaceDraftRequest } from './drafts.js';
+import { estateVoiceEnabled } from './estate-voice.js';
+import { estateAgents } from './estate-agents.js';
 import { readValuationDraftContext, valuationDraftPrompt, valuationDraftSubjectKey, valuationIdSchema } from './valuation-draft-launch.js';
-import { crmAccountRoutes, processCrmBrochureJobs, staffWebsiteSettings } from './crm-integration.js';
+import { crmAccountRoutes, staffWebsiteSettings } from './crm-integration.js';
 import { crmPropertyGet } from './crm-property-store.js';
-import { prunePropertyPriceRegisterSnapshots, refreshPropertyPriceRegisterSnapshot } from './property-price-register-refresh.js';
-import { pruneCroEircodeLookupMisses } from './eircode-lookup-misses.js';
 import { getCrmAccess } from './crm-access.js';
 import {
   forwardWebsiteCatalogue, forwardWebsiteIntake, forwardWebsiteSite, registerWebsitePortalRoutes,
@@ -17,7 +13,6 @@ import {
 import {
   publicWebsiteNews, publicWebsiteNewsArticle, publicWebsiteNewsMedia, publicWebsitePage, staffWebsitePages, websitePages,
 } from './website-pages.js';
-import { reconcileWebsiteMedia } from './website-media.js';
 export { CrmEstateBridge, CrmOfficeBridge } from './crm-integration.js';
 export { EstateJob } from './estate-agents.js';
 export { EstateContainer } from './estate-container.js';
@@ -36,8 +31,7 @@ import { connections } from './connections.js';
 import { membership, privateWorkspace, audit, auditCompletedMutation } from './db.js';
 import { boundedBody, boundedJson, decodeURIComponentHeader, hash, integerLimit, now, randomToken, requireSameOrigin, safeFilename } from './security.js';
 import { modelConfigured, modelConnection } from './model.js';
-import { runMaintenancePhase } from './maintenance-phase.js';
-import { pruneModelUserUsage } from './model-usage.js';
+import { runScheduledMaintenance } from './maintenance.js';
 import { usageApi } from './usage-api.js';
 import { officeLogo } from './office-logo.js';
 import { agencyEmailAddresses } from './agency-email-addresses.js';
@@ -87,13 +81,13 @@ app.use('*', async (c, next) => {
   if (c.env.ENVIRONMENT !== 'local' && url.protocol !== 'https:') return c.redirect(`https://${url.host}${url.pathname}${url.search}`, 308);
   const workspace = /^w-([a-f0-9]{32})\./.exec(url.hostname);
   if (workspace && url.hostname === `w-${workspace[1]}.${c.env.WORKSPACE_DOMAIN}`) {
-    if (c.env.SETUP_ONLY === 'true') return c.json({ error: 'Workspace setup is in progress' }, 503);
+    if (c.env.SETUP_ONLY === 'true') return c.json({ error: { code: 'unavailable', message: 'Workspace setup is in progress' } }, 503);
     if (c.env.WORKSPACE_ROUTING !== 'shared') return workspaceRequest(c.req.raw, c.env, workspace[1]!);
-    if (!['GET', 'HEAD'].includes(c.req.method)) return c.json({ error: 'Open this workspace at the Reagent address before making changes.' }, 409);
+    if (!['GET', 'HEAD'].includes(c.req.method)) return c.json({ error: { code: 'conflict', message: 'Open this workspace at the Reagent address before making changes.' } }, 409);
     return legacyWorkspaceAccountEntry(url, c.env)
-      ?? c.json({ error: 'This old workspace link is not a recognised Reagent screen.' }, 404);
+      ?? c.json({ error: { code: 'not_found', message: 'This old workspace link is not a recognised Reagent screen.' } }, 404);
   }
-  if (url.origin !== c.env.APP_ORIGIN) return c.json({ error: 'Unknown host' }, 404);
+  if (url.origin !== c.env.APP_ORIGIN) return c.json({ error: { code: 'not_found', message: 'Unknown host' } }, 404);
   // ASSETS decodes URL paths before lookup. Keep the build-only owner document
   // inaccessible through both literal and encoded account asset aliases.
   if (isWorkspaceShellAsset(url.pathname)) return c.notFound();
@@ -130,7 +124,7 @@ app.use('*', async (c, next) => {
   if (c.env.SETUP_ONLY !== 'true') return next();
   if (/^\/(?:api\/mobile\/v1|auth\/native)(?:\/|$)/u.test(c.req.path)) return nativeError(503, 'Account setup is in progress');
   if (c.req.path === '/api/me') return c.json({ authenticated: false, loginConfigured: false, setupRequired: true, environment: c.env.ENVIRONMENT });
-  if (/^\/(?:api|auth|oidc|connections|workspace|office-panel)(?:\/|$)/.test(c.req.path)) return c.json({ error: 'Account setup is in progress. Sign-in is not available yet.' }, 503);
+  if (/^\/(?:api|auth|oidc|connections|workspace|office-panel)(?:\/|$)/.test(c.req.path)) return c.json({ error: { code: 'unavailable', message: 'Account setup is in progress. Sign-in is not available yet.' } }, 503);
   return next();
 });
 app.all(websiteIntakePath, c => forwardWebsiteIntake(c.req.raw, c.env.SETUP_ONLY === 'true' ? undefined : c.env.CRM));
@@ -239,7 +233,11 @@ app.post('/api/organisation', async c => {
   ]);
   if (!switched?.results.length) throw new HTTPException(403, { message: 'Organisation access is not permitted' });
   const spaces = await c.env.DB.prepare('SELECT id FROM workspaces WHERE user_id=? AND deleted_at IS NULL').bind(p.userId).all<{ id: string }>();
-  await Promise.all(spaces.results.map(s => c.env.WORKSPACES.getByName(s.id).revokeBrowserSessions()));
+  const revocations = await Promise.allSettled(spaces.results.map(s => c.env.WORKSPACES.getByName(s.id).revokeBrowserSessions()));
+  const failedRevocations = revocations.filter(result => result.status === 'rejected').length;
+  if (failedRevocations) {
+    console.error(JSON.stringify({ event: 'organisation_switch_revocation_pending', failures: failedRevocations }));
+  }
   return c.json({ ok: true });
 });
 app.get('/api/today', today);
@@ -446,6 +444,9 @@ app.delete('/api/members/:id', async c => {
     c.env.DB.prepare(`DELETE FROM invitations WHERE organisation_id=?
       AND (created_by=? OR email=(SELECT email FROM users WHERE id=?))
       AND redeemed_at IS NULL AND EXISTS(${permitted})`).bind(p.organisationId, targetId, targetId, p.organisationId, targetId, p.userId),
+    c.env.DB.prepare(`DELETE FROM oauth_states WHERE purpose='oidc:access'
+      AND session_hash IN (SELECT token_hash FROM sessions WHERE organisation_id=? AND user_id=?)`)
+      .bind(p.organisationId, targetId),
     c.env.DB.prepare(`DELETE FROM sessions WHERE organisation_id=? AND user_id=? AND EXISTS(${permitted})`)
       .bind(p.organisationId, targetId, p.organisationId, targetId, p.userId),
   ]);
@@ -589,7 +590,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   }
   if (url.pathname === '/api/document-previews' || url.pathname.startsWith('/api/document-previews/')) {
     if (!['GET', 'HEAD'].includes(request.method) && request.headers.get('x-office-organisation') !== allowed.organisation_id) {
-      return Response.json({ error: 'This request belongs to a different organisation.' }, { status: 409 });
+      return Response.json({ error: { code: 'conflict', message: 'This request belongs to a different organisation.' } }, { status: 409 });
     }
     return handleDocumentPreviewRequest(request, env, {
       userId: allowed.user_id, organisationId: allowed.organisation_id, sessionHash: allowed.session_hash,
@@ -603,7 +604,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   }
   if (url.pathname === '/office-todo/tasks') {
     if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
-    if (request.headers.get('x-office-organisation') !== allowed.organisation_id) return Response.json({ error: 'This request belongs to a different organisation.' }, { status: 409 });
+    if (request.headers.get('x-office-organisation') !== allowed.organisation_id) return Response.json({ error: { code: 'conflict', message: 'This request belongs to a different organisation.' } }, { status: 409 });
     const target = new URL(request.url);
     target.pathname = '/todo/tasks';
     return env.WORKSPACES.getByName(workspaceId).todoRequest(new Request(target, request));
@@ -612,7 +613,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
     const query = z.object({ sessionId: z.string().min(1).max(256), before: z.string().regex(/^(0|[1-9][0-9]{0,4})$/u).optional() }).strict()
       .safeParse(Object.fromEntries(url.searchParams));
-    if (!query.success || (query.data.before !== undefined && Number(query.data.before) > 50000)) return Response.json({ error: 'Invalid message request.' }, { status: 400 });
+    if (!query.success || (query.data.before !== undefined && Number(query.data.before) > 50000)) return Response.json({ error: { code: 'invalid_request', message: 'Invalid message request.' } }, { status: 400 });
     return env.WORKSPACES.getByName(workspaceId).todoMessagePage(query.data.sessionId, query.data.before === undefined ? undefined : Number(query.data.before));
   }
   if (url.pathname === '/office-context' && request.method === 'GET') {
@@ -643,10 +644,10 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     if (request.method === 'POST') {
       if (request.headers.get('x-office-workspace-id') !== workspaceId
         || (await getCrmAccess(env, { userId: allowed.user_id, organisationId: allowed.organisation_id })).crmScope !== 'full') {
-        return Response.json({ error: 'The prospect workflow is unavailable for this workspace.' }, { status: 403, headers });
+        return Response.json({ error: { code: 'forbidden', message: 'The prospect workflow is unavailable for this workspace.' } }, { status: 403, headers });
       }
       const token = await stub.startValuationEnquiryHandoff(sessionId);
-      return token ? Response.json({ token }, { headers }) : Response.json({ error: 'This valuation conversation is unavailable.' }, { status: 404, headers });
+      return token ? Response.json({ token }, { headers }) : Response.json({ error: { code: 'not_found', message: 'This valuation conversation is unavailable.' } }, { status: 404, headers });
     }
     return Response.json({ available: await stub.canStartValuationEnquiry(sessionId) }, {
       headers,
@@ -657,11 +658,11 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     const headers = { 'cache-control': 'private, no-store' };
     let decoded: string;
     try { decoded = decodeURIComponent(valuationBindingPath[1]!); }
-    catch { return Response.json({ error: 'Invalid conversation identifier.' }, { status: 400, headers }); }
+    catch { return Response.json({ error: { code: 'invalid_request', message: 'Invalid conversation identifier.' } }, { status: 400, headers }); }
     const sessionId = propertyContextId.parse(decoded);
     const requested = z.object({ receipt: z.string().min(8).max(256) }).strict().parse(await boundedJson(request, 4_096));
     const receipt = await hash(`office-launch-intent:${cookie}`);
-    if (requested.receipt !== receipt) return Response.json({ error: 'This launch belongs to a different workspace session.' }, { status: 409, headers });
+    if (requested.receipt !== receipt) return Response.json({ error: { code: 'conflict', message: 'This launch belongs to a different workspace session.' } }, { status: 409, headers });
     const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
       .bind(await hash(cookie), workspaceId).first<{ launch_intent: string | null }>();
     const intent = z.object({
@@ -670,18 +671,18 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
       propertyId: propertyContextId.optional(), propertyRevision: z.number().int().positive().optional(),
       instructionId: propertyContextId.optional(), instructionRevision: z.number().int().positive().optional(),
     }).loose().safeParse(row?.launch_intent ? storedLaunchIntent(row.launch_intent) : null);
-    if (!intent.success) return Response.json({ error: 'This valuation is not part of the current launch.' }, { status: 409, headers });
+    if (!intent.success) return Response.json({ error: { code: 'conflict', message: 'This valuation is not part of the current launch.' } }, { status: 409, headers });
     const actor = { organisationId: allowed.organisation_id, userId: allowed.user_id };
     const current = await readValuationDraftContext(env, actor, intent.data.valuationId, request.signal);
     if (current.revision !== intent.data.valuationRevision || current.data.propertyId !== (intent.data.propertyId ?? null)) {
-      return Response.json({ error: 'This valuation case changed. Open it again to use the current details.' }, { status: 409, headers });
+      return Response.json({ error: { code: 'conflict', message: 'This valuation case changed. Open it again to use the current details.' } }, { status: 409, headers });
     }
     const stub = env.WORKSPACES.getByName(workspaceId);
     await stub.initialise(workspaceId);
     const subjectKey = await valuationDraftSubjectKey(current);
     if (intent.data.sessionId) {
       if (intent.data.sessionId !== sessionId || await stub.valuationDraftSession(current.id, subjectKey) !== sessionId) {
-        return Response.json({ error: 'This draft is no longer linked to the valuation case.' }, { status: 409, headers });
+        return Response.json({ error: { code: 'conflict', message: 'This draft is no longer linked to the valuation case.' } }, { status: 409, headers });
       }
       return Response.json({ sessionId, prompt: valuationDraftPrompt(current) }, { headers });
     }
@@ -694,18 +695,18 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     if (property) {
       const latest = await verifyPropertyWorkContext(env, actor, property, request.signal);
       if (latest.propertyRevision !== property.propertyRevision || latest.instructionRevision !== property.instructionRevision) {
-        return Response.json({ error: 'The CRM property changed. Open the case again to use the current property.' }, { status: 409, headers });
+        return Response.json({ error: { code: 'conflict', message: 'The CRM property changed. Open the case again to use the current property.' } }, { status: 409, headers });
       }
     }
     const bound = await stub.bindValuationDraftSession(current.id, subjectKey, sessionId, property);
     return bound
       ? Response.json({ sessionId: bound, ...(bound === sessionId ? { prompt: valuationDraftPrompt(current) } : {}) }, { headers })
-      : Response.json({ error: 'This valuation draft could not be linked. Open it again from Valuations.' }, { status: 409, headers });
+      : Response.json({ error: { code: 'conflict', message: 'This valuation draft could not be linked. Open it again from Valuations.' } }, { status: 409, headers });
   }
   if (propertyBindingPath) {
     let sessionId: string;
     try { sessionId = decodeURIComponent(propertyBindingPath[1]!); }
-    catch { return Response.json({ error: 'Invalid conversation identifier.' }, { status: 400 }); }
+    catch { return Response.json({ error: { code: 'invalid_request', message: 'Invalid conversation identifier.' } }, { status: 400 }); }
     const stub = env.WORKSPACES.getByName(workspaceId);
     await stub.initialise(workspaceId);
     if (request.method === 'GET') {
@@ -718,14 +719,14 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
       receipt: z.string().min(8).max(256).optional(),
       bindingMode: z.enum(['launch', 'manual']),
       confirmed: z.literal(true).optional(),
-    }).strict().parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 16 * 1024))));
+    }).strict().parse(await boundedJson(request, 16 * 1024));
     const tokenHash = await hash(cookie);
     let receipt: string;
     let launchContext: VerifiedPropertyWorkContext | undefined;
     if (requested.bindingMode === 'launch') {
       const expectedReceipt = await hash(`office-launch-intent:${cookie}`);
       if (requested.receipt !== expectedReceipt) {
-        return Response.json({ error: 'This launch belongs to a different workspace session.' }, { status: 409 });
+        return Response.json({ error: { code: 'conflict', message: 'This launch belongs to a different workspace session.' } }, { status: 409 });
       }
       const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
         .bind(tokenHash, workspaceId).first<{ launch_intent: string | null }>();
@@ -735,13 +736,13 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
       }).loose().safeParse(row?.launch_intent ? JSON.parse(row.launch_intent) : null);
       if (!intent.success || intent.data.propertyId !== requested.propertyId
         || (intent.data.instructionId ?? null) !== (requested.instructionId ?? null)) {
-        return Response.json({ error: 'This property context is not part of the current launch.' }, { status: 409 });
+        return Response.json({ error: { code: 'conflict', message: 'This property context is not part of the current launch.' } }, { status: 409 });
       }
       launchContext = intent.data;
       receipt = expectedReceipt;
     } else {
       if (requested.confirmed !== true) {
-        return Response.json({ error: 'Confirm before linking an existing private conversation.' }, { status: 409 });
+        return Response.json({ error: { code: 'conflict', message: 'Confirm before linking an existing private conversation.' } }, { status: 409 });
       }
       receipt = await hash(['manual-property-binding', workspaceId, sessionId, requested.propertyId,
         requested.instructionId ?? '', tokenHash].join(':'));
@@ -759,7 +760,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     }, request.signal);
     if (launchContext && (verified.propertyRevision !== launchContext.propertyRevision
       || (verified.instructionRevision ?? null) !== (launchContext.instructionRevision ?? null))) {
-      return Response.json({ error: 'This property changed after the private conversation was launched. Start a new property chat.' }, { status: 409 });
+      return Response.json({ error: { code: 'conflict', message: 'This property changed after the private conversation was launched. Start a new property chat.' } }, { status: 409 });
     }
     try {
       return Response.json(await stub.bindPropertySession({
@@ -821,7 +822,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
       const requestedClaim = request.headers.get('x-office-launch-claim');
       if (requestedClaim === null) return Response.json({ intent, receipt }, { headers });
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(requestedClaim)) {
-        return Response.json({ error: 'Invalid workspace launch claim.' }, { status: 400, headers });
+        return Response.json({ error: { code: 'invalid_request', message: 'Invalid workspace launch claim.' } }, { status: 400, headers });
       }
       const timestamp = now();
       const activeClaim = stored[launchClaimField];
@@ -854,7 +855,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     }
     if (request.method === 'DELETE') {
       if (request.headers.get('x-office-launch-receipt') !== receipt) {
-        return Response.json({ error: 'This launch belongs to a different workspace session.' }, { status: 409, headers });
+        return Response.json({ error: { code: 'conflict', message: 'This launch belongs to a different workspace session.' } }, { status: 409, headers });
       }
       const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
         .bind(tokenHash, workspaceId).first<{ launch_intent: string | null }>();
@@ -862,13 +863,13 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
       const activeClaim = storedLaunchIntent(row.launch_intent)[launchClaimField];
       const requestedClaim = request.headers.get('x-office-launch-claim');
       if (activeClaim && activeClaim.id !== requestedClaim) {
-        return Response.json({ error: 'This launch is being restored in another browser tab.' }, { status: 409, headers });
+        return Response.json({ error: { code: 'conflict', message: 'This launch is being restored in another browser tab.' } }, { status: 409, headers });
       }
       const result = await env.DB.prepare(`UPDATE workspace_sessions SET launch_intent=NULL
         WHERE token_hash=? AND workspace_id=? AND launch_intent=?`)
         .bind(tokenHash, workspaceId, row.launch_intent).run();
       if (result.meta.changes !== 1) {
-        return Response.json({ error: 'The workspace launch changed before it could be acknowledged.' }, { status: 409, headers });
+        return Response.json({ error: { code: 'conflict', message: 'The workspace launch changed before it could be acknowledged.' } }, { status: 409, headers });
       }
       return new Response(null, { status: 204, headers });
     }
@@ -934,67 +935,6 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
 }
 export default {
   fetch: app.fetch,
-  async scheduled(event: ScheduledController, env: Env) {
-    if (event.cron === '37 7 * * *') {
-      const result = await refreshPropertyPriceRegisterSnapshot(env.FILES);
-      console.info(JSON.stringify({
-        event: 'property_price_register_refresh', outcome: result.outcome, snapshotId: result.manifest?.snapshotId,
-        records: result.manifest?.records,
-      }));
-      if (result.outcome === 'refreshed' || result.outcome === 'unchanged') {
-        const protectedSnapshots = new Set([result.manifest.snapshotId]);
-        if (result.outcome === 'refreshed' && result.previousSnapshotId) protectedSnapshots.add(result.previousSnapshotId);
-        try { await prunePropertyPriceRegisterSnapshots(env.FILES, protectedSnapshots); }
-        catch (error) {
-          console.error(JSON.stringify({ event: 'property_price_register_retention_failed', category: error instanceof Error ? error.name : 'Unknown' }));
-        }
-      }
-      return;
-    }
-    const failures: unknown[] = [];
-    await runMaintenancePhase('expired_eircode_lookup_misses', () => pruneCroEircodeLookupMisses(env.FILES), failures);
-    await runMaintenancePhase('expired_model_usage', () => pruneModelUserUsage(env.DB), failures);
-    await runMaintenancePhase('expired_sessions', () => env.DB.batch([
-      env.DB.prepare('DELETE FROM sessions WHERE expires_at<?').bind(now()),
-      env.DB.prepare(`UPDATE sessions SET previous_refresh_hash=NULL,refresh_request_id=NULL,
-        refresh_recovery_until=NULL,refresh_recovery_payload=NULL WHERE token_kind='ios' AND refresh_recovery_until<=?`).bind(now()),
-      env.DB.prepare('DELETE FROM oauth_states WHERE expires_at<?').bind(now()),
-      env.DB.prepare('DELETE FROM workspace_tickets WHERE expires_at<?').bind(now()),
-      env.DB.prepare('DELETE FROM workspace_sessions WHERE expires_at<?').bind(now()),
-    ]), failures);
-    await runMaintenancePhase('estate_jobs', () => processEstateJobs(env), failures);
-    await runMaintenancePhase('dsh_brochure_jobs', () => processCrmBrochureJobs(env), failures);
-    await runMaintenancePhase('website_media', () => reconcileWebsiteMedia(env), failures);
-    await Promise.all([
-      runMaintenancePhase('valuation_learning', () => pruneValuationLearning(env), failures),
-      runMaintenancePhase('drafts', () => purgeExpiredDrafts(env), failures),
-      runMaintenancePhase('voice_drafts', () => purgeEstateVoiceDrafts(env), failures),
-      runMaintenancePhase('draft_material', () => purgeEstateDraftMaterial(env), failures),
-      runMaintenancePhase('operation_receipts', () => env.DB.prepare('DELETE FROM estate_operation_receipts WHERE created_at<?').bind(now() - 30 * 86400).run(), failures),
-    ]);
-    await runMaintenancePhase('workspaces', async () => {
-      // Page through the complete inventory: deletion recovery is an hourly
-      // retry, and a rotating single page could delay it by days at scale.
-      const batchSize = 50;
-      let after = '';
-      while (true) {
-        const workspaces = await env.DB.prepare('SELECT id FROM workspaces WHERE id>? ORDER BY id LIMIT ?')
-          .bind(after, batchSize).all<{ id: string }>();
-        if (!workspaces.results.length) break;
-        for (const workspace of workspaces.results) {
-          const stub = env.WORKSPACES.getByName(workspace.id);
-          try {
-            if (!await stub.resumeWorkspaceDeletion()) await stub.purgeDeleted();
-          } catch (error) {
-            failures.push(error);
-            console.error(JSON.stringify({ event: 'workspace_maintenance_failed', workspaceId: workspace.id, category: error instanceof Error ? error.name : 'Unknown' }));
-          }
-        }
-        after = workspaces.results[workspaces.results.length - 1]!.id;
-        if (workspaces.results.length < batchSize) break;
-      }
-    }, failures);
-    if (failures.length) throw new AggregateError(failures, 'Scheduled maintenance did not complete');
-  },
+  async scheduled(event: ScheduledController, env: Env) { await runScheduledMaintenance(event, env); },
 } satisfies ExportedHandler<Env>;
 export { app };

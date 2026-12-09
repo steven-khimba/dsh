@@ -45,10 +45,28 @@ private struct PropertyTestTokens: AccessTokenProviding {
 
 private actor PropertyStub: PropertyServing {
     private(set) var requests: [(String, String?)] = []
+    private var slowSearchStarted = false
+    private var slowSearchStartWaiter: CheckedContinuation<Void, Never>?
+    private var slowSearchGate: CheckedContinuation<Void, Never>?
+
+    func waitUntilSlowSearchStarted() async {
+        if slowSearchStarted { return }
+        await withCheckedContinuation { slowSearchStartWaiter = $0 }
+    }
+
+    func releaseSlowSearch() {
+        slowSearchGate?.resume(returning: ())
+        slowSearchGate = nil
+    }
 
     func list(query: String, after: String?) async throws -> PropertyPageResult {
         requests.append((query, after))
-        if query == "Slow search" { try await Task.sleep(for: .milliseconds(100)) }
+        if query == "Slow search" {
+            slowSearchStarted = true
+            slowSearchStartWaiter?.resume(returning: ())
+            slowSearchStartWaiter = nil
+            await withCheckedContinuation { slowSearchGate = $0 }
+        }
         let property = PropertyRecord(
             id: after == nil ? "one" : "two", revision: 1, title: query.isEmpty ? "Home" : query,
             address: "Main Street", category: nil, subtype: nil, bedrooms: nil, bathrooms: nil,
@@ -278,10 +296,11 @@ final class PropertiesModelTests: XCTestCase {
         let model = PropertiesModel(repository: repository)
         model.query = "Slow search"
         let slowSearch = Task { await model.load() }
-        try? await Task.sleep(for: .milliseconds(10))
+        await repository.waitUntilSlowSearchStarted()
 
         model.query = ""
         await model.load()
+        await repository.releaseSlowSearch()
         await slowSearch.value
 
         XCTAssertEqual(model.properties.map(\.title), ["Home"])
@@ -483,9 +502,82 @@ final class PropertiesModelTests: XCTestCase {
 
             await XCTAssertThrowsErrorAsync {
                 _ = try await repository.uploadRoomPlanEvidence(bytes, filename: filename, digest: digest)
-            } verify: { error in
-                XCTAssertEqual(error as? APIClientError, .invalidResponseBody)
-            }
+            } verify: { error in XCTAssertEqual(error as? APIClientError, .invalidResponseBody) }
         }
+    }
+}
+
+final class InspectionPhotoStoreTests: XCTestCase {
+    private typealias ScopeIds = (userId: String, organisationId: String, workspaceId: String)
+
+    private func scopeIds() -> ScopeIds {
+        let suffix = UUID().uuidString
+        return ("user-\(suffix)", "org-\(suffix)", "workspace-\(suffix)")
+    }
+
+    private func store(for ids: ScopeIds) -> InspectionPhotoStore {
+        InspectionPhotoStore(
+            userId: ids.userId, organisationId: ids.organisationId, workspaceId: ids.workspaceId
+        )
+    }
+
+    private func scopeDirectoryName(_ ids: ScopeIds) -> String {
+        let scope = [ids.userId, ids.organisationId, ids.workspaceId].joined(separator: "\u{0}")
+        return ProtectedDocumentStore.digest(Data(scope.utf8))
+    }
+
+    func testPurgeRemovesPendingPhotosForTheScope() async throws {
+        let ids = scopeIds()
+        let store = store(for: ids)
+        try await store.save(Data(repeating: 7, count: 128), caseId: "case-one", revision: 1)
+        let pendingBeforePurge = try await store.pending(caseId: "case-one", revision: 1)
+        XCTAssertNotNil(pendingBeforePurge)
+
+        try await store.purge()
+
+        let pendingAfterPurge = try await store.pending(caseId: "case-one", revision: 1)
+        XCTAssertNil(pendingAfterPurge)
+    }
+
+    func testPurgeScopeRetainsOtherScopes() async throws {
+        let first = scopeIds()
+        let secondIds: ScopeIds = (first.userId, "org-other-\(UUID().uuidString)", first.workspaceId)
+        let firstStore = store(for: first)
+        let secondStore = store(for: secondIds)
+        try await firstStore.save(Data(repeating: 7, count: 128), caseId: "case-one", revision: 1)
+        try await secondStore.save(Data(repeating: 9, count: 128), caseId: "case-one", revision: 1)
+
+        try InspectionPhotoStore.purgeScope(
+            userId: first.userId, organisationId: first.organisationId, workspaceId: first.workspaceId
+        )
+
+        let firstPending = try await firstStore.pending(caseId: "case-one", revision: 1)
+        XCTAssertNil(firstPending)
+        let secondPending = try await secondStore.pending(caseId: "case-one", revision: 1)
+        XCTAssertEqual(secondPending, Data(repeating: 9, count: 128))
+    }
+
+    func testPendingReadsLegacyCacheDirectory() async throws {
+        let ids = scopeIds()
+        let store = store(for: ids)
+        let payload = Data(repeating: 3, count: 96)
+        try await store.save(payload, caseId: "case-legacy", revision: 2)
+        let name = scopeDirectoryName(ids)
+        let current = URL.applicationSupportDirectory
+            .appending(path: "inspection-photo-drafts").appending(path: name)
+        let legacy = URL.cachesDirectory
+            .appending(path: "inspection-photo-drafts").appending(path: name)
+        let fileName = ProtectedDocumentStore.digest(Data("case-legacy:2".utf8)) + ".jpg"
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(
+            at: current.appending(path: fileName), to: legacy.appending(path: fileName)
+        )
+
+        let legacyPending = try await store.pending(caseId: "case-legacy", revision: 2)
+        XCTAssertEqual(legacyPending, payload)
+
+        try await store.purge()
+        let purgedPending = try await store.pending(caseId: "case-legacy", revision: 2)
+        XCTAssertNil(purgedPending)
     }
 }

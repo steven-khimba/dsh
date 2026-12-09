@@ -47,6 +47,8 @@ export interface Env {
   ESTATE_IMAGES?: ImagesBinding;
   TRACE_ARCHIVE?: R2Bucket;
   DB: D1Database; FILES: R2Bucket; ASSETS: Fetcher; CRM?: Fetcher;
+  /** Distributed login throttle; absent locally/in tests (in-memory fallback). */
+  LOGIN_RATE_LIMITER?: RateLimit;
   WORKSPACES: DurableObjectNamespace<Workspace>;
   GRANTS: DurableObjectNamespace<GrantVault>;
   ENVIRONMENT: 'local' | 'staging' | 'production';
@@ -57,6 +59,8 @@ export interface Env {
   TOKEN_ENCRYPTION_KEYS: string;
   /** Shared secret CRM presents to the DSH bridge entrypoints. Optional until CRM deploys it. */
   CRM_BRIDGE_SECRET?: string;
+  /** Shared secret sent to the estate runtime container; optional rollout (see runtime/estate/server.mjs). */
+  ESTATE_BRIDGE_SECRET?: string;
   GOOGLE_LOGIN_CLIENT_ID?: string; GOOGLE_LOGIN_CLIENT_SECRET?: string;
   GOOGLE_CLIENT_ID: string; GOOGLE_CLIENT_SECRET: string;
   MICROSOFT_CLIENT_ID: string; MICROSOFT_CLIENT_SECRET: string; MICROSOFT_TENANT: string;

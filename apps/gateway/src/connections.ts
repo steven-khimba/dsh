@@ -4,7 +4,8 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { authenticated, organisationContext, cookieOptions } from './auth.js';
 import { membership, audit } from './db.js';
-import { boundedBody, boundedJson, hash, now, randomToken, seal, unseal } from './security.js';
+import { boundedBody, boundedJson, hash, now, randomToken, seal, unseal, decodeJsonBytes } from './security.js';
+import { loginRateLimitedForRequest } from './login-rate-limit.js';
 import { googleConsentMarker, googleConsentScopes, hasScope, localConnectionScopes, providerConfig, requestedScopes } from './providers.js';
 import type { AppBindings, ConnectionRecord, Env, Principal, Provider } from './types.js';
 
@@ -16,7 +17,7 @@ const storedScopesSchema = z.array(z.string());
 async function providerResponse<T>(response: Response, schema: z.ZodType<T>, message: string, requestSignal: AbortSignal): Promise<T> {
   try {
     const bytes = await boundedBody(response, 1024 * 1024);
-    return schema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)));
+    return schema.parse(decodeJsonBytes(bytes));
   } catch { requestSignal.throwIfAborted(); throw new HTTPException(502, { message }); }
 }
 async function providerFetch(url: string, options: RequestInit, requestSignal: AbortSignal, timeout: number, message: string): Promise<Response> {
@@ -52,6 +53,9 @@ connections.post('/:provider/connect', async c => {
   const provider = z.enum(['google', 'microsoft']).parse(c.req.param('provider'));
   const input = connectInput.parse(await boundedJson(c.req.raw, connectionJsonMaximumBytes));
   const p = c.get('principal'); await membership(c.env, p);
+  if (await loginRateLimitedForRequest(p.userId, c.env, 'connection-connect')) {
+    throw new HTTPException(429, { message: 'Too many connection attempts. Try again shortly.' });
+  }
   if (provider !== 'microsoft' && input.capabilities.includes('calendar-shared-write')) {
     throw new HTTPException(400, { message: 'Shared Outlook calendar access requires a Microsoft connection' });
   }
@@ -209,18 +213,23 @@ connections.post('/:provider/disconnect', async c => {
     let cleanupPending = false;
     try { await c.env.GRANTS.getByName(row.id).disconnectLocal(row.id, row.generation); }
     catch { cleanupPending = true; }
-    await restartUserWorkspace(c.env, p.userId, p.organisationId!, true);
+    let restartPending = false;
+    try { await restartUserWorkspace(c.env, p.userId, p.organisationId!, true); }
+    catch { restartPending = true; }
     try {
       if (cleanupPending) await audit(c.env, 'connection.local_cleanup', 'retry_required', p, row.id);
-      await audit(c.env, 'connection.disconnected', cleanupPending ? 'local_cleanup_pending' : 'success', p, row.id);
+      if (restartPending) await audit(c.env, 'connection.workspace_restart', 'retry_required', p, row.id);
+      await audit(c.env, 'connection.disconnected', cleanupPending ? 'local_cleanup_pending' : restartPending ? 'restart_pending' : 'success', p, row.id);
     } catch (error) {
       console.error(JSON.stringify({ event: 'connection_disconnect_audit_failed', provider, category: error instanceof Error ? error.name : 'Unknown' }));
     }
-    if (cleanupPending) throw new HTTPException(503, { message: 'Local access is disconnected, but secure credential cleanup is pending. Retry disconnect.' });
+    if (cleanupPending || restartPending) throw new HTTPException(503, { message: 'Local access is disconnected, but cleanup is pending. Retry disconnect.' });
   }
   return c.json({ ok: true, providerRevocation });
 });
 async function restartUserWorkspace(env: Env, userId: string, organisationId: string, force = false) {
   const rows = await env.DB.prepare('SELECT id FROM workspaces WHERE user_id=? AND organisation_id=? AND deleted_at IS NULL').bind(userId, organisationId).all<{ id: string }>();
-  await Promise.all(rows.results.map(row => env.WORKSPACES.getByName(row.id).stopWorkspace(force)));
+  const stops = await Promise.allSettled(rows.results.map(row => env.WORKSPACES.getByName(row.id).stopWorkspace(force)));
+  const failures = stops.filter(result => result.status === 'rejected').length;
+  if (failures) throw new Error(`Failed to stop ${failures} workspace(s) after connection change`);
 }

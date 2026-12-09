@@ -276,7 +276,7 @@ async function attachVoice(c: Context<AppBindings>, deps: VoiceRoutes, org: stri
   let operationKey: string, fingerprint: string, chunkCount = 0;
   if (fromDraft) {
     const input = z.object({ draftId: z.uuid(), chunkCount: z.number().int().min(1).max(maximumChunks), idempotencyKey: z.uuid() }).strict()
-      .parse(JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 4096))));
+      .parse(await boundedJson(c.req.raw, 4096));
     draftId = input.draftId;
     chunkCount = input.chunkCount;
     operationKey = input.idempotencyKey;
@@ -401,7 +401,7 @@ async function correctTranscript(c: Context<AppBindings>, org: string, propertyI
   const input = z.object({
     revision: z.number().int().positive(),
     segments: z.array(z.object({ id: z.string().min(1).max(32), text: z.string().trim().min(1).max(2000) }).strict()).min(1).max(3000),
-  }).strict().parse(JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 512 * 1024))));
+  }).strict().parse(await boundedJson(c.req.raw, 512 * 1024));
   const existing = segmentsSchema.parse(JSON.parse(current.segments_json));
   const changes = new Map(input.segments.map(segment => [segment.id, segment.text]));
   if (current.revision !== input.revision) {
@@ -646,17 +646,17 @@ export async function estateVoiceBroker(request: Request, env: Env, jobId: strin
   if (request.method !== 'POST' || path !== '/voice/transcribe') return new Response('Not permitted', { status: 403 });
   const duration = Number(request.headers.get('x-audio-duration'));
   if (!Number.isFinite(duration) || duration <= 0 || duration > maximumDuration || request.headers.get('content-type') !== 'audio/flac') {
-    return Response.json({ error: 'Choose a supported recording of at most 20 minutes.' }, { status: 422 });
+    return Response.json({ error: { code: 'unprocessable', message: 'Choose a supported recording of at most 20 minutes.' } }, { status: 422 });
   }
   if (source.provider_json) {
     await request.body?.cancel();
     return Response.json(transcriptResultSchema.parse(JSON.parse(source.provider_json)), { headers: { 'cache-control': 'no-store' } });
   }
   const secret = env.DEEPGRAM_API_KEY;
-  if (!secret) return Response.json({ error: 'The transcription service is not configured.' }, { status: 422 });
+  if (!secret) return Response.json({ error: { code: 'unprocessable', message: 'The transcription service is not configured.' } }, { status: 422 });
   const length = Number(request.headers.get('content-length'));
   if (!Number.isSafeInteger(length) || length <= 0 || length > voiceMaximumBytes || !request.body) {
-    return Response.json({ error: 'The normalised recording exceeds the processing limit.' }, { status: 422 });
+    return Response.json({ error: { code: 'unprocessable', message: 'The normalised recording exceeds the processing limit.' } }, { status: 422 });
   }
   const allowance = integerLimit(env.ESTATE_VOICE_DAILY_MINUTES, 120, 86400) * 60;
   const day = Math.floor(Date.now() / 86400000), seconds = Math.ceil(duration);
@@ -664,7 +664,7 @@ export async function estateVoiceBroker(request: Request, env: Env, jobId: strin
     SELECT ?,?,?,? WHERE ?+(SELECT COALESCE(SUM(seconds),0) FROM estate_voice_quota WHERE organisation_id=? AND utc_day=?)<=?`)
     .bind(source.id, source.organisation_id, day, seconds, seconds, source.organisation_id, day, allowance).run();
   const reservation = await env.DB.prepare('SELECT 1 FROM estate_voice_quota WHERE source_asset_id=? AND organisation_id=?').bind(source.id, source.organisation_id).first();
-  if (!reservation) return Response.json({ error: 'Your agency has reached its daily transcription limit. Retry tomorrow.' }, { status: 422 });
+  if (!reservation) return Response.json({ error: { code: 'unprocessable', message: 'Your agency has reached its daily transcription limit. Retry tomorrow.' } }, { status: 422 });
   if (!await isCurrent() || !await activeVoiceSource(env, jobId)) return new Response('Stale voice job', { status: 403 });
   const body = new FixedLengthStream(length);
   const forwardingAbort = new AbortController();
@@ -677,12 +677,12 @@ export async function estateVoiceBroker(request: Request, env: Env, jobId: strin
     console.log(JSON.stringify({ event: 'estate_voice_provider_status', jobId, seconds, status: response.status, attempt: source.attempts }));
     if (!response.ok) {
       await response.body?.cancel();
-      if (response.status === 429 || response.status >= 500) return Response.json({ error: 'Transcription is temporarily unavailable. Retry shortly.' }, { status: 502 });
-      return Response.json({ error: 'The transcription service rejected the recording or its configuration.' }, { status: 422 });
+      if (response.status === 429 || response.status >= 500) return Response.json({ error: { code: 'bad_gateway', message: 'Transcription is temporarily unavailable. Retry shortly.' } }, { status: 502 });
+      return Response.json({ error: { code: 'unprocessable', message: 'The transcription service rejected the recording or its configuration.' } }, { status: 422 });
     }
-    const raw: unknown = JSON.parse(new TextDecoder().decode(await boundedBody(response, 8 * 1024 * 1024)));
+    const raw: unknown = await boundedJson(response, 8 * 1024 * 1024);
     const result = normaliseVoiceTranscript(raw, duration);
-    if (!result) return Response.json({ error: 'No speech was detected. Add another recording or enter the details manually.' }, { status: 422 });
+    if (!result) return Response.json({ error: { code: 'unprocessable', message: 'No speech was detected. Add another recording or enter the details manually.' } }, { status: 422 });
     if (!await isCurrent() || !await activeVoiceSource(env, jobId)) return new Response('Stale voice job', { status: 403 });
     const committed = await env.DB.prepare(`UPDATE estate_voice_notes SET provider_json=COALESCE(provider_json,?)
       WHERE asset_id=? AND EXISTS(SELECT 1 FROM estate_jobs WHERE id=? AND attempts=? AND status='running') RETURNING provider_json`)

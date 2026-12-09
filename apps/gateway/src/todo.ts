@@ -4,7 +4,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { membership, privateWorkspace } from './db.js';
 import { nativeError, nativeOwnerResponse } from './native-errors.js';
-import { boundedBody, hash } from './security.js';
+import { hash, boundedJson } from './security.js';
 import type { AppBindings } from './types.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import type { TodoSource } from './todo-sources.js';
@@ -39,12 +39,12 @@ type Task = z.infer<typeof createFields> & { id: string; conversations: string[]
 class TodoError extends Error { constructor(readonly status: number, readonly code: string, message: string, readonly current?: unknown) { super(message); } }
 const reply = (body: unknown, statusCode = 200) => Response.json(body, { status: statusCode, headers: { 'cache-control': 'private, no-store' } });
 async function readBody(request: Request): Promise<unknown> {
-  try { return JSON.parse(new TextDecoder().decode(await boundedBody(request, 128 * 1024))); }
+  try { return await boundedJson(request, 128 * 1024); }
   catch { throw new TodoError(400, 'invalid_request', 'The request body is invalid or too large.'); }
 }
 const key = (id: string) => `task:${id}`;
 const workspaceDate = (instant: Date, timeZone: string): string => {
-  const parts = new Intl.DateTimeFormat('en-GB', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(instant);
+  const parts = new Intl.DateTimeFormat('en-IE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(instant);
   const year = parts.find(part => part.type === 'year')?.value;
   const month = parts.find(part => part.type === 'month')?.value;
   const day = parts.find(part => part.type === 'day')?.value;

@@ -34,6 +34,29 @@ function checkedPropertyIdentifier(value: string): string {
   return value;
 }
 
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+
+/** Bounded JSON read mirroring hosted-office client.ts (this package has no hosted-office dependency). */
+async function boundedJsonValue(response: Response): Promise<JsonValue> {
+  if (!response.body) return {};
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new Error('The Estate Agents service returned an unreadable response. Retry from Properties.');
+    }
+    chunks.push(value);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8');
+  try { return (raw === '' ? {} : JSON.parse(raw)) as JsonValue; }
+  catch { throw new Error('The Estate Agents service returned an unreadable response. Retry from Properties.'); }
+}
+
 async function estateRequest(path: string, options: RequestOptions): Promise<JsonValue> {
   const headers = new Headers();
   if (options.method) headers.set('content-type', 'application/json');
@@ -44,15 +67,16 @@ async function estateRequest(path: string, options: RequestOptions): Promise<Jso
     ...(options.method ? { method: options.method, body: JSON.stringify(options.body) } : {}),
     signal: AbortSignal.any([options.signal, AbortSignal.timeout(30_000)]),
   });
-  const raw = await response.text();
-  let value: JsonValue;
-  try { value = raw ? JSON.parse(raw) as JsonValue : {}; }
-  catch { throw new Error('The Estate Agents service returned an unreadable response. Retry from Properties.'); }
+  const value = await boundedJsonValue(response);
   if (!response.ok) {
     const record = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, JsonValue> : {};
+    const nested = record.error && typeof record.error === 'object' && !Array.isArray(record.error)
+      ? record.error as { message?: unknown } : undefined;
     const message = typeof record.error === 'string'
       ? record.error
-      : `Estate Agents request failed (${response.status}).`;
+      : typeof nested?.message === 'string'
+        ? nested.message
+        : `Estate Agents request failed (${response.status}).`;
     const action = typeof record.actionUrl === 'string' ? ` Open ${record.actionUrl}` : '';
     throw new Error(`${message}${action}`.slice(0, 800));
   }
@@ -163,8 +187,11 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.tools.include(researchTools);
   ctx.on('agent/created', ({ agent }) => {
     if (!isValuationComparableSession(agent.session.header)) return;
-    // Keep the child-local structured output tool and the gateway's public web
-    // tools. Remove inherited CRM, connector, filesystem and delegation tools.
+    // Remove inherited CRM, connector, filesystem and delegation tools. The
+    // gateway's model-hosted web_search/web_fetch tools are not registry
+    // tools and are unaffected by this restriction; the child's instructions
+    // limit research to them, require an empty result when they are absent,
+    // and the parent's register-batch verification is the evidence gate.
     agent.ctx.tools.restrict({ allow: [] });
     agent.ctx.tools.guard(exec => exec.name === 'structured_output' ? undefined : 'This comparable-sales subagent can only return structured evidence.');
   });

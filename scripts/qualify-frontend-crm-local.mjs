@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { fixtureEnvironment } from "./fixture-environment.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -8,7 +9,7 @@ function run(command, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: root,
-      env: process.env,
+      env: fixtureEnvironment(process.env),
       stdio: "inherit",
     });
     child.once("error", reject);

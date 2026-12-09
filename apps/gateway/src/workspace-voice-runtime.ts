@@ -4,7 +4,7 @@ import { nativeVoiceAIAllowed } from './native-ai.js';
 import { nativeError } from './native-errors.js';
 import { isNativeLiveVoiceRequest, nativeLiveVoiceAuthority, nativeLiveVoiceConsentRequired } from './native-live-voice.js';
 import { nativeWorkspaceAccessActive, submitThroughPromptBridge } from './native-prompt.js';
-import { boundedBody } from './security.js';
+import { boundedJson } from './security.js';
 import type { PropertySessionBinding } from './workspace-store.js';
 import { WorkspaceRuntime } from './workspace-runtime.js';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
@@ -935,7 +935,7 @@ export abstract class WorkspaceVoiceRuntime extends WorkspaceRuntime {
     }
     let value: T;
     try {
-      value = JSON.parse(new TextDecoder().decode(await boundedBody(response, 64 * 1024))) as T;
+      value = await boundedJson(response, 64 * 1024) as T;
     } catch (error) {
       await response.body?.cancel().catch(() => undefined);
       throw error;

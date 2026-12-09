@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
-import { configuration, command } from './config.mjs';
+import { describeUpgradeTarget, removeConfigOnExit, resolveUpgradeEnvironment, upgradeWranglerText } from './d1-upgrade.mjs';
+import { configuration } from './config.mjs';
 import { verifyDatabaseSchema } from './database-schema.mjs';
 import { isDirectExecution } from './guard-filesystem.mjs';
 
@@ -21,18 +22,14 @@ function parseRows(output) {
   return rows;
 }
 
-function wrangler(args, options = {}) {
-  const result = /** @type {{ stdout: string | Buffer }} */ (command(
-    ['node_modules/wrangler/bin/wrangler.js', ...args],
-    { encoding: 'utf8', stdio: 'pipe', ...options },
-  ));
-  return result.stdout;
-}
+const wrangler = upgradeWranglerText;
 
 export async function estateQueryIndexUpgrade(argv = process.argv.slice(2)) {
-  const environment = argv.find(argument => !argument.startsWith('--')) ?? 'production';
+  const environment = resolveUpgradeEnvironment(argv);
   const apply = argv.includes('--apply');
   const { settings, path } = await configuration(environment);
+  describeUpgradeTarget(environment, settings);
+  removeConfigOnExit(path);
   const common = ['--remote', '--config', path];
   const inspect = () => parseRows(wrangler([
     'd1', 'execute', settings.databaseName, ...common, '--json', '--command', indexSql,

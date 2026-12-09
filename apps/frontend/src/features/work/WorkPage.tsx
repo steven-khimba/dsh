@@ -31,8 +31,10 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
   const [remove, setRemove] = useState<WorkspaceFile>();
   const lastRefreshAt = useRef(0);
   const wasPanelActive = useRef(panelActive);
+  const busyRef = useRef(busy);
+  useEffect(() => { busyRef.current = busy; }, [busy]);
   useEffect(() => {
-    if (busy || remove) return;
+    if (busyRef.current || remove) return;
     if (document.visibilityState !== 'visible') return;
     lastRefreshAt.current = Date.now();
     const abort = new AbortController();
@@ -43,7 +45,7 @@ export function WorkPage(props: FeatureProps & { readonly filesOnly?: boolean })
           setLoadFailure(errorMessage(error));
         });
     return () => { abort.abort(); };
-  }, [service, revision, busy, remove]);
+  }, [service, revision, remove]);
   useEffect(() => {
     if (!panelActive || busy || remove) return;
     const refresh = () => { if (document.visibilityState === 'visible') setRevision(value => value + 1); };

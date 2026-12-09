@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,8 @@ PX_TO_PT = 72 / 96
 MAX_RENDER_PIXELS = 30_000_000
 EDITORIAL_COVER_LOGO_BASE_WIDTH_PT = 153
 EDITORIAL_LOGO_MAX_WIDTH_PT = 175
+
+logger = logging.getLogger(__name__)
 
 
 class PreviewBudgetError(ValueError):
@@ -127,36 +131,50 @@ def validate_spec(spec: dict[str, Any]) -> None:
     validate_social_overlay(spec)
 
 
-def font_names(path: Path) -> set[str]:
+# Font files are immutable within a job, so name/family/weight parsing is
+# cached by path for the process lifetime (deterministic, never invalidated).
+@cache
+def font_names(path: Path) -> frozenset[str]:
+    font: TTFont | None = None
     try:
         font = TTFont(str(path), lazy=True, recalcBBoxes=False, recalcTimestamp=False)
-        names = {record.toUnicode().strip().lower() for record in font["name"].names if record.nameID in {1, 4, 6}}
-        font.close()
-        return names
-    except Exception:
-        return set()
+        return frozenset(record.toUnicode().strip().lower() for record in font["name"].names if record.nameID in {1, 4, 6})
+    except Exception as error:
+        logger.warning("Could not read font names from %s: %s", path, error)
+        return frozenset()
+    finally:
+        if font is not None:
+            font.close()
 
 
+@cache
 def font_family_name(path: Path) -> str:
+    font: TTFont | None = None
     try:
         font = TTFont(str(path), lazy=True, recalcBBoxes=False, recalcTimestamp=False)
         families = [record.toUnicode().strip() for record in font["name"].names if record.nameID == 1 and record.toUnicode().strip()]
-        font.close()
-        if families:
-            return families[0]
-    except Exception:
+        return families[0] if families else path.stem
+    except Exception as error:
+        logger.warning("Could not read font family from %s: %s", path, error)
         return path.stem
-    return path.stem
+    finally:
+        if font is not None:
+            font.close()
 
 
+@cache
 def font_weight(path: Path) -> int:
+    font: TTFont | None = None
     try:
         font = TTFont(str(path), lazy=True, recalcBBoxes=False, recalcTimestamp=False)
         weight = int(font["OS/2"].usWeightClass) if "OS/2" in font else 400
-        font.close()
         return max(100, min(900, round(weight / 100) * 100))
-    except Exception:
+    except Exception as error:
+        logger.warning("Could not read font weight from %s: %s", path, error)
         return 400
+    finally:
+        if font is not None:
+            font.close()
 
 
 LIBERATION_SANS = [
@@ -225,7 +243,11 @@ class Fonts:
                 # Pillow and ReportLab require an SFNT font. FontTools safely
                 # decompresses WOFF/WOFF2 inside the job-private directory.
                 converted = path.with_name(f".{path.name}.derived.ttf")
-                font = TTFont(str(path), recalcBBoxes=False, recalcTimestamp=False);font.flavor = None;font.save(converted);font.close()
+                font = TTFont(str(path), recalcBBoxes=False, recalcTimestamp=False)
+                try:
+                    font.flavor = None;font.save(converted)
+                finally:
+                    font.close()
                 return converted
             if system := system_font(low,requested_weight):return system
         return None

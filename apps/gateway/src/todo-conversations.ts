@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { readNativeWorkSummary } from './native-conversation-summary.js';
-import { boundedBody } from './security.js';
+import { positiveIntParam, boundedJson } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptReferencesOrInvalid, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
 import { visitTodoRecords, type TodoRecords } from './todo-records.js';
@@ -17,7 +17,7 @@ const response = (body: unknown, status = 200) => Response.json(body, { status, 
 
 const linkedConversationQuery = z.strictObject({
   expectedWorkspaceId: z.string().regex(/^[a-f0-9]{32}$/u),
-  expectedRevision: z.string().regex(/^[1-9]\d{0,15}$/u).transform(Number).pipe(z.number().int().positive()),
+  expectedRevision: positiveIntParam(16),
 });
 
 export function readTodoConversations(request: Request, store: WorkspaceStore, taskId: string, workspaceId: string): Response {
@@ -67,7 +67,7 @@ function liveReservationCount(records: TodoRecords, taskId: string, expectedRevi
  */
 export async function handleTodoConversationReservation(request: Request, store: WorkspaceStore, taskId: string): Promise<Response> {
   let input: z.infer<typeof inputSchema>;
-  try { input = inputSchema.parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4096)))); }
+  try { input = inputSchema.parse(await boundedJson(request, 4096)); }
   catch { return response({ error: { code: 'invalid_request', message: 'Invalid conversation reservation.' } }, 400); }
   return store.todoTransaction(records => {
     const receiptKey = `conversation-receipt:${input.requestId}`;
@@ -103,7 +103,7 @@ export async function handleTodoConversationReservation(request: Request, store:
 /** Release only an exact reservation that has not materialised or linked. */
 export async function handleTodoConversationReservationCancel(request: Request, store: WorkspaceStore, taskId: string): Promise<Response> {
   let input: z.infer<typeof inputSchema>;
-  try { input = inputSchema.parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4096)))); }
+  try { input = inputSchema.parse(await boundedJson(request, 4096)); }
   catch { return response({ error: { code: 'invalid_request', message: 'Invalid conversation reservation.' } }, 400); }
   return store.todoTransaction(records => {
     const key = `conversation-receipt:${input.requestId}`;
@@ -123,7 +123,7 @@ export async function handleTodoConversationReservationCancel(request: Request, 
 /** Associate only a real root session in this private workspace. */
 export async function handleTodoConversationRequest(request: Request, store: WorkspaceStore, taskId: string): Promise<Response> {
   let input: z.infer<typeof inputSchema>;
-  try { input = inputSchema.parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4096)))); }
+  try { input = inputSchema.parse(await boundedJson(request, 4096)); }
   catch { return response({ error: { code: 'invalid_request', message: 'Invalid conversation link.' } }, 400); }
   const session = store.session(input.sessionId);
   if (!session || session.header['origin'] === 'subagent' || session.header['parentSession']) return response({ error: { code: 'session_unavailable', message: 'The private conversation is unavailable.' } }, 404);
@@ -170,7 +170,7 @@ export async function handleTodoConversationRequest(request: Request, store: Wor
 /** Undo only the expected association; never remove or alter its conversation. */
 export async function handleTodoConversationUnlink(request: Request, store: WorkspaceStore, taskId: string, sessionId: string): Promise<Response> {
   let input: { expectedRevision: number; requestId: string };
-  try { input = z.object({ expectedRevision: z.number().int().positive(), requestId: z.uuid() }).strict().parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4096)))); }
+  try { input = z.object({ expectedRevision: z.number().int().positive(), requestId: z.uuid() }).strict().parse(await boundedJson(request, 4096)); }
   catch { return response({ error: { code: 'invalid_request', message: 'Invalid conversation unlink.' } }, 400); }
   return store.todoTransaction(records => {
     const receiptKey = `conversation-unlink:${input.requestId}`;

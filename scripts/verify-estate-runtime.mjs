@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { sleep } from './verify-harness.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -222,7 +223,7 @@ const handleMockRequest = async (request,response) => {
   if (input.prompt?.includes('provider-fail')) { response.writeHead(503,{'content-type':'application/json'}); response.end(JSON.stringify({error:'provider failed'})); return; }
   if (input.prompt?.includes('provider-throttle')) { response.writeHead(429,{'content-type':'application/json'}); response.end(JSON.stringify({error:'provider throttled'})); return; }
   if (input.prompt?.includes('daily-model-limit')) { response.writeHead(422,{'content-type':'application/json'}); response.end(JSON.stringify({error:'Your agency has reached its daily model request limit. Retry after midnight UTC.'})); return; }
-  if (input.prompt?.includes('cancel-this')) await new Promise(resolvePromise=>{setTimeout(resolvePromise,5000);});
+  if (input.prompt?.includes('cancel-this')) await sleep(5000);
   if (input.system?.startsWith('Inspect property photographs')) {
     visionRequests += 1;
     const metadata = JSON.parse(/Images: (\[[^\]]*\])\n/u.exec(String(input.prompt))?.[1] ?? '[]');
@@ -322,7 +323,7 @@ assert(JSON.stringify({sourceExcerpts:sourceBudgetFixture.sources,sourceTruncati
 const runtimePort=Number(process.env.ESTATE_TEST_PORT ?? 19473);
 const runtime=spawn(process.execPath,[resolve('runtime/entry.mjs')],{env:{...fixtureEnvironment(),OFFICE_RUNTIME_MODE:'estate',OFFICE_BRIDGE_PORT:String(runtimePort),ESTATE_MODEL_URL:`http://127.0.0.1:${mockPort}/model`,ESTATE_VOICE_URL:`http://127.0.0.1:${mockPort}/voice/`,ESTATE_BROKER_URL:`http://127.0.0.1:${mockPort}`,ESTATE_VIDEO_PRESET:'ultrafast'},stdio:['ignore','pipe','pipe']});
 let diagnostics=''; runtime.stdout.on('data',chunk=>{diagnostics+=chunk;}); runtime.stderr.on('data',chunk=>{diagnostics+=chunk;});
-async function waitReady(){for(let index=0;index<100;index++){try{if((await fetch(`http://127.0.0.1:${runtimePort}/health`)).ok)return;}catch(_error){/* Runtime may still be starting. */}await new Promise(resolvePromise=>{setTimeout(resolvePromise,50);});}throw new Error(`Estate runtime did not start: ${diagnostics}`);}
+async function waitReady(){for(let index=0;index<100;index++){try{if((await fetch(`http://127.0.0.1:${runtimePort}/health`)).ok)return;}catch(_error){/* Runtime may still be starting. */}await sleep(50);}throw new Error(`Estate runtime did not start: ${diagnostics}`);}
 /** @param {Record<string, unknown>} value @returns {Promise<JobResponse>} */
 async function job(value){try{const response=await fetch(`http://127.0.0.1:${runtimePort}/job`,{method:'POST',headers:{'content-type':'application/json',connection:'close'},body:JSON.stringify(value)});return{status:response.status,value:/** @type {JobValue} */(await response.json())};}catch(error){throw new Error(`Estate runtime request failed: ${error instanceof Error?error.message:String(error)}${diagnostics?`\n${diagnostics}`:''}`,{cause:error});}}
 /** @param {JobResponse} response @returns {{ durations: VideoDuration[], videos: Partial<Record<'30' | '60', PlannedVideo>> }} */
@@ -444,7 +445,7 @@ try {
   const malformedAssistant=await job({jobId:'qualification-assist-bad1',type:'property-assistant',organisationId:'qualification',payload:{message:'malformed-assistant-response',property},assets:[]});
   assert(malformedAssistant.status===422&&malformedAssistant.value.retryable===false&&malformedAssistant.value.error.includes('required schema'),'Malformed assistant output was not rejected permanently');
   const pending=job({jobId:'qualification-cancel-001',type:'property-assistant',organisationId:'qualification',payload:{message:'cancel-this',property},assets:[]});
-  await new Promise(resolvePromise=>{setTimeout(resolvePromise,100);}); await fetch(`http://127.0.0.1:${runtimePort}/v1/jobs/qualification-cancel-001/cancel`,{method:'POST'}); const cancelled=await pending;
+  await sleep(100); await fetch(`http://127.0.0.1:${runtimePort}/v1/jobs/qualification-cancel-001/cancel`,{method:'POST'}); const cancelled=await pending;
   assert(cancelled.status>=499&&cancelled.value.retryable===true,'Cancellation did not interrupt the job');
   const legacyType=await job({jobId:'qualification-legacy-type1',type:'property_assistant',organisationId:'qualification',payload:{message:'legacy'},assets:[]});
   assert(legacyType.status===400&&legacyType.value.retryable===false,'Legacy snake-case runtime job type was still accepted');

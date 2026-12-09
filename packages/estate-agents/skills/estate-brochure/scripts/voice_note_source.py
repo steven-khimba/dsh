@@ -16,6 +16,8 @@ from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate
 
 # Leave space for the title and source notes within the estate text budget.
 MAX_SOURCE_CHARACTERS = 75_000
+MAX_SEGMENTS = 5_000
+MAX_DURATION_SECONDS = 4 * 60 * 60
 
 
 def timestamp(seconds: float) -> str:
@@ -26,6 +28,8 @@ def timestamp(seconds: float) -> str:
 def source_lines(value: object) -> list[tuple[str, str]]:
     if not isinstance(value, dict) or not isinstance(value.get("segments"), list):
         raise ValueError("Supply a transcript JSON object with a segments array.")
+    if len(value["segments"]) > MAX_SEGMENTS:
+        raise ValueError(f"The transcript has more than {MAX_SEGMENTS} segments; split it at segment boundaries.")
     lines = []
     previous_start = -1
     block_start = block_end = 0
@@ -38,6 +42,7 @@ def source_lines(value: object) -> list[tuple[str, str]]:
             type(start) not in (int, float) or type(end) not in (int, float)
             or not math.isfinite(start) or not math.isfinite(end)
             or start < 0 or end < start or start < previous_start
+            or end > MAX_DURATION_SECONDS
         ):
             raise ValueError("Transcript times must be finite seconds in start-time order.")
         previous_start = start
@@ -89,7 +94,8 @@ def main() -> None:
     try:
         lines = source_lines(json.loads(args.transcript.read_text(encoding="utf-8")))
         write_source(Path(args.recording).name, lines, args.out)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, ArithmeticError) as error:
+        # ArithmeticError covers OverflowError from extreme timestamp values.
         parser.exit(1, f"{error}\n")
 
 

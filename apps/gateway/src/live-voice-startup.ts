@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { parseRealtimeVoiceEvent } from './live-voice-realtime.js';
-import { boundedBody } from './security.js';
+import { boundedBody, decodeJsonBytes } from './security.js';
 
 const upstreamError = z.object({ error: z.object({ code: z.string().optional(), type: z.string().optional() }) });
 const providerCodes = new Set([
@@ -40,7 +40,7 @@ export async function rejectedVoiceUpgrade(response: Response): Promise<Error> {
   let code = `http_${response.status}`;
   try {
     const bytes = await boundedBody(response, 8192);
-    const body = upstreamError.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
+    const body = upstreamError.safeParse(decodeJsonBytes(bytes));
     if (body.success) {
       const specific = providerFailureCode(body.data.error.code ?? body.data.error.type);
       if (specific !== 'unknown') code = specific;

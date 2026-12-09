@@ -120,7 +120,13 @@ CREATE TABLE workspace_sessions (
   expires_at INTEGER NOT NULL,
   launch_intent TEXT
 );
+CREATE INDEX workspace_tickets_expiry ON workspace_tickets(expires_at);
+CREATE INDEX workspace_sessions_expiry ON workspace_sessions(expires_at);
 
+-- organisation_id/user_id intentionally carry no FOREIGN KEY: organisations
+-- are soft-deleted (deleted_at) rather than removed, and every access path
+-- re-joins organisations/memberships with deleted_at IS NULL. Adding FKs here
+-- would require table rebuilds on existing databases for no runtime gain.
 CREATE TABLE connections (
   id TEXT PRIMARY KEY,
   organisation_id TEXT NOT NULL,
@@ -136,6 +142,9 @@ CREATE TABLE connections (
   UNIQUE(organisation_id,user_id,provider)
 );
 
+-- No FK by design (see the connections note above); the writer verifies the
+-- organisation exists, and scheduled maintenance prunes counters older than
+-- the reporting retention window.
 CREATE TABLE model_usage (
   organisation_id TEXT NOT NULL,
   day TEXT NOT NULL,
@@ -264,6 +273,8 @@ CREATE TABLE estate_campaign_files (
 CREATE INDEX estate_campaign_files_campaign_lookup
   ON estate_campaign_files(organisation_id,campaign_id,created_at);
 
+-- No FK by design (see the connections note above); rows are a deletion
+-- queue keyed by storage_key and are removed as R2 deletions complete.
 CREATE TABLE estate_storage_deletions (
   storage_key TEXT PRIMARY KEY,
   organisation_id TEXT NOT NULL,
@@ -295,6 +306,9 @@ CREATE TABLE estate_campaign_approvals (
   approved_by TEXT NOT NULL REFERENCES users(id),
   approved_at INTEGER NOT NULL
 );
+CREATE INDEX estate_campaign_approvals_campaign ON estate_campaign_approvals(campaign_id,organisation_id);
+CREATE INDEX invitations_organisation ON invitations(organisation_id);
+CREATE INDEX invitations_expiry ON invitations(expires_at) WHERE redeemed_at IS NULL;
 
 CREATE TABLE estate_jobs (
   id TEXT PRIMARY KEY,
@@ -382,7 +396,7 @@ CREATE INDEX estate_operation_receipts_expiry ON estate_operation_receipts(creat
 CREATE INDEX estate_jobs_target_updated ON estate_jobs(organisation_id,type,target_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS estate_jobs_extraction_revision ON estate_jobs(organisation_id,type,target_id,(CAST(json_extract(snapshot_json,'$.property.revision') AS INTEGER)));
 
-CREATE TABLE IF NOT EXISTS office_drafts (
+CREATE TABLE office_drafts (
   organisation_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
   id TEXT NOT NULL,
@@ -649,7 +663,7 @@ CREATE TABLE eircode_address_cache (
 -- renamed from crm_brochure_* (see db/operations/upgrade-dsh-brochure-table-names.sql);
 -- CRM-owned directory tables such as crm_agencies live in the CRM service
 -- schema, not here. See docs/DATA-OWNERSHIP.md.
-CREATE TABLE IF NOT EXISTS dsh_brochure_reservations (
+CREATE TABLE dsh_brochure_reservations (
   agency_id TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
   idempotency_key TEXT NOT NULL, request_digest TEXT NOT NULL, job_id TEXT NOT NULL UNIQUE,
   status TEXT NOT NULL CHECK(status IN ('queued','running','retry','succeeded','blocked','failed')), attempts INTEGER NOT NULL DEFAULT 0,
@@ -660,20 +674,20 @@ CREATE TABLE IF NOT EXISTS dsh_brochure_reservations (
 );
 CREATE INDEX IF NOT EXISTS dsh_brochure_reservations_job ON dsh_brochure_reservations(agency_id,job_id);
 CREATE INDEX IF NOT EXISTS dsh_brochure_reservations_due ON dsh_brochure_reservations(status,updated_at);
-CREATE TABLE IF NOT EXISTS dsh_brochure_source_assets (
+CREATE TABLE dsh_brochure_source_assets (
   id TEXT PRIMARY KEY, agency_id TEXT NOT NULL, job_id TEXT NOT NULL, filename TEXT NOT NULL, kind TEXT NOT NULL,
   content_type TEXT NOT NULL, storage_key TEXT NOT NULL UNIQUE, bytes INTEGER NOT NULL, digest TEXT NOT NULL, created_at INTEGER NOT NULL,
   FOREIGN KEY(agency_id,job_id) REFERENCES dsh_brochure_reservations(agency_id,job_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS dsh_brochure_source_job ON dsh_brochure_source_assets(agency_id,job_id);
-CREATE TABLE IF NOT EXISTS dsh_brochure_files (
+CREATE TABLE dsh_brochure_files (
   id TEXT PRIMARY KEY, agency_id TEXT NOT NULL, job_id TEXT NOT NULL, kind TEXT NOT NULL, filename TEXT NOT NULL,
   content_type TEXT NOT NULL, storage_key TEXT NOT NULL UNIQUE, bytes INTEGER NOT NULL, digest TEXT NOT NULL, created_at INTEGER NOT NULL,
   UNIQUE(job_id,filename), FOREIGN KEY(agency_id,job_id) REFERENCES dsh_brochure_reservations(agency_id,job_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS dsh_brochure_files_job ON dsh_brochure_files(agency_id,job_id);
 
-CREATE TABLE IF NOT EXISTS dsh_brochure_styles (
+CREATE TABLE dsh_brochure_styles (
   agency_id TEXT PRIMARY KEY REFERENCES organisations(id) ON DELETE CASCADE,
   revision INTEGER NOT NULL CHECK(revision > 0),
   style_json TEXT NOT NULL CHECK(json_valid(style_json))

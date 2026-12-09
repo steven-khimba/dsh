@@ -37,13 +37,15 @@ export function TodoCaptureDialog({ input, identity, client, onClose, onReview, 
   const recovery = useMemo(() => createTodoCreateRecovery({ userId, organisationId, workspaceId }), [userId, organisationId, workspaceId]);
   const initial = useMemo(() => recoveryView(recovery), [recovery]);
   const [view, setView] = useState(initial);
-  const [title, setTitle] = useState(initial.receipt?.payload.title ?? input.title);
+  // The persisted receipt is digest-only; the title comes from this surface's
+  // in-memory input, never from storage.
+  const [title, setTitle] = useState(input.title);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initial.storageError ?? '');
   const submitting = useRef(false);
   const uncertain = view.inspection.state !== 'none' || view.storageError !== undefined;
   const retryable = view.inspection.state === 'retryable' && view.receipt !== undefined && !view.storageError;
-  const sources = view.receipt?.payload.sources ?? (input.source ? [input.source] : []);
+  const sources = input.source ? [input.source] : [];
 
   const refreshRecovery = (fallback?: string, allowSettled = false, staleReceipt?: TodoCreateReceipt) => {
     const next = recoveryView(recovery);
@@ -51,7 +53,6 @@ export function TodoCaptureDialog({ input, identity, client, onClose, onReview, 
     setView(next.inspection.state === 'none' && (uncertain || prior) && !allowSettled
       ? { inspection: { state: 'review', reason: 'invalid' }, ...(prior ? { receipt: prior } : {}) }
       : next);
-    if (next.receipt) setTitle(next.receipt.payload.title);
     if (next.storageError) setError(next.storageError);
     else if (fallback) setError(fallback);
   };
@@ -61,12 +62,12 @@ export function TodoCaptureDialog({ input, identity, client, onClose, onReview, 
     submitting.current = true; setBusy(true); setError('');
     let receipt: TodoCreateReceipt | undefined;
     let definitiveCleared = false;
+    const payload: TodoCreatePayload = { title: title.trim(), ...(input.source ? { sources: [input.source] } : {}) };
     try {
-      const payload: TodoCreatePayload = view.receipt?.payload ?? { title: title.trim(), ...(input.source ? { sources: [input.source] } : {}) };
-      receipt = recovery.reserve(payload, view.receipt?.requestId ?? null);
+      receipt = await recovery.reserve(payload, view.receipt?.requestId ?? null);
       receipt = recovery.beginAttempt(receipt.requestId);
-      setView({ inspection: { state: 'retryable', receipt }, receipt }); setTitle(receipt.payload.title);
-      await todo.create(receipt.payload.title, receipt.payload.sources, receipt.requestId);
+      setView({ inspection: { state: 'retryable', receipt }, receipt }); setTitle(payload.title);
+      await todo.create(payload.title, payload.sources, receipt.requestId);
       recovery.confirm(receipt.requestId);
       onSaved();
     } catch (reason) {
@@ -75,7 +76,7 @@ export function TodoCaptureDialog({ input, identity, client, onClose, onReview, 
       } else if (receipt && reason instanceof OfficeRequestError && reason.status >= 400 && reason.status < 500
         && reason.status !== 408 && reason.status !== 429 && reason.code !== 'todo_uncertain'
         && reason.code !== 'organisation_changed' && reason.code !== 'request_conflict') {
-        todo.discardUncertainCreate(receipt.payload.title, receipt.payload.sources, receipt.requestId);
+        todo.discardUncertainCreate(payload.title, payload.sources, receipt.requestId);
         try { if (receipt.leaseId) { recovery.failDefinitive(receipt.requestId, receipt.leaseId); definitiveCleared = true; } } catch { /* A retained receipt remains safe to review. */ }
       }
       refreshRecovery(reason instanceof Error ? reason.message : 'Could not add this to To-Do.', definitiveCleared, receipt);
@@ -85,7 +86,7 @@ export function TodoCaptureDialog({ input, identity, client, onClose, onReview, 
     if (busy) return;
     try {
       const receipt = view.receipt;
-      if (receipt && !todo.discardUncertainCreate(receipt.payload.title, receipt.payload.sources, receipt.requestId)) {
+      if (receipt && !todo.discardUncertainCreate(title.trim(), input.source ? [input.source] : undefined, receipt.requestId)) {
         setError('The previous attempt is still being sent. Wait before discarding it.'); return;
       }
       if (!recovery.discard(receipt?.requestId)) {

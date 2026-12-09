@@ -14,13 +14,16 @@ enum ProtectedKeyStoreError: Error, Equatable, Sendable {
 final class KeychainProtectedKeyStore: ProtectedKeyStoring, @unchecked Sendable {
   private let service: String
   private let account: String
+  private let keychain: any KeychainItemOperating
 
   init(
     service: String = Bundle.main.bundleIdentifier ?? "ie.reagent.office",
-    account: String
+    account: String,
+    keychain: any KeychainItemOperating = SystemKeychainItemOperating()
   ) {
     self.service = service
     self.account = account
+    self.keychain = keychain
   }
 
   func loadOrCreateKey() throws -> Data {
@@ -38,7 +41,7 @@ final class KeychainProtectedKeyStore: ProtectedKeyStoring, @unchecked Sendable 
     var item = baseQuery
     item[kSecValueData as String] = bytes
     item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    let addStatus = SecItemAdd(item as CFDictionary, nil)
+    let addStatus = keychain.add(item)
     if addStatus == errSecDuplicateItem, let winner = try load() { return winner }
     guard addStatus == errSecSuccess else {
       throw ProtectedKeyStoreError.unexpectedStatus(addStatus)
@@ -50,8 +53,7 @@ final class KeychainProtectedKeyStore: ProtectedKeyStoring, @unchecked Sendable 
     var query = baseQuery
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
-    var item: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    let (status, item) = keychain.copyMatching(query)
     if status == errSecItemNotFound { return nil }
     guard status == errSecSuccess else {
       throw ProtectedKeyStoreError.unexpectedStatus(status)

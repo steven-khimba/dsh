@@ -16,12 +16,12 @@ import {
   type VideoJobStage,
 } from '../../adapters/marketing-client.js';
 import { Dialog } from '../../shared/Dialog.js';
+import { formatBytes } from '../../shared/format.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { isActiveJob, marketingGenerationPrerequisite } from './model.js';
 import './marketing.css';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : 'The social video action failed.';
-const formatBytes = (bytes: number): string => bytes < 1024 * 1024 ? `${String(Math.max(1, Math.round(bytes / 1024)))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 const stageLabel: Readonly<Record<VideoJobStage, string>> = {
   queued: 'Queued', preparing: 'Preparing photographs', planning: 'Planning the video', narration: 'Recording narration',
   rendering: 'Rendering', uploading: 'Uploading outputs', validating: 'Validating', ready: 'Ready',

@@ -61,9 +61,11 @@ export function createTodoComponents(runtime: TodoComponentsRuntime) {
       try {
         const current = recovery.current.inspect();
         if (current.state !== 'none' && current.receipt) {
+          // Receipts persist only a payload digest: the in-memory draft (if any)
+          // is kept for a same-mount retry; after a reload nothing is restored
+          // and the user discards and recreates.
           requestId.current = current.receipt.requestId; firstSentAt.current = current.receipt.firstSentAt;
-          draft.current = current.receipt.payload; uncertainRequest.current = true;
-          setTitle(draft.current.title); setSources(draft.current.sources ?? []); setUncertain(true);
+          uncertainRequest.current = true; setUncertain(true);
         } else if (current.state === 'review') {
           requestId.current = ''; uncertainRequest.current = true; setUncertain(true);
         } else if (uncertainRequest.current) {
@@ -93,7 +95,7 @@ export function createTodoComponents(runtime: TodoComponentsRuntime) {
             const existing = recovery.current.inspect();
             if (existing.state !== 'none' && existing.receipt) {
               requestId.current = existing.receipt.requestId; firstSentAt.current = existing.receipt.firstSentAt;
-              draft.current = existing.receipt.payload; uncertainRequest.current = true;
+              uncertainRequest.current = true;
             } else if (existing.state === 'review') { requestId.current = ''; uncertainRequest.current = true; }
           } catch (reason) {
             requestId.current = ''; uncertainRequest.current = true;
@@ -153,7 +155,7 @@ export function createTodoComponents(runtime: TodoComponentsRuntime) {
       if (open && node && !node.open) node.showModal();
       else if (!open && node?.open) node.close();
     }, [open]);
-    const submit = (event: Event) => {
+    const submit = async (event: Event) => {
       event.preventDefault();
       const current = contextStore.getSnapshot();
       const value = title.trim();
@@ -163,12 +165,11 @@ export function createTodoComponents(runtime: TodoComponentsRuntime) {
       }
       if (!current?.userId || !current.organisationId || !current.workspaceId || scope.current !== todoCaptureScope(current) || !recovery.current) { setError('Choose an organisation before adding a to-do.'); return; }
       let receipt: TodoCreateReceipt;
+      const payload = uncertainRequest.current ? draft.current : { title: value, ...(sources.length ? { sources } : {}) };
       try {
-        const payload = uncertainRequest.current ? draft.current : { title: value, ...(sources.length ? { sources } : {}) };
-        receipt = recovery.current.reserve(payload, uncertainRequest.current ? requestId.current : null);
+        receipt = await recovery.current.reserve(payload, uncertainRequest.current ? requestId.current : null);
         receipt = recovery.current.beginAttempt(receipt.requestId);
-        requestId.current = receipt.requestId; firstSentAt.current = receipt.firstSentAt; draft.current = receipt.payload;
-        setTitle(receipt.payload.title); setSources(receipt.payload.sources ?? []);
+        requestId.current = receipt.requestId; firstSentAt.current = receipt.firstSentAt; draft.current = payload;
       } catch (reason) {
         uncertainRequest.current = true; setUncertain(true);
         synchroniseRecovery(reason instanceof Error ? reason.message : 'The earlier to-do request must be reviewed first.');
@@ -182,7 +183,7 @@ export function createTodoComponents(runtime: TodoComponentsRuntime) {
       fetch('/office-todo/tasks', {
         method: 'POST', credentials: 'same-origin', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
         headers: { 'content-type': 'application/json', 'x-office-organisation': current.organisationId, 'idempotency-key': requestId.current },
-        body: JSON.stringify(receipt.payload),
+        body: JSON.stringify(payload),
       }).then(async response => {
         if (generation.current !== operation) return;
         if (!response.ok) {

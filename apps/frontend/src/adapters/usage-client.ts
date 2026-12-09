@@ -1,3 +1,4 @@
+import { asRecord as record } from '../shared/unknown.js';
 /** Calendar period for the administrator Usage report. */
 export type UsagePeriod = 'day' | 'week' | 'month';
 
@@ -34,10 +35,7 @@ export interface OrganisationUsage {
   readonly dailySeries: readonly DailyUsagePoint[];
 }
 
-type UnknownRecord = Record<string, unknown>;
 
-const record = (value: unknown): UnknownRecord | undefined =>
-  typeof value === 'object' && value !== null && !Array.isArray(value) ? value as UnknownRecord : undefined;
 
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : -1;

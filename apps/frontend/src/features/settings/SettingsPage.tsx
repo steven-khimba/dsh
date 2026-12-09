@@ -151,10 +151,17 @@ function AuditSearch({ settings }: { readonly settings: ReturnType<typeof create
     ...(filters.actor.trim() ? { actor: filters.actor.trim() } : {}), ...(filters.action.trim() ? { action: filters.action.trim() } : {}),
     ...(filters.from ? { from: new Date(filters.from).toISOString() } : {}), ...(filters.to ? { to: new Date(filters.to).toISOString() } : {}),
   });
+  const searchGeneration = useRef(0);
   const search = async (criteria: AuditSearchFilters, before?: AuditCursor) => {
+    const generation = ++searchGeneration.current;
     setLoading(true); setFailure(undefined); setSearched(true);
-    try { const result = await settings.searchAudit(criteria, before); setEvents(current => before ? [...current, ...result.items] : result.items); setNext(result.next); }
-    catch (error) { setFailure(errorMessage(error)); } finally { setLoading(false); }
+    try {
+      const result = await settings.searchAudit(criteria, before);
+      if (generation !== searchGeneration.current) return;
+      setEvents(current => before ? [...current, ...result.items] : result.items); setNext(result.next);
+    }
+    catch (error) { if (generation === searchGeneration.current) setFailure(errorMessage(error)); }
+    finally { if (generation === searchGeneration.current) setLoading(false); }
   };
   return <details className="settings-card settings-details settings-audit"><summary>CRM audit history</summary><p>Search record changes and sensitive CRM actions in this organisation.</p>
     <form onSubmit={event => { event.preventDefault(); const criteria = input(); setApplied(criteria); setEvents([]); setNext(null); consume(search(criteria)); }}>

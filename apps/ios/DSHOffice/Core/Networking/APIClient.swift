@@ -353,6 +353,11 @@ extension APIClient {
 }
 
 extension APIClient {
+  /// JSON responses are capped while streaming (the document-download paths
+  /// keep their own larger per-endpoint limits) so a faulty peer cannot
+  /// exhaust memory with an unbounded body.
+  static let maximumJSONResponseBytes = 8 * 1024 * 1024
+
   private func send<Response: Decodable & Sendable>(
     path: String,
     percentEncodedPath: String? = nil,
@@ -363,7 +368,8 @@ extension APIClient {
     organisationId: String?,
     expectedResponseOrganisationId: String? = nil,
     idempotencyKey: String? = nil,
-    includesConversationActivity: Bool = false
+    includesConversationActivity: Bool = false,
+    maximumResponseBytes: Int = APIClient.maximumJSONResponseBytes
   ) async throws -> Response {
     var request = try makeRequest(
       path: path,
@@ -378,7 +384,12 @@ extension APIClient {
     if includesConversationActivity {
       request.setValue("1", forHTTPHeaderField: "X-Reagent-Activity")
     }
-    let (data, response) = try await transport.data(for: request)
+    let (data, response): (Data, HTTPURLResponse)
+    do {
+      (data, response) = try await transport.data(for: request, maximumBytes: maximumResponseBytes)
+    } catch is HTTPResponseSizeError {
+      throw APIClientError.invalidResponseBody
+    }
     try validateOrigin(of: response, matches: request)
     try validateStatus(of: response, data: data)
     try validateOrganisation(

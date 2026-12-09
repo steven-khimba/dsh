@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type SubmitEvent } from 'react';
 import type { EmailAccount, EmailFolder, EmailMailboxPage, EmailMessage, EmailMoveResult, EmailTrashPreview, EmailUid } from '../../adapters/email-client.js';
 import { ConfirmDialog } from '../../shared/Dialog.js';
+import { downloadBlob } from '../../shared/download.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import type { EmailController } from './controller.js';
 import type { FeatureProps } from '../../contracts/application.js';
@@ -126,9 +127,7 @@ export function MailboxView(props: { readonly controller: EmailController; reado
   const download = async (index: number, filename: string) => {
     if (selected === undefined) return;
     const blob = await props.controller.downloadAttachment(account, folder, selected, index);
-    const url = URL.createObjectURL(blob), link = document.createElement('a');
-    link.href = url; link.download = filename; document.body.append(link); link.click(); link.remove();
-    setTimeout(() => { URL.revokeObjectURL(url); }, 1000);
+    downloadBlob(filename, blob);
   };
   const requestTrash = async () => {
     if (!selection?.messages.length) return;

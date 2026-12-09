@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
+import { isDirectExecution } from './guard-filesystem.mjs';
 import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 // CVE-2026-112366 has no upstream release. Keep the original package versions
 // in the lockfile and literalise only the parser's repeating extglob groups.
@@ -94,7 +95,7 @@ export async function checkPicomatch({ root = repository, verify = true, omitDev
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isDirectExecution(import.meta.url)) {
   if (process.argv.length > 3 || ![undefined, '--verify'].includes(process.argv[2])) {
     throw new Error('Usage: node scripts/patch-picomatch.mjs [--verify]');
   }

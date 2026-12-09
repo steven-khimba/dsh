@@ -1,3 +1,4 @@
+import { gatewayIdentifierPattern } from './security.js';
 export type PropertyWorkTargetKind = 'property' | 'instruction' | 'task' | 'activity' | 'enquiry' | 'viewing'
   | 'offer' | 'sale_transaction' | 'letting_transaction' | 'document';
 
@@ -18,7 +19,7 @@ export type CrmRuntimeScopeDecision =
   | { kind: 'authorise'; input: PropertyWorkAuthorisation }
   | { kind: 'deny'; message: string };
 
-const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
+const identifier = gatewayIdentifierPattern(128);
 const targetKinds = new Set<PropertyWorkTargetKind>([
   'property', 'instruction', 'task', 'activity', 'enquiry', 'viewing', 'offer', 'sale_transaction', 'letting_transaction', 'document',
 ]);

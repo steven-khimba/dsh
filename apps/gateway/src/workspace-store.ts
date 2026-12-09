@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { gatewayIdentifier, now } from './security.js';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import { encodeWorkspaceEvents, ensureSqliteIndexes, ensureWorkspaceEventIndexes, insertWorkspaceEvents, MAX_WORKSPACE_EVENT_BYTES } from './workspace-event-storage.js';
 import { isVoiceTranscriptHeader, readVoiceHistoryMetadata, voiceTranscriptRuntimeEvent, workspaceSessionSnapshot } from './workspace-voice-history-metadata.js';
@@ -68,9 +69,8 @@ interface StoredPromptReceipt extends Record<string, SqlStorageValue> {
   session_id: string; request_id: string; fingerprint: string; owner: string; state: 'pending' | 'complete';
   status: number | null; response: string | null; content_type: string | null; claimed_at: number | null;
 }
-const promptReceiptBytes = (value: StoredPromptReceipt): number => utf8Bytes(value.session_id) + utf8Bytes(value.request_id)
-  + utf8Bytes(value.fingerprint) + utf8Bytes(value.owner) + utf8Bytes(value.state) + utf8Bytes(value.response) + utf8Bytes(value.content_type);
-const propertyIdentifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+const promptReceiptBytes = (value: StoredPromptReceipt): number => utf8Bytes(value.session_id) + utf8Bytes(value.request_id) + utf8Bytes(value.fingerprint) + utf8Bytes(value.owner) + utf8Bytes(value.state) + utf8Bytes(value.response) + utf8Bytes(value.content_type);
+const propertyIdentifier = gatewayIdentifier(128);
 const propertyBindingInput = z.object({
   sessionId: identifier,
   propertyId: propertyIdentifier,
@@ -807,7 +807,7 @@ export class WorkspaceStore {
           session_id: value.sessionId, request_id: value.requestId, fingerprint: value.fingerprint,
           owner: value.owner, state: 'pending', status: null, response: null, content_type: null, claimed_at: null,
         }));
-        this.db.sql.exec("INSERT INTO office_prompt_receipts(session_id,request_id,fingerprint,owner,state,claimed_at) VALUES(?,?,?,?,'pending',?)", value.sessionId, value.requestId, value.fingerprint, value.owner, Math.floor(Date.now() / 1000));
+        this.db.sql.exec("INSERT INTO office_prompt_receipts(session_id,request_id,fingerprint,owner,state,claimed_at) VALUES(?,?,?,?,'pending',?)", value.sessionId, value.requestId, value.fingerprint, value.owner, now());
         return { state: 'claimed' as const };
       }
       if (existing.fingerprint !== value.fingerprint) return { state: 'conflict' as const };
@@ -832,7 +832,7 @@ export class WorkspaceStore {
         // a restarted runtime may reclaim its own settled attempt. The
         // claimed_at stamp is retained for observability.
         this.reserveMetadata(utf8Bytes(value.owner) - utf8Bytes(existing.owner));
-        this.db.sql.exec('UPDATE office_prompt_receipts SET owner=?,claimed_at=? WHERE session_id=? AND request_id=?', value.owner, Math.floor(Date.now() / 1000), value.sessionId, value.requestId);
+        this.db.sql.exec('UPDATE office_prompt_receipts SET owner=?,claimed_at=? WHERE session_id=? AND request_id=?', value.owner, now(), value.sessionId, value.requestId);
       }
       return { state: 'claimed' as const };
     });

@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { registerObject, registerText, type PropertyRegisterClient, type RegisterRecord } from "../../adapters/property-register-client.js";
+import { sha256Hex } from "../../shared/crypto.js";
 import { formText, Status } from "./internal.js";
 import { useRegisterMutation } from "./register-controls.js";
 
@@ -44,9 +45,8 @@ export function LandlordStatementAccess({ operation, tenancy, document, statemen
           token: Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join(""),
         };
         draft.current = identity;
-        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity.token)));
         return { siteId, recipientEmail: email, invitationId: identity.invitationId,
-          invitationDigest: Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join(""),
+          invitationDigest: await sha256Hex(identity.token),
           scope: { documentId, documentVersion, documentDigest, tenancyId: tenancy.id, tenancyRevision: tenancy.revision, matterId, landlordPartyId },
         };
       }, result => {

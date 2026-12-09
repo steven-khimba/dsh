@@ -96,7 +96,7 @@ describe('valuation learning runtime tools', () => {
     const request = vi.fn(async (_path: string, _options: unknown): Promise<any> => ({ revision: 2, memory: {} }));
     const userQuestions = { ask: vi.fn() } as any;
     const tools = estateValuationTools(userQuestions, request);
-    expect(tools.map(tool => tool.name)).toEqual(['estate_valuation_property_search', 'estate_valuation_learning', 'estate_valuation_feedback', 'estate_valuation_outcome', 'estate_valuation_control', 'estate_valuation_check_price_register', 'estate_valuation_search_price_register', 'lookup_eircode']);
+    expect(tools.map(tool => tool.name)).toEqual(['estate_valuation_property_search', 'estate_valuation_learning', 'estate_valuation_feedback', 'estate_valuation_outcome', 'estate_valuation_control', 'estate_valuation_confirm_final', 'estate_valuation_check_price_register', 'estate_valuation_search_price_register', 'lookup_eircode']);
     await tools[1]!.execute({}, exec);
     const input = { operationId: 'feedback-0001', expectedRevision: 2, reportId: 'report-0001', propertyType: 'commercial', section: 'presentation', category: 'presentation', summary: 'Prefer smaller photo captions.', explicitReview: true };
     await tools[2]!.execute({ input }, exec);
@@ -154,6 +154,47 @@ describe('valuation learning runtime tools', () => {
       await expect(search!.execute({ query: 'W91 Y04D' }, exec)).resolves.toMatchObject({ outcome: 'no_matches', offFileSupported: true });
     }
     expect(request).toHaveBeenCalledTimes(5);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('requires picker confirmation for a mid-address Eircode mention outside voice', async () => {
+    const mention = { id: 'p9', address: 'Near W91 Y04D depot, 5 Other Road', revision: 1, sourceRevision: 1 };
+    const request = vi.fn<NonNullable<Parameters<typeof estateValuationTools>[1]>>()
+      .mockResolvedValueOnce({ candidates: [mention] })
+      .mockResolvedValueOnce({ source: 'crm', property: mention });
+    const ask = vi.fn(async () => ({ answers: [{ id: 'valuation_property', selected: ['Near W91 Y04D depot, 5 Other Road'] }] }));
+    const [search] = estateValuationTools({ ask } as any, request);
+    await expect(search!.execute({ query: 'W91 Y04D' }, exec)).resolves.toMatchObject({
+      outcome: 'selected', provenance: { selection: 'native_property_picker' },
+    });
+    expect(ask).toHaveBeenCalledOnce();
+  });
+
+  it('never auto-binds a mid-address Eircode mention in voice', async () => {
+    const mention = { id: 'p9', address: 'Near W91 Y04D depot, 5 Other Road', revision: 1, sourceRevision: 1 };
+    const request = vi.fn<NonNullable<Parameters<typeof estateValuationTools>[1]>>()
+      .mockResolvedValueOnce({ candidates: [mention] });
+    const ask = vi.fn();
+    const tool = estateValuationTools({ ask }, request).find(item => item.name === 'estate_valuation_property_search')!;
+    const voiceExec = { ...exec, agent: { session: { id: 'voice-223e4567-e89b-42d3-a456-426614174000' } } };
+    await expect(tool.execute({ query: 'W91 Y04D' }, voiceExec)).resolves.toMatchObject({
+      outcome: 'unavailable', reason: 'eircode_match_requires_confirmation', retrySearch: true,
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('auto-selects on a structured Eircode field even when the address has none', async () => {
+    const property = { id: 'p7', address: '5 Other Road', eircode: 'W91 Y04D', revision: 2, sourceRevision: 2 };
+    const request = vi.fn<NonNullable<Parameters<typeof estateValuationTools>[1]>>()
+      .mockResolvedValueOnce({ candidates: [property] })
+      .mockResolvedValueOnce({ source: 'crm', property });
+    const ask = vi.fn();
+    const tool = estateValuationTools({ ask }, request).find(item => item.name === 'estate_valuation_property_search')!;
+    const voiceExec = { ...exec, agent: { session: { id: 'voice-223e4567-e89b-42d3-a456-426614174000' } } };
+    await expect(tool.execute({ query: 'w91y04d' }, voiceExec)).resolves.toMatchObject({
+      outcome: 'selected', provenance: { selection: 'exact_eircode' },
+    });
     expect(ask).not.toHaveBeenCalled();
   });
 

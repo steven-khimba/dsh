@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
  * @param {import('playwright').Locator} composer
  * @param {readonly { method: string; path: string }[]} browserRequests
  */
-export async function verifyDocumentPreviewQuotes(page, composer, browserRequests) {
+async function verifyDocumentPreviewQuotes(page, composer, browserRequests) {
   const previewFilename = 'document-quote-proof.docx';
   const previewRoute = '**/api/document-previews';
   const imageRoute = '**/document-quote-proof.png';

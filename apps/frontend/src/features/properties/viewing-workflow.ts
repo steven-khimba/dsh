@@ -7,7 +7,7 @@ import type {
 
 const DUBLIN_TIME_ZONE = "Europe/Dublin";
 const WALL_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/u;
-const dublinFormatter = new Intl.DateTimeFormat("en-GB", {
+const dublinFormatter = new Intl.DateTimeFormat("en-IE", {
   timeZone: DUBLIN_TIME_ZONE,
   year: "numeric",
   month: "2-digit",

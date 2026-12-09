@@ -537,8 +537,7 @@ test('organisation transition leaves the old panel and reopens settings in the s
   // Exercise the handler even if a script bypasses the inert interaction lock.
   await settingsPage.evaluate(element => { element.removeAttribute('inert'); });
   await page.getByRole('button', { name: 'Save brochure style', includeHidden: true }).evaluate(element => { (element as HTMLButtonElement).click(); });
-  await page.waitForTimeout(100);
-  expect(brochureWrites).toEqual([]);
+  await expect.poll(() => brochureWrites).toEqual([]);
 
   releaseProfile?.();
   await expect(page).toHaveURL(/\/workspace-org-b$/u);

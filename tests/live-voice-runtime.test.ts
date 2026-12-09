@@ -20,7 +20,7 @@ describe('temporary live voice persistence', () => {
   it('registers the exact volatile namespace with the native session-log exclusion', () => {
     const source = readFileSync('packages/hosted-office/src/index.ts', 'utf8');
     expect(source).toContain('sessionLogDeepSeek.registerExclusion');
-    expect(source).toContain('isReservedVolatileIdentity(sessionId)');
+    expect(source).toContain('voiceWorkToolAllowed(session.id');
     expect(source).toContain('await withinDeadline(liveVoice.runtime.quiesce(), signal)');
     expect(source).toContain('liveVoice.runtime.resume()');
   });

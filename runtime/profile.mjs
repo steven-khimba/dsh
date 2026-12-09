@@ -2,13 +2,14 @@ import { mkdir, writeFile, symlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { stringify } from 'yaml';
 import { officePersona } from './persona.mjs';
+import { harnessVersion } from './upstream-version.mjs';
 
 /** @param {string} home @param {string} root @param {string} gateway */
 export async function prepareProfile(home, root, gateway) {
   const profile = resolve(home, 'profiles/hosted-office'); await mkdir(profile, { recursive: true });
   const manifest = { name: 'dsh-office-profile', private: true, version: '0.1.0', type: 'module',
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } },
-    dependencies: { '@deepseek-ai/dsh-base': '0.2.3-alpha.4', '@deepseek-ai/dsh-web-app': '0.2.3-alpha.4', '@dsh-office/hosted-office': '0.1.0', '@dsh-office/estate-agents': '0.1.0', '@khimba/dsh-crm-tools': '0.1.0' } };
+    dependencies: { '@deepseek-ai/dsh-base': harnessVersion, '@deepseek-ai/dsh-web-app': harnessVersion, '@dsh-office/hosted-office': '0.1.0', '@dsh-office/estate-agents': '0.1.0', '@khimba/dsh-crm-tools': '0.1.0' } };
   await writeFile(resolve(profile, 'package.json'), JSON.stringify(manifest, null, 2));
   await writeFile(resolve(profile, 'cordis.yml'), '[]\n');
   try { await symlink(resolve(root, 'node_modules'), resolve(profile, 'node_modules'), 'dir'); } catch (e) { if (!(e instanceof Error) || !('code' in e) || e.code !== 'EEXIST') throw e; }

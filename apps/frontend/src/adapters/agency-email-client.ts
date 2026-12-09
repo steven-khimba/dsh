@@ -1,4 +1,5 @@
 import { parseAgencyEmailAddress, type AgencyEmailAddress } from './agency-email-address.js';
+import { asRecord as record } from '../shared/unknown.js';
 
 export type { AgencyEmailAddress } from './agency-email-address.js';
 
@@ -21,16 +22,19 @@ export interface SharedMailboxDetail extends SharedMailboxMessage {
   readonly text?: string;
 }
 
-type UnknownRecord = Record<string, unknown>;
 
-const record = (value: unknown): UnknownRecord | undefined =>
-  typeof value === 'object' && value !== null && !Array.isArray(value) ? value as UnknownRecord : undefined;
 
-async function responseJSON(response: Response): Promise<unknown> {
+async function responseJSON(response: Response, organisationId?: string): Promise<unknown> {
   const value: unknown = await response.json().then((result: unknown) => result).catch(() => undefined);
   if (!response.ok) {
     const message = record(value)?.['message'];
     throw new Error(typeof message === 'string' && message.length > 0 ? message : 'Email could not be loaded.');
+  }
+  // The gateway validates the request organisation server-side; when a
+  // response echoes one, it must match the organisation this client serves.
+  const echoedOrganisation = response.headers.get('x-office-organisation');
+  if (organisationId !== undefined && echoedOrganisation !== null && echoedOrganisation !== organisationId) {
+    throw new Error('The agency email response belongs to a different organisation.');
   }
   return value;
 }
@@ -62,7 +66,7 @@ export async function loadAgencyEmailAddresses(organisationId: string, signal?: 
   const response = await fetch('/api/agency-email-addresses', {
     credentials: 'same-origin', headers: requestHeaders(organisationId), ...(signal ? { signal } : {}),
   });
-  const value = record(await responseJSON(response));
+  const value = record(await responseJSON(response, organisationId));
   if (!value || value['organisationId'] !== organisationId || !Array.isArray(value['addresses'])) {
     throw new Error('The agency email addresses belong to a different organisation.');
   }
@@ -76,7 +80,7 @@ export async function loadAgencyEmailAddresses(organisationId: string, signal?: 
 export function createSharedMailboxClient(organisationId: string) {
   const get = async (path: string, signal?: AbortSignal): Promise<unknown> => {
     const response = await fetch(path, { credentials: 'same-origin', headers: requestHeaders(organisationId), ...(signal ? { signal } : {}) });
-    return responseJSON(response);
+    return responseJSON(response, organisationId);
   };
   return {
     async list(mailboxId: string, cursor?: string, signal?: AbortSignal): Promise<SharedMailboxPage> {

@@ -15,13 +15,16 @@ enum NativeSessionStoreError: Error, Equatable, Sendable {
 final class KeychainNativeSessionStore: NativeSessionStoring, @unchecked Sendable {
   private let service: String
   private let account: String
+  private let keychain: any KeychainItemOperating
 
   init(
     service: String = Bundle.main.bundleIdentifier ?? "ie.reagent.office",
-    account: String = "native-device-session"
+    account: String = "native-device-session",
+    keychain: any KeychainItemOperating = SystemKeychainItemOperating()
   ) {
     self.service = service
     self.account = account
+    self.keychain = keychain
   }
 
   func load() throws -> NativeSession? {
@@ -29,8 +32,7 @@ final class KeychainNativeSessionStore: NativeSessionStoring, @unchecked Sendabl
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
 
-    var item: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    let (status, item) = keychain.copyMatching(query)
     switch status {
     case errSecSuccess:
       guard let data = item as? Data,
@@ -51,7 +53,7 @@ final class KeychainNativeSessionStore: NativeSessionStoring, @unchecked Sendabl
       kSecValueData as String: data,
       kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
     ]
-    let updateStatus = SecItemUpdate(baseQuery as CFDictionary, attributes as CFDictionary)
+    let updateStatus = keychain.update(baseQuery, attributes)
     if updateStatus == errSecSuccess { return }
     guard updateStatus == errSecItemNotFound else {
       throw NativeSessionStoreError.unexpectedStatus(updateStatus)
@@ -59,14 +61,23 @@ final class KeychainNativeSessionStore: NativeSessionStoring, @unchecked Sendabl
 
     var item = baseQuery
     attributes.forEach { item[$0.key] = $0.value }
-    let addStatus = SecItemAdd(item as CFDictionary, nil)
+    let addStatus = keychain.add(item)
+    if addStatus == errSecDuplicateItem {
+      // A concurrent writer stored an item between update and add; update it
+      // in place so this save still wins with the session just produced.
+      let retryStatus = keychain.update(baseQuery, attributes)
+      guard retryStatus == errSecSuccess else {
+        throw NativeSessionStoreError.unexpectedStatus(retryStatus)
+      }
+      return
+    }
     guard addStatus == errSecSuccess else {
       throw NativeSessionStoreError.unexpectedStatus(addStatus)
     }
   }
 
   func delete() throws {
-    let status = SecItemDelete(baseQuery as CFDictionary)
+    let status = keychain.delete(baseQuery)
     guard status == errSecSuccess || status == errSecItemNotFound else {
       throw NativeSessionStoreError.unexpectedStatus(status)
     }

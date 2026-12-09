@@ -6,6 +6,7 @@ import {
   TODO_CREATE_RETRY_WINDOW_MS,
   type TodoCreateStorage,
 } from '../apps/frontend/src/adapters/todo-create-recovery.js';
+import { sha256Hex } from '../apps/frontend/src/shared/crypto.js';
 
 class MemoryStorage implements TodoCreateStorage {
   readonly values = new Map<string, string>();
@@ -20,36 +21,59 @@ const identity = { userId: 'user-one', organisationId: 'org-one', workspaceId: '
 const id = '11111111-1111-4111-8111-111111111111';
 
 describe('durable To-Do create recovery', () => {
-  it('restores the exact payload and request identity after reload', () => {
+  it('restores the digest and request identity after reload without storing the payload', async () => {
     const storage = new MemoryStorage();
     let now = 1_000;
     const first = createTodoCreateRecovery(identity, { storage, now: () => now, randomUUID: () => id });
-    const receipt = first.reserve({ title: 'Call vendor', sources: [{ type: 'property', id: 'property-1' }] }, null);
+    const payload = { title: 'Call vendor', sources: [{ type: 'property', id: 'property-1' }] } as const;
+    const receipt = await first.reserve(payload, null);
     first.beginAttempt(receipt.requestId);
     now += TODO_CREATE_ATTEMPT_LEASE_MS;
     const restored = createTodoCreateRecovery(identity, { storage, now: () => now }).inspect();
-    expect(restored).toMatchObject({ state: 'retryable', receipt: { requestId: id, payload: { title: 'Call vendor', sources: [{ type: 'property', id: 'property-1' }] } } });
+    const digest = await sha256Hex(JSON.stringify(payload));
+    expect(restored).toMatchObject({ state: 'retryable', receipt: { requestId: id, payloadDigest: digest } });
+    const stored = [...storage.values.values()].join('\n');
+    expect(stored).not.toContain('Call vendor');
+    expect(stored).not.toContain('property-1');
+    expect(stored).not.toContain('"payload"');
   });
 
-  it('isolates records by user, organisation and workspace', () => {
+  it('fails closed to review for legacy v1 receipts that stored the payload', async () => {
     const storage = new MemoryStorage();
-    createTodoCreateRecovery(identity, { storage, now: () => 1_000, randomUUID: () => id }).reserve({ title: 'Private' }, null);
+    const recovery = createTodoCreateRecovery(identity, { storage, now: () => 1_000, randomUUID: () => id });
+    await recovery.reserve({ title: 'Call vendor' }, null);
+    const key = [...storage.values.keys()][0]!;
+    const legacy = {
+      version: 1,
+      identity,
+      requestId: id,
+      payload: { title: 'Call vendor' },
+      firstSentAt: 1_000,
+      observedAt: 1_000,
+    };
+    storage.setItem(key, JSON.stringify(legacy));
+    expect(recovery.inspect()).toEqual({ state: 'review', reason: 'invalid' });
+  });
+
+  it('isolates records by user, organisation and workspace', async () => {
+    const storage = new MemoryStorage();
+    await createTodoCreateRecovery(identity, { storage, now: () => 1_000, randomUUID: () => id }).reserve({ title: 'Private' }, null);
     expect(createTodoCreateRecovery({ ...identity, userId: 'user-two' }, { storage }).inspect()).toEqual({ state: 'none' });
     expect(createTodoCreateRecovery({ ...identity, organisationId: 'org-two' }, { storage }).inspect()).toEqual({ state: 'none' });
     expect(createTodoCreateRecovery({ ...identity, workspaceId: 'workspace-two' }, { storage }).inspect()).toEqual({ state: 'none' });
   });
 
-  it('fails closed before dispatch when storage cannot save', () => {
+  it('fails closed before dispatch when storage cannot save', async () => {
     const storage: TodoCreateStorage = { getItem: () => null, setItem: () => { throw new Error('quota'); }, removeItem: () => undefined };
     const recovery = createTodoCreateRecovery(identity, { storage, now: () => 1_000, randomUUID: () => id });
-    expect(() => recovery.reserve({ title: 'Never sent' }, null)).toThrow(TodoCreateRecoveryError);
+    await expect(recovery.reserve({ title: 'Never sent' }, null)).rejects.toThrow(TodoCreateRecoveryError);
   });
 
-  it('uses a safety margin and rejects clock rollback', () => {
+  it('uses a safety margin and rejects clock rollback', async () => {
     const storage = new MemoryStorage();
     let now = 1_000;
     const recovery = createTodoCreateRecovery(identity, { storage, now: () => now, randomUUID: () => id });
-    recovery.reserve({ title: 'Age safely' }, null);
+    await recovery.reserve({ title: 'Age safely' }, null);
     now += 20 * 24 * 60 * 60 * 1000;
     expect(recovery.inspect().state).toBe('retryable');
     now = 1_000 + 19 * 24 * 60 * 60 * 1000;
@@ -62,30 +86,38 @@ describe('durable To-Do create recovery', () => {
     expect(recovery.inspect()).toMatchObject({ state: 'review', reason: 'expired' });
   });
 
-  it('does not mint a replacement request from a stale mounted surface', () => {
+  it('does not mint a replacement request from a stale mounted surface', async () => {
     const storage = new MemoryStorage();
     const now = 1_000;
     const a = createTodoCreateRecovery(identity, { storage, now: () => now, randomUUID: () => id });
-    const receipt = a.reserve({ title: 'Exactly once' }, null);
+    const receipt = await a.reserve({ title: 'Exactly once' }, null);
     const b = createTodoCreateRecovery(identity, { storage, now: () => now });
     b.confirm(receipt.requestId);
-    expect(() => a.reserve(receipt.payload, receipt.requestId)).toThrow(/completed or discarded/u);
+    await expect(a.reserve({ title: 'Exactly once' }, receipt.requestId)).rejects.toThrow(/completed or discarded/u);
     expect(storage.length).toBe(0);
   });
 
-  it('does not let a stale empty surface adopt an existing same-payload receipt', () => {
+  it('does not let a stale empty surface adopt an existing same-payload receipt', async () => {
     const storage = new MemoryStorage();
     const stale = createTodoCreateRecovery(identity, { storage, now: () => 1_000, randomUUID: () => id });
     expect(stale.inspect()).toEqual({ state: 'none' });
-    createTodoCreateRecovery(identity, { storage, now: () => 1_000, randomUUID: () => id }).reserve({ title: 'Same words' }, null);
-    expect(() => stale.reserve({ title: 'Same words' }, null)).toThrow(/changed in another view/u);
+    await createTodoCreateRecovery(identity, { storage, now: () => 1_000, randomUUID: () => id }).reserve({ title: 'Same words' }, null);
+    await expect(stale.reserve({ title: 'Same words' }, null)).rejects.toThrow(/changed in another view/u);
   });
 
-  it('holds a cross-surface attempt lease until the bounded transport settles', () => {
+  it('rejects a different payload for the same request identity', async () => {
+    const storage = new MemoryStorage();
+    const recovery = createTodoCreateRecovery(identity, { storage, now: () => 1_000, randomUUID: () => id });
+    const receipt = await recovery.reserve({ title: 'Original' }, null);
+    await expect(recovery.reserve({ title: 'Changed' }, receipt.requestId)).rejects.toThrow(TodoCreateRecoveryError);
+    await expect(recovery.reserve({ title: 'Original' }, receipt.requestId)).resolves.toMatchObject({ requestId: receipt.requestId });
+  });
+
+  it('holds a cross-surface attempt lease until the bounded transport settles', async () => {
     const storage = new MemoryStorage();
     let now = 1_000;
     const a = createTodoCreateRecovery(identity, { storage, now: () => now, randomUUID: () => id });
-    const receipt = a.reserve({ title: 'Still sending' }, null);
+    const receipt = await a.reserve({ title: 'Still sending' }, null);
     a.beginAttempt(receipt.requestId);
     const b = createTodoCreateRecovery(identity, { storage, now: () => now });
     expect(b.discard(receipt.requestId)).toBe(false);
@@ -94,10 +126,10 @@ describe('durable To-Do create recovery', () => {
     expect(b.discard(receipt.requestId)).toBe(true);
   });
 
-  it('lets only the exact leased attempt clear a proven definitive failure', () => {
+  it('lets only the exact leased attempt clear a proven definitive failure', async () => {
     const storage = new MemoryStorage();
     const recovery = createTodoCreateRecovery(identity, { storage, now: () => 1_000, randomUUID: () => id });
-    const leased = recovery.beginAttempt(recovery.reserve({ title: 'Rejected safely' }, null).requestId);
+    const leased = recovery.beginAttempt((await recovery.reserve({ title: 'Rejected safely' }, null)).requestId);
     expect(recovery.discard(leased.requestId)).toBe(false);
     recovery.failDefinitive(leased.requestId, leased.leaseId!);
     expect(storage.length).toBe(0);

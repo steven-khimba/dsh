@@ -1,7 +1,25 @@
 import { HTTPException } from 'hono/http-exception';
+import { z } from 'zod';
 import { parseEncryptionKeyRing } from '../../../shared/encryption-keys.mjs';
 
 export const now = () => Math.floor(Date.now() / 1000);
+/** Bare identifier pattern (use `gatewayIdentifier` for zod fields). */
+export function gatewayIdentifierPattern(maxLength = 128): RegExp {
+  return new RegExp(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,${maxLength - 1}}$`, 'u');
+}
+/** Shared identifier schema; the ceiling is explicit per surface, never unbounded. */
+export function gatewayIdentifier(maxLength = 128, minLength = 1): z.ZodString {
+  return z.string().min(minLength).max(maxLength).regex(gatewayIdentifierPattern(maxLength));
+}
+/** 43-character base64url tokens (randomToken output) and their Bearer form. */
+export const token43Pattern = /^[A-Za-z0-9_-]{43}$/u;
+export const token43Schema = z.string().regex(token43Pattern);
+export const bearerToken43Pattern = /^Bearer ([A-Za-z0-9_-]{43})$/iu;
+/** Positive-integer query/path parameter with a per-surface digit cap. */
+export function positiveIntParam(maxDigits: number) {
+  return z.string().regex(new RegExp(`^[1-9]\\d{0,${maxDigits - 1}}$`, 'u'))
+    .transform(Number).pipe(z.number().int().positive());
+}
 export const randomToken = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 export function base64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
@@ -32,6 +50,52 @@ export function privateFileResponse(body: ReadableStream, file: { content_type: 
 }
 export async function hash(value: string): Promise<string> {
   return base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))));
+}
+/** Constant-time secret comparison over SHA-256 digests (never `===` on secrets). */
+export async function secretEquals(given: string, expected: string): Promise<boolean> {
+  const [actual, wanted] = await Promise.all([hash(given), hash(expected)]);
+  let difference = 0;
+  for (let index = 0; index < wanted.length; index += 1) {
+    difference |= actual.charCodeAt(index) ^ wanted.charCodeAt(index);
+  }
+  return difference === 0;
+}
+/**
+ * Locale-independent canonical form for digesting: object keys are sorted by
+ * code unit (`<`/`>`), never `localeCompare`, whose ordering depends on the
+ * runtime locale and would make digests differ between environments.
+ */
+export function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, item]) => [key, canonicalJson(item)]),
+    );
+  }
+  return value;
+}
+export function canonicalJsonString(value: unknown): string {
+  return JSON.stringify(canonicalJson(value));
+}
+/**
+ * Non-throwing exact-bytes verification: length plus SHA-256 hex digest.
+ * Callers keep their own error mapping (503 Response, HTTPException, job
+ * failure). Dual-format (hex/base64url) digest checks stay local to CRM
+ * boundary code that must accept both encodings.
+ */
+export async function verifyBlob(bytes: Uint8Array, expectedBytes: number, expectedDigestHex: string): Promise<boolean> {
+  return bytes.length === expectedBytes && await sha256Hex(bytes) === expectedDigestHex;
+}
+
+/** JSON response with no-store caching (shared routes). */
+export function jsonNoStore(body: unknown, status = 200): Response {
+  return Response.json(body, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+}
+/** JSON response for authenticated, per-user payloads (shared routes). */
+export function jsonPrivate(body: unknown, status = 200): Response {
+  return Response.json(body, { status, headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 }
 export function parseKeys(value: string): Record<string, string> {
   return parseEncryptionKeyRing(value);
@@ -103,6 +167,11 @@ export async function boundedBody(response: Response | Request, maximum: number)
   const result = new Uint8Array(size); let offset = 0;
   for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; }
   return result;
+}
+
+/** Strictly decode + parse JSON from already-bounded bytes. */
+export function decodeJsonBytes(bytes: Uint8Array): unknown {
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)) as unknown;
 }
 
 /** Read a JSON request only after enforcing its actual streamed byte length. */

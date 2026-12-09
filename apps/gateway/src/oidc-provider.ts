@@ -11,13 +11,14 @@ import { importJWK, SignJWT, type JWK } from 'jose';
 import { z } from 'zod';
 import type { AppBindings, Env } from './types.js';
 import { readPrincipal, sessionCookie, setOidcReturn } from './auth.js';
-import { base64url, hash, now, randomToken, seal, unseal } from './security.js';
+import { loginRateLimitedForRequest } from './login-rate-limit.js';
+import { base64url, boundedBody, hash, now, randomToken, seal, secretEquals, unseal, token43Pattern } from './security.js';
 
 const codePurpose = 'oidc:code';
 const accessPurpose = 'oidc:access';
 const codeLifetime = 300;
 const accessLifetime = 3600;
-const pkceChallenge = /^[A-Za-z0-9_-]{43}$/u;
+const pkceChallenge = token43Pattern;
 const pkceVerifier = /^[A-Za-z0-9._~-]{43,128}$/u;
 
 export interface OidcSettings {
@@ -36,8 +37,33 @@ const authorizeQuery = z.object({
 });
 
 interface CodePayload {
-  userId: string; nonce?: string; clientId: string; redirectUri: string;
+  userId: string; organisationId: string; sessionHash: string;
+  nonce?: string; clientId: string; redirectUri: string;
   codeChallenge: string; authTime: number;
+}
+
+interface AccessPayload {
+  userId: string; organisationId: string;
+}
+
+const supportedScopes = new Set(['openid', 'email', 'profile']);
+
+/** A browser session is live only while its row and an active membership remain. */
+async function sessionAndMembershipLive(env: Env, sessionHash: string, userId: string, organisationId: string): Promise<boolean> {
+  const row = await env.DB.prepare(`SELECT 1 FROM sessions s
+    JOIN memberships m ON m.organisation_id=s.organisation_id AND m.user_id=s.user_id AND m.status='active'
+    JOIN organisations o ON o.id=s.organisation_id AND o.deleted_at IS NULL
+    WHERE s.token_hash=? AND s.expires_at>? AND s.token_kind='browser' AND s.user_id=? AND s.organisation_id=?`)
+    .bind(sessionHash, now(), userId, organisationId).first();
+  return Boolean(row);
+}
+
+/** Delete OIDC access-token rows bound to the given browser sessions (logout / member removal). */
+export async function revokeOidcAccessForSessions(env: Env, sessionHashes: string[]): Promise<void> {
+  for (const sessionHash of sessionHashes) {
+    await env.DB.prepare(`DELETE FROM oauth_states WHERE purpose=? AND session_hash=?`)
+      .bind(accessPurpose, sessionHash).run();
+  }
 }
 
 /** Configured only when every part of the single client is present and the signing key is an RSA private JWK. */
@@ -63,7 +89,7 @@ function required(env: Env): OidcSettings {
 }
 
 async function sameSecret(given: string, expected: string): Promise<boolean> {
-  return (await hash(given)) === (await hash(expected));
+  return secretEquals(given, expected);
 }
 
 async function signIdToken(settings: OidcSettings, claims: CodePayload & { email: string; name: string }): Promise<string> {
@@ -81,8 +107,17 @@ async function signIdToken(settings: OidcSettings, claims: CodePayload & { email
 function clientCredentials(c: { req: { header(name: string): string | undefined } }) {
   const header = c.req.header('authorization');
   if (!header?.startsWith('Basic ')) return {};
-  const [id, secret] = atob(header.slice(6)).split(':');
-  return { clientId: decodeURIComponent(id ?? ''), clientSecret: decodeURIComponent(secret ?? '') };
+  try {
+    const decoded = atob(header.slice(6));
+    const separator = decoded.indexOf(':');
+    if (separator < 0) return {};
+    return {
+      clientId: decodeURIComponent(decoded.slice(0, separator)),
+      clientSecret: decodeURIComponent(decoded.slice(separator + 1)),
+    };
+  } catch {
+    return {};
+  }
 }
 
 export const oidcProvider = new Hono<AppBindings>();
@@ -114,6 +149,9 @@ oidcProvider.get('/jwks.json', c => {
 });
 
 oidcProvider.get('/authorize', async c => {
+  if (await loginRateLimitedForRequest(c.req.header('cf-connecting-ip'), c.env, 'oidc-authorize')) {
+    return c.json({ error: 'rate_limited' }, 429);
+  }
   const settings = required(c.env);
   const input = authorizeQuery.safeParse(c.req.query());
   if (!input.success) throw new HTTPException(400, { message: 'The authorization request is incomplete.' });
@@ -127,11 +165,15 @@ oidcProvider.get('/authorize', async c => {
     return url.toString();
   };
   if (responseType !== 'code') return c.redirect(redirect({ error: 'unsupported_response_type', state }), 303);
+  const requestedScopes = (scope ?? '').split(/\s+/u).filter(Boolean);
+  if (requestedScopes.some(value => !supportedScopes.has(value))) {
+    return c.redirect(redirect({ error: 'invalid_scope', state }), 303);
+  }
   if (!challenge || !pkceChallenge.test(challenge) || method !== 'S256') {
     return c.redirect(redirect({ error: 'invalid_request', error_description: 'PKCE with S256 is required.', state }), 303);
   }
   const principal = await readPrincipal(c.env, getCookie(c, sessionCookie(c.env)));
-  if (!principal) {
+  if (!principal?.organisationId) {
     const continuation = new URLSearchParams({
       client_id: clientId, redirect_uri: redirectUri, response_type: responseType,
       ...(scope === undefined ? {} : { scope }), ...(state === undefined ? {} : { state }),
@@ -141,8 +183,11 @@ oidcProvider.get('/authorize', async c => {
     return c.redirect(c.env.APP_ORIGIN, 303);
   }
   const code = randomToken();
+  const sessionRow = await c.env.DB.prepare('SELECT created_at FROM sessions WHERE token_hash=?')
+    .bind(principal.sessionHash).first<{ created_at: number }>();
   const payload: CodePayload = {
-    userId: principal.userId, nonce, clientId, redirectUri, codeChallenge: challenge, authTime: now(),
+    userId: principal.userId, organisationId: principal.organisationId, sessionHash: principal.sessionHash,
+    nonce, clientId, redirectUri, codeChallenge: challenge, authTime: sessionRow?.created_at ?? now(),
   };
   await c.env.DB.prepare('INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at) VALUES(?,?,?,?,?)')
     .bind(await hash(code), codePurpose, principal.sessionHash,
@@ -151,8 +196,11 @@ oidcProvider.get('/authorize', async c => {
 });
 
 oidcProvider.post('/token', async c => {
+  if (await loginRateLimitedForRequest(c.req.header('cf-connecting-ip'), c.env, 'oidc-token')) {
+    return c.json({ error: 'rate_limited' }, 429);
+  }
   const settings = required(c.env);
-  const body = new URLSearchParams(await c.req.text());
+  const body = new URLSearchParams(new TextDecoder().decode(await boundedBody(c.req.raw, 16 * 1024)));
   const credentials = clientCredentials(c);
   const clientId = credentials.clientId ?? body.get('client_id') ?? '';
   const clientSecret = credentials.clientSecret ?? body.get('client_secret') ?? '';
@@ -177,11 +225,16 @@ oidcProvider.post('/token', async c => {
   const user = await c.env.DB.prepare('SELECT id,email,name FROM users WHERE id=?')
     .bind(stored.userId).first<{ id: string; email: string; name: string }>();
   if (!user) return c.json({ error: 'invalid_grant' }, 400);
+  if (!stored.sessionHash || !stored.organisationId
+    || !(await sessionAndMembershipLive(c.env, stored.sessionHash, user.id, stored.organisationId))) {
+    return c.json({ error: 'invalid_grant' }, 400);
+  }
   const idToken = await signIdToken(settings, { ...stored, userId: user.id, email: user.email, name: user.name });
   const accessToken = randomToken();
+  const accessPayload: AccessPayload = { userId: user.id, organisationId: stored.organisationId };
   await c.env.DB.prepare('INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at) VALUES(?,?,?,?,?)')
-    .bind(await hash(accessToken), accessPurpose, null,
-      await seal({ userId: user.id }, accessPurpose, c.env.TOKEN_ENCRYPTION_KEYS), now() + accessLifetime).run();
+    .bind(await hash(accessToken), accessPurpose, stored.sessionHash,
+      await seal(accessPayload, accessPurpose, c.env.TOKEN_ENCRYPTION_KEYS), now() + accessLifetime).run();
   c.header('Cache-Control', 'no-store');
   return c.json({ access_token: accessToken, token_type: 'Bearer', expires_in: accessLifetime,
     id_token: idToken, scope: 'openid email profile' });
@@ -190,10 +243,13 @@ oidcProvider.post('/token', async c => {
 oidcProvider.get('/userinfo', async c => {
   const header = c.req.header('authorization') ?? '';
   if (!header.startsWith('Bearer ')) return c.json({ error: 'invalid_token' }, 401);
-  const row = await c.env.DB.prepare('SELECT payload FROM oauth_states WHERE state_hash=? AND purpose=? AND expires_at>?')
-    .bind(await hash(header.slice(7)), accessPurpose, now()).first<{ payload: string }>();
-  if (!row) return c.json({ error: 'invalid_token' }, 401);
-  const { userId } = await unseal<{ userId: string }>(row.payload, accessPurpose, c.env.TOKEN_ENCRYPTION_KEYS);
+  const row = await c.env.DB.prepare('SELECT payload,session_hash FROM oauth_states WHERE state_hash=? AND purpose=? AND expires_at>?')
+    .bind(await hash(header.slice(7)), accessPurpose, now()).first<{ payload: string; session_hash: string | null }>();
+  if (!row?.session_hash) return c.json({ error: 'invalid_token' }, 401);
+  const { userId, organisationId } = await unseal<AccessPayload>(row.payload, accessPurpose, c.env.TOKEN_ENCRYPTION_KEYS);
+  if (!organisationId || !(await sessionAndMembershipLive(c.env, row.session_hash, userId, organisationId))) {
+    return c.json({ error: 'invalid_token' }, 401);
+  }
   const user = await c.env.DB.prepare('SELECT id,email,name FROM users WHERE id=?')
     .bind(userId).first<{ id: string; email: string; name: string }>();
   if (!user) return c.json({ error: 'invalid_token' }, 401);

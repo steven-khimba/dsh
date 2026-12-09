@@ -4,15 +4,11 @@ import { stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { permanent as invalid } from './errors.mjs';
 
 const maximumBytes = 50 * 1024 * 1024;
 const maximumDuration = 1200;
 const formats = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,wav';
-
-/** @param {string} message @param {number} [status] */
-function invalid(message, status = 422) {
-  return Object.assign(new Error(message), { permanent: true, status });
-}
 
 /** @param {string} command @param {string[]} args @param {AbortSignal} signal @returns {Promise<string>} */
 function mediaCommand(command, args, signal) {

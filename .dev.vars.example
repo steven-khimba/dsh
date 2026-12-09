@@ -1,10 +1,22 @@
-# Copy to .dev.vars. Never commit credentials. Values are deliberately blank.
+# Copy to .dev.vars for local Wrangler development. Never commit credentials.
+# Values are deliberately blank. Only the entries your deployment settings
+# require are needed (see requiredSecretNames in scripts/config.mjs):
+# TOKEN_ENCRYPTION_KEYS and GOOGLE_LOGIN_CLIENT_SECRET always; one model key
+# (DEEPSEEK_API_KEY or OPENROUTER_API_KEY); the rest only when the matching
+# deployment setting is configured. Deployment-only settings such as
+# LIVE_VOICE_ORGANISATIONS belong in deployment.*.json, not here.
 TOKEN_ENCRYPTION_KEYS=
-CRM_BRIDGE_SECRET=
-AUTH0_CLIENT_SECRET=
+GOOGLE_LOGIN_CLIENT_SECRET=
 GOOGLE_CLIENT_SECRET=
 MICROSOFT_CLIENT_SECRET=
 DEEPSEEK_API_KEY=
 OPENROUTER_API_KEY=
-LIVE_VOICE_ORGANISATIONS=
+DEEPGRAM_API_KEY=
+ELEVENLABS_API_KEY=
 LIVE_VOICE_OPENAI_API_KEY=
+WEBSITE_EDITOR_CLIENTS=
+APPLE_LOGIN_PRIVATE_KEY=
+APPLE_PUSH_PRIVATE_KEY=
+OIDC_CLIENT_SECRET=
+OIDC_SIGNING_KEY=
+CRM_BRIDGE_SECRET=

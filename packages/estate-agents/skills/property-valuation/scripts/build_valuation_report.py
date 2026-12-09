@@ -9,11 +9,12 @@ clearly labelled draft rather than a signed or final-looking report.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import sys
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, DecimalException, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Inches, Pt, RGBColor
 from PIL import Image as PILImage
+from PIL import ImageOps
 from valuation_calculations import CalculationError, calculate
 
 MAX_INPUT_BYTES = 5 * 1024 * 1024
@@ -83,18 +85,23 @@ def list_value(value: Any, label: str, *, maximum: int = 100) -> list[Any]:
     return value
 
 
+def strict_date(result: str, label: str) -> str:
+    if not DATE_RE.fullmatch(result):
+        raise ReportError(f"{label} must use YYYY-MM-DD")
+    try:
+        date.fromisoformat(result)
+    except ValueError as error:
+        raise ReportError(f"{label} must be a valid calendar date") from error
+    return result
+
+
 def date_value(value: Any, label: str, issues: list[str], *, required: bool = True) -> str:
     result = text(value, label)
     if not result:
         if required:
             issues.append(f"Confirm {label.replace('_', ' ')}.")
-    elif not DATE_RE.fullmatch(result):
-        raise ReportError(f"{label} must use YYYY-MM-DD")
     else:
-        try:
-            date.fromisoformat(result)
-        except ValueError as error:
-            raise ReportError(f"{label} must be a valid calendar date") from error
+        strict_date(result, label)
     return result
 
 
@@ -134,9 +141,12 @@ def integer_words(value: int) -> str:
 
 
 def amount_words(amount: Decimal, currency: str) -> str:
-    rounded = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    units = int(rounded)
-    cents = int((rounded - units) * 100)
+    try:
+        rounded = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        units = int(rounded)
+        cents = int((rounded - units) * 100)
+    except (DecimalException, OverflowError, ValueError) as error:
+        raise ReportError("valuation amount exceeds the supported words range") from error
     unit_name = "euro" if currency == "EUR" else currency
     result = f"{integer_words(units)} {unit_name}"
     if cents:
@@ -469,16 +479,29 @@ def validate(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
         issues.append("Record who completed the full professional review.")
     if not text(professional_review.get("qualifications"), "professional_review.qualifications"):
         issues.append("Record the reviewer's relevant qualifications.")
+    if all(professional_review.get(field) is True for field in review_flags) \
+            and text(professional_review.get("confirmed_by"), "professional_review.confirmed_by") \
+            and text(professional_review.get("qualifications"), "professional_review.qualifications"):
+        receipt = professional_review.get("confirmation_receipt")
+        receipt_valid = (
+            isinstance(receipt, dict)
+            and isinstance(receipt.get("receipt_id"), str)
+            and re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", receipt["receipt_id"], re.I)
+            and bool(text(receipt.get("conversation_id"), "professional_review.confirmation_receipt.conversation_id"))
+            and bool(text(receipt.get("confirmed_at"), "professional_review.confirmation_receipt.confirmed_at"))
+            and isinstance(receipt.get("payload_digest"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", receipt["payload_digest"])
+        )
+        if receipt_valid:
+            strict_date(text(receipt.get("confirmed_at"), "professional_review.confirmation_receipt.confirmed_at"),
+                        "professional_review.confirmation_receipt.confirmed_at")
+        else:
+            issues.append("Record the valuer confirmation receipt (estate_valuation_confirm_final) before finalising the report.")
     review_date = text(professional_review.get("confirmed_at"), "professional_review.confirmed_at")
     if not review_date:
         issues.append("Record when the full professional review was completed.")
-    elif not DATE_RE.fullmatch(review_date):
-        raise ReportError("professional_review.confirmed_at must use YYYY-MM-DD")
     else:
-        try:
-            date.fromisoformat(review_date)
-        except ValueError as error:
-            raise ReportError("professional_review.confirmed_at must be a valid calendar date") from error
+        strict_date(review_date, "professional_review.confirmed_at")
     selected_method_ids = list_value(professional_review.get("selected_method_ids"),
                                      "professional_review.selected_method_ids", maximum=20)
     if not selected_method_ids or any(not isinstance(item, str) or not item.strip() for item in selected_method_ids):
@@ -492,13 +515,8 @@ def validate(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
         photo_date = text(item.get("date"), f"photos[{index}].date")
         if not photo_date:
             issues.append(f"Record the date for photo {index + 1}.")
-        elif not DATE_RE.fullmatch(photo_date):
-            raise ReportError(f"photos[{index}].date must use YYYY-MM-DD")
         else:
-            try:
-                date.fromisoformat(photo_date)
-            except ValueError as error:
-                raise ReportError(f"photos[{index}].date must be a valid calendar date") from error
+            strict_date(photo_date, f"photos[{index}].date")
         for field, label in (("permission_confirmed", "permission"), ("identity_confirmed", "property identity"),
                              ("current_relevance_confirmed", "current relevance")):
             if item.get(field) is not True:
@@ -512,13 +530,8 @@ def validate(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
     confirmed_at = text(valuation.get("confirmed_at"), "valuation.confirmed_at")
     if not confirmed_at:
         issues.append("Record when the valuation conclusion was confirmed.")
-    elif not DATE_RE.fullmatch(confirmed_at):
-        raise ReportError("valuation.confirmed_at must use YYYY-MM-DD")
     else:
-        try:
-            date.fromisoformat(confirmed_at)
-        except ValueError as error:
-            raise ReportError("valuation.confirmed_at must be a valid YYYY-MM-DD calendar date") from error
+        strict_date(confirmed_at, "valuation.confirmed_at")
     is_final = not issues
     return {"assignment": assignment, "property": property_data, "valuation": valuation, "inspection": inspection,
             "professional_review": professional_review, "evidence_ids": evidence_ids, "evidence_rows": evidence_rows,
@@ -595,12 +608,22 @@ def build(payload: dict[str, Any], output: Path, external_calculations: dict[str
             selected_result = calculated_by_id.get(selected_ids[-1], {}).get("result", {})
             indication = selected_result.get("indicated_value", selected_result.get("indicated_residual_value"))
             if indication is not None:
-                indicated_amount = decimal_value(indication, "selected method indicated value")
-                if (indicated_amount is not None
-                        and indicated_amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                        != amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                        and not reconciliation):
-                    issues.append("Reconcile the confirmed valuation amount to the selected method indication.")
+                # A negative residual indication is a finding to reconcile, not
+                # a hard failure: valuation_calculations.residual reports it
+                # numerically, so the report flags it as an issue instead.
+                try:
+                    indicated_amount = Decimal(str(indication))
+                    if not indicated_amount.is_finite():
+                        raise InvalidOperation("non-finite indication")
+                except (InvalidOperation, ValueError):
+                    issues.append("The selected method indication is not a finite number; correct the calculation schedule.")
+                else:
+                    if indicated_amount < 0:
+                        issues.append("The selected method indicates a negative residual value; reconcile or correct the calculation schedule.")
+                    elif (indicated_amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                            != amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                            and not reconciliation):
+                        issues.append("Reconcile the confirmed valuation amount to the selected method indication.")
         if issues:
             is_final = False
     document = Document()
@@ -773,10 +796,25 @@ def build(payload: dict[str, Any], output: Path, external_calculations: dict[str
                 raise ReportError(f"photo {index + 1} is unavailable or exceeds the size limit")
             if path.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
                 raise ReportError(f"photo {index + 1} has an unsupported format")
+            # Re-encode through PIL so EXIF/GPS metadata from the original
+            # photograph never reaches the shareable document. Orientation is
+            # applied to the pixels first so rotated photos keep their shape.
             with PILImage.open(path) as image:
-                width_pixels, height_pixels = image.size
+                image.load()
+                oriented = ImageOps.exif_transpose(image)
+                if oriented.width < 1 or oriented.height < 1:
+                    raise ReportError(f"photo {index + 1} is unavailable or exceeds the size limit")
+                buffer = io.BytesIO()
+                if path.suffix.lower() in {".jpg", ".jpeg"}:
+                    clean = oriented if oriented.mode in {"L", "RGB", "CMYK"} else oriented.convert("RGB")
+                    clean.save(buffer, format="JPEG", quality=92)
+                else:
+                    clean = oriented.copy()
+                    clean.save(buffer, format="PNG")
+                width_pixels, height_pixels = clean.size
+            buffer.seek(0)
             scale = min(6.1 / width_pixels, 5.0 / height_pixels)
-            picture = document.add_picture(str(path), width=Inches(width_pixels * scale),
+            picture = document.add_picture(buffer, width=Inches(width_pixels * scale),
                                            height=Inches(height_pixels * scale))
             picture._inline.docPr.set("descr", text(item.get("alt_text"), "photo alt text") or f"Property photograph {index + 1}")
             document.paragraphs[-1].paragraph_format.keep_with_next = True

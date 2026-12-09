@@ -2,14 +2,16 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type
 import type { FeatureProps } from '../../contracts/application.js';
 import type { OfficeClient } from '../../adapters/office-client.js';
 import { createDraftController, type DraftIdentity, type DraftStatus, type RemoteDraft } from '../../adapters/private-drafts.js';
-import { createMarketingClient, createMarketingOperationId, safeMarketingUrl, startVoiceRecording, type AssetKind, type CampaignContent, type CampaignPatch, type EstateCampaign, type EstateJob, type MarketingAsset, type PropertyMarketingDetail, type TranscriptSegment, type VoiceDraft, type VoiceNote, type VoiceRecording } from '../../adapters/marketing-client.js';
-import { readVoiceRecording, removeVoiceRecording, voiceStorageScope, type StoredVoiceRecording } from '../../adapters/voice-storage.js';
+import { createMarketingClient, createMarketingOperationId, safeMarketingUrl, type AssetKind, type CampaignContent, type CampaignPatch, type EstateCampaign, type EstateJob, type MarketingAsset, type PropertyMarketingDetail, type TranscriptSegment, type VoiceDraft, type VoiceNote } from '../../adapters/marketing-client.js';
+import { voiceStorageScope } from '../../adapters/voice-storage.js';
+import { useVoiceDrafts } from './use-voice-drafts.js';
 import { ConfirmDialog, Dialog } from '../../shared/Dialog.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { PageHeader } from '../../shared/PageHeader.js';
 import { StatusNotice } from '../../shared/Status.js';
 import { VisibilityBadge } from '../../shared/VisibilityBadge.js';
 import { isPreviewableDocument, openDocumentPreview } from '../../shared/document-preview.js';
+import { formatBytes } from '../../shared/format.js';
 import { booleanFactInputValue, buildFactRows, campaignEditorMatchesSaved, confirmedFacts, factValuePresent, isActiveJob, marketingGenerationPrerequisite, marketingPropertyId, marketingPropertyTab, reconcilePhotoOrder, type FactRow, type MarketingTab } from './model.js';
 
 // The social video editor is the heaviest marketing surface; load it on demand.
@@ -17,7 +19,6 @@ const SocialVideoSection = lazy(() => import('./SocialVideoSection.js'));
 import './marketing.css';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : 'The marketing action failed.';
-const formatBytes = (bytes: number): string => bytes < 1024 * 1024 ? `${String(Math.max(1, Math.round(bytes / 1024)))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 const displayValue = (value: unknown): string => typeof value === 'boolean' ? value ? 'Yes' : 'No' : typeof value === 'string' || typeof value === 'number' ? String(value) : '';
 const sourceAsset = (asset: MarketingAsset): boolean => asset.kind !== 'voice_note' && asset.kind !== 'transcript';
 const documentAsset = (asset: MarketingAsset): boolean => !['photo', 'voice_note'].includes(asset.kind);
@@ -97,23 +98,14 @@ function FactEditor({ detail, busy, onConfirm }: { readonly detail: PropertyMark
 }
 
 function VoiceSection({ propertyId, propertyRevision, recoveryScope, draftContext, client, onChanged }: { readonly propertyId: string; readonly propertyRevision: number; readonly recoveryScope: string; readonly draftContext: MarketingDraftContext; readonly client: ReturnType<typeof createMarketingClient>; readonly onChanged: () => Promise<void> }) {
-  const [drafts, setDrafts] = useState<readonly VoiceDraft[]>([]), [notes, setNotes] = useState<readonly VoiceNote[]>([]), [localRecovery, setLocalRecovery] = useState<StoredVoiceRecording>(), [busy, setBusy] = useState(false), [failure, setFailure] = useState<string>(), [recording, setRecording] = useState<VoiceRecording>();
+  const [drafts, setDrafts] = useState<readonly VoiceDraft[]>([]), [notes, setNotes] = useState<readonly VoiceNote[]>([]);
   const load = useCallback(async () => { const [saved, shared] = await Promise.all([client.voiceDrafts(propertyId), client.voiceNotes(propertyId)]); setDrafts(saved); setNotes(shared); }, [client, propertyId]);
-  const loadRecovery = useCallback(async () => { setLocalRecovery(await readVoiceRecording(recoveryScope)); }, [recoveryScope]);
-  useEffect(() => { let active = true; queueMicrotask(() => { Promise.all([load(), loadRecovery()]).catch((error: unknown) => { if (active) setFailure(message(error)); }); }); return () => { active = false; }; }, [load, loadRecovery]);
-  useEffect(() => () => { recording?.cancel(); }, [recording]);
-  const stage = async (file: File, draftId = createMarketingOperationId()) => { setBusy(true); setFailure(undefined); try { await client.stageVoiceDraft(propertyId, file, draftId, recoveryScope); await Promise.all([load(), loadRecovery()]); } catch (error) { setFailure(message(error)); await loadRecovery().catch(() => undefined); } finally { setBusy(false); } };
-  const start = async () => { setFailure(undefined); try { setRecording(await startVoiceRecording(recoveryScope, propertyId)); } catch (error) { setFailure(message(error)); } };
-  const stop = useCallback(async () => { if (!recording) return; setBusy(true); setFailure(undefined); try { const file = await recording.stop(); setRecording(undefined); await client.stageVoiceDraft(propertyId, file, recording.draftId, recoveryScope); await Promise.all([load(), loadRecovery()]); } catch (error) { setRecording(undefined); setFailure(message(error)); await loadRecovery().catch(() => undefined); } finally { setBusy(false); } }, [client, load, loadRecovery, propertyId, recording, recoveryScope]);
-  useEffect(() => { if (!recording) return; const timer = setTimeout(() => { stop().catch(() => undefined); }, Math.max(0, recording.expiresAt - Date.now())); return () => { clearTimeout(timer); }; }, [recording, stop]);
-  const recover = async () => {
-    if (!localRecovery) return;
-    const chunks = localRecovery.chunks.filter((chunk): chunk is typeof chunk & { readonly blob: Blob } => chunk.blob instanceof Blob).sort((left, right) => left.index - right.index);
-    if (!chunks.length || localRecovery.expectedChunks !== undefined && chunks.length !== localRecovery.expectedChunks) { setFailure('The local recording is incomplete. Retry its synced draft or discard it.'); return; }
-    await stage(new File(chunks.map(chunk => chunk.blob), localRecovery.filename, { type: localRecovery.contentType }), localRecovery.id);
-  };
+  const { recording, recovery: localRecovery, busy, failure, setBusy, setFailure, loadRecovery, stage, start, stop, recover, discard } = useVoiceDrafts({
+    client, scope: recoveryScope, propertyId, onChanged: load, refreshRecoveryAfterStop: true,
+    incompleteMessage: 'The local recording is incomplete. Retry its synced draft or discard it.', errorText: message,
+  });
+  useEffect(() => { let active = true; queueMicrotask(() => { Promise.all([load(), loadRecovery()]).catch((error: unknown) => { if (active) setFailure(message(error)); }); }); return () => { active = false; }; }, [load, loadRecovery, setFailure]);
   const attach = async (draft: VoiceDraft) => { setBusy(true); setFailure(undefined); try { await client.attachVoiceDraft(propertyId, draft, createMarketingOperationId()); await load(); await onChanged(); } catch (error) { setFailure(message(error)); } finally { setBusy(false); } };
-  const discard = async (draft: VoiceDraft) => { setBusy(true); setFailure(undefined); try { await client.discardVoiceDraft(draft.id); await removeVoiceRecording(recoveryScope, draft.id); await Promise.all([load(), loadRecovery()]); } catch (error) { setFailure(message(error)); } finally { setBusy(false); } };
   return <section className="mk-panel"><div className="mk-panel-heading"><div><h2>Voice notes</h2><p>Record or upload privately, then share the chosen recording for transcription.</p></div><label className="mk-button mk-button--secondary">Upload recording<input className="mk-visually-hidden" type="file" accept=".m4a,.mp4,.mp3,.wav,.webm" disabled={busy || Boolean(recording)} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) stage(file).catch(() => undefined); }}/></label></div><div className="mk-actions">{recording ? <button className="mk-button" type="button" onClick={() => { stop().catch(() => undefined); }} disabled={busy}>Stop recording</button> : <button className="mk-button mk-button--secondary" type="button" onClick={() => { start().catch(() => undefined); }} disabled={busy}>Record voice note</button>}</div><Status error>{failure}</Status>
     {localRecovery ? <div className="mk-callout mk-callout--warning"><strong>Recording recovery available</strong><p>{localRecovery.filename} is saved on this device. Resume its private upload before recording another note.</p><button className="mk-button mk-button--secondary" type="button" disabled={busy || Boolean(recording)} onClick={() => { recover().catch(() => undefined); }}>Resume private upload</button></div> : null}
     {drafts.length ? <div><h3>Private recordings</h3><ul className="mk-list">{drafts.map(draft => <li key={draft.id}><span><strong>{draft.filename}</strong><small>{draft.chunks.length} saved part{draft.chunks.length === 1 ? '' : 's'}</small></span><span className="mk-actions"><button className="mk-button" type="button" disabled={busy} onClick={() => { attach(draft).catch(() => undefined); }}>Add and transcribe</button><button className="mk-text-button mk-text-button--danger" type="button" disabled={busy} onClick={() => { discard(draft).catch(() => undefined); }}>Discard</button></span></li>)}</ul></div> : null}

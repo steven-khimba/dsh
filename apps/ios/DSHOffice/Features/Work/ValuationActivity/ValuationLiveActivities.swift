@@ -11,6 +11,41 @@ final class ValuationLiveActivities {
     }
 
     private typealias LiveActivity = Activity<ValuationActivityAttributes>
+    typealias Scope = ValuationActivityAttributes.Scope
+
+    /// Value snapshot of a live activity for pure planning decisions.
+    struct ActivitySnapshot: Equatable, Sendable {
+        let id: UUID
+        let conversationID: String
+        let scope: Scope
+        let staleDate: Date?
+        let isLive: Bool
+    }
+
+    private nonisolated static func snapshots(of activities: [LiveActivity]) -> [ActivitySnapshot] {
+        activities.map {
+            ActivitySnapshot(
+                id: $0.attributes.id, conversationID: $0.attributes.conversationID,
+                scope: $0.attributes.scope, staleDate: $0.content.staleDate, isLive: isLive($0)
+            )
+        }
+    }
+
+    /// Recovery order: in-scope, live, not-already-dismissing activities,
+    /// freshest (latest stale date) first.
+    nonisolated static func recoveryPlan(
+        from snapshots: [ActivitySnapshot], scope: Scope, dismissing: Set<UUID>
+    ) -> [ActivitySnapshot] {
+        snapshots
+            .filter { $0.scope == scope && $0.isLive && !dismissing.contains($0.id) }
+            .sorted { ($0.staleDate ?? .distantPast) > ($1.staleDate ?? .distantPast) }
+    }
+
+    nonisolated static func outOfScopeSnapshots(
+        from snapshots: [ActivitySnapshot], keeping scope: Scope?
+    ) -> [ActivitySnapshot] {
+        snapshots.filter { $0.scope != scope }
+    }
 
     @MainActor
     private struct Monitor {
@@ -48,19 +83,31 @@ final class ValuationLiveActivities {
 
     static var isAllowed: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
 
-    static func reconcile(keeping scope: ValuationActivityAttributes.Scope?) async {
-        let outOfScope = LiveActivity.activities.map(\.attributes).filter { $0.scope != scope }
-        for attributes in outOfScope where !Task.isCancelled { await dismissActivity(id: attributes.id) }
+    static func reconcile(keeping scope: Scope?) async {
+        let outOfScope = outOfScopeSnapshots(from: snapshots(of: LiveActivity.activities), keeping: scope)
+        for snapshot in outOfScope where !Task.isCancelled { await dismissActivity(id: snapshot.id) }
+    }
+
+    /// Dismisses and server-unregisters every activity outside this instance's
+    /// scope, mirroring the finish path. Call on the outgoing instance before
+    /// its scope is torn down so the removal uses its own organisation's token.
+    func unregisterOutOfScope() async {
+        let outOfScope = Self.outOfScopeSnapshots(
+            from: Self.snapshots(of: LiveActivity.activities), keeping: scope)
+        for snapshot in outOfScope where !Task.isCancelled {
+            await Self.dismissActivity(id: snapshot.id)
+            let attributes = ValuationActivityAttributes(
+                id: snapshot.id, scope: snapshot.scope, conversationID: snapshot.conversationID)
+            try? await repository.remove(attributes)
+        }
     }
 
     func restore() {
-        let active = LiveActivity.activities.filter {
-            $0.attributes.scope == scope && Self.isLive($0) && !dismissing.contains($0.attributes.id)
-        }
-        let freshestFirst = active.sorted {
-            ($0.content.staleDate ?? .distantPast) > ($1.content.staleDate ?? .distantPast)
-        }
-        for activity in freshestFirst {
+        let activities = LiveActivity.activities
+        let planned = Self.recoveryPlan(from: Self.snapshots(of: activities), scope: scope, dismissing: dismissing)
+        let byID = Dictionary(activities.map { ($0.attributes.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for snapshot in planned {
+            guard let activity = byID[snapshot.id] else { continue }
             let conversationID = activity.attributes.conversationID
             if let current = monitors[conversationID]?.activity, !Self.isLive(current) {
                 finish(current, dismiss: false)
@@ -105,7 +152,7 @@ final class ValuationLiveActivities {
         tracking.removeAll()
     }
 
-    static func initialStatus(
+    nonisolated static func initialStatus(
         for status: LiveVoiceValuationJob.Status
     ) -> ValuationActivityAttributes.ContentState.Status? {
         switch status {
@@ -115,7 +162,7 @@ final class ValuationLiveActivities {
         }
     }
 
-    private static func isLive(_ activity: LiveActivity) -> Bool {
+    private nonisolated static func isLive(_ activity: LiveActivity) -> Bool {
         activity.activityState != .ended && activity.activityState != .dismissed
     }
 

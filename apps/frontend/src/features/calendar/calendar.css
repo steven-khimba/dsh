@@ -115,11 +115,11 @@
 .calendar-agenda__source::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--calendar-color); }
 .calendar-agenda__empty { display: grid; justify-items: start; gap: 6px; color: var(--calendar-muted); font-size: 13px; }
 .calendar-agenda__empty p { margin: 0; }
-.calendar-dialog-backdrop { position: fixed; z-index: 1000; inset: 0; display: grid; place-items: center; padding: 20px; background: color-mix(in srgb, #000 35%, transparent); }
-.calendar-dialog { width: min(100%, 580px); max-height: calc(100dvh - 40px); overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; border: 1px solid var(--calendar-line); border-radius: 12px; color: var(--ink); background: var(--paper); box-shadow: 0 24px 70px #0003; }
+.office-dialog.calendar-dialog { width: min(100%, 580px); max-height: calc(100dvh - 40px); overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; border: 1px solid var(--calendar-line); border-radius: 12px; color: var(--ink); background: var(--paper); box-shadow: 0 24px 70px #0003; }
 .calendar-dialog>header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 22px 16px; border-bottom: 1px solid var(--calendar-line); }
 .calendar-dialog h2 { margin: 0; font-size: 19px; }
-.calendar-editor-week { padding: 16px 22px 14px; border-bottom: 1px solid var(--calendar-line); }
+.calendar-dialog__eyebrow { margin: 0 0 4px; color: var(--calendar-muted); font-size: 12px; line-height: 18px; }
+.calendar-editor-week { padding: 12px 0 14px; border-bottom: 1px solid var(--calendar-line); }
 .calendar-editor-week__heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 10px; color: var(--calendar-muted); font-size: 12px; }
 .calendar-editor-week__heading strong { color: var(--ink); font-size: 13px; }
 .calendar-editor-week__days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
@@ -129,7 +129,7 @@
 .calendar-editor-week__days button[aria-pressed="true"] strong { color: var(--accent-label); }
 .calendar-editor-week__days button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .calendar-editor-week__days button:disabled { cursor: default; }
-.calendar-dialog form { display: grid; gap: 15px; padding: 20px 22px 22px; }
+.calendar-dialog form { display: grid; gap: 15px; padding: 16px 0 0; }
 .calendar-dialog label { display: grid; gap: 7px; font-size: 12px; font-weight: 600; }
 .calendar-dialog input, .calendar-dialog select, .calendar-dialog textarea { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; padding: 9px 11px; border: 1px solid var(--calendar-line); border-radius: 8px; color: var(--ink); background: var(--canvas); font-size: 16px; }
 .calendar-dialog :where(input, select, textarea):disabled { color: var(--ink); opacity: .8; cursor: default; }
@@ -201,10 +201,9 @@
   .calendar-agenda { padding: 22px 16px 32px; border-left: 0; }
   .calendar-agenda ol { gap: 0; }
   .calendar-agenda li>button { min-height: 82px; }
-  .calendar-dialog-backdrop { padding: 0; align-items: end; }
-  .calendar-dialog { width: 100%; max-height: min(92dvh, calc(100dvh - env(safe-area-inset-top, 0px))); border-radius: 14px 14px 0 0; padding-bottom: env(safe-area-inset-bottom); }
-  .calendar-editor-week { padding-inline: 16px; }
-  .calendar-dialog form { padding-inline: 16px; }
+  .office-dialog.calendar-dialog { width: 100%; max-height: min(92dvh, calc(100dvh - env(safe-area-inset-top, 0px))); border-radius: 14px 14px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .calendar-editor-week { padding-inline: 0; }
+  .calendar-dialog form { padding-inline: 0; }
   .calendar-dialog input,.calendar-dialog select,.calendar-dialog textarea { min-height:var(--control-min-size,44px); font-size:var(--mobile-field-font-size,16px) }
   .calendar-dialog__dates { position: relative; grid-template-columns: 1fr; gap: 14px; padding-left: 22px; }
   .calendar-dialog__dates::before { content: ''; position: absolute; top: 12px; bottom: 28px; left: 5px; width: 2px; background: var(--accent); }

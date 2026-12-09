@@ -133,10 +133,22 @@ export function installNativeDraftRecovery(
     let lastText = previous.draft;
     let submitted = false;
     let editedDuringRestore = false;
+    let shownConflictKey: string | undefined;
     const controller = createDraftController({
       request: nativeDraftRequest, endpoint: '/office-drafts', identity, id: `chat:${id}`, resourceId: id, kind: 'chat',
       onStatus(status) {
         if (!active) return;
+        // Repeated conflict emissions for the same server draft must not
+        // re-append a duplicate comparison; only a new conflict identity does.
+        if (status.state === 'conflict') {
+          let conflictKey: string;
+          try { conflictKey = JSON.stringify(status.current ?? null); }
+          catch { conflictKey = String(status.current); }
+          if (conflictKey === shownConflictKey) return;
+          shownConflictKey = conflictKey;
+        } else {
+          shownConflictKey = undefined;
+        }
         showNativeDraftStatus(notice, status);
         if (status.state === 'deleted') {
           const currentIdentity = identitySource();

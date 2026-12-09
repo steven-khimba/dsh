@@ -4,7 +4,7 @@ import { OfficeRequestError, type OfficeClient } from '../../adapters/office-cli
 import type { FeatureProps } from '../../contracts/application.js';
 import { usePanelActive } from '../../adapters/panel-activity.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
-import { ConfirmDialog } from '../../shared/Dialog.js';
+import { ConfirmDialog, Dialog } from '../../shared/Dialog.js';
 import { localDateTimeInputIso, localDateTimeInputValue } from '../../shared/date-time.js';
 import { calendarEventId, calendarRouteHash, parseCalendarRoute, type CalendarView } from './route.js';
 import './calendar.css';
@@ -214,8 +214,6 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
   readonly onAddTodo?: FeatureProps['onAddTodo'];
 }) {
   const event = state.event;
-  const dialogRef = useRef<HTMLElement>(null);
-  const closeRef = useRef(onClose);
   const [validation, setValidation] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const suggestedStart = !state.timeSelected && state.date.getHours() === 0 && state.date.getMinutes() === 0
@@ -237,38 +235,6 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
     const endDate = checkedCalendarDate(endValue.slice(0, 10));
     if (endDate) setEndValue(`${addCalendarDateDays(endDate, offset)}${endValue.slice(10)}`);
   };
-  useEffect(() => { closeRef.current = onClose; }, [onClose]);
-  useEffect(() => { if (readOnly) dialogRef.current?.querySelector<HTMLButtonElement>('button')?.focus(); }, [readOnly]);
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (confirmDelete) {
-      const confirmation = dialog?.querySelector<HTMLDialogElement>('.office-dialog');
-      const trapConfirmationFocus = (keyboardEvent: KeyboardEvent) => {
-        if (keyboardEvent.key !== 'Tab' || !confirmation) return;
-        const focusable = [...confirmation.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')];
-        if (focusable.length === 0) return;
-        const activeIndex = focusable.findIndex(element => element === document.activeElement);
-        const nextIndex = activeIndex === -1 ? 0 : (activeIndex + (keyboardEvent.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
-        keyboardEvent.preventDefault(); focusable[nextIndex]?.focus();
-      };
-      document.addEventListener('keydown', trapConfirmationFocus);
-      return () => { document.removeEventListener('keydown', trapConfirmationFocus); };
-    }
-    const onKeyDown = (keyboardEvent: KeyboardEvent) => {
-      if (keyboardEvent.key === 'Escape' && !busy) { keyboardEvent.preventDefault(); closeRef.current(); return; }
-      if (keyboardEvent.key !== 'Tab' || !dialog) return;
-      const focusable = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])')];
-      if (focusable.length === 0) return;
-      const activeIndex = focusable.findIndex(element => element === document.activeElement);
-      const nextIndex = activeIndex === -1
-        ? (keyboardEvent.shiftKey ? focusable.length - 1 : 0)
-        : (activeIndex + (keyboardEvent.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
-      keyboardEvent.preventDefault();
-      focusable[nextIndex]?.focus();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => { document.removeEventListener('keydown', onKeyDown); };
-  }, [busy, confirmDelete]);
   const submit = (formEvent: SyntheticEvent<HTMLFormElement>) => {
     formEvent.preventDefault();
     if (readOnly) return;
@@ -288,9 +254,8 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
     };
     onSave(fields).catch(() => undefined);
   };
-  return <div className="calendar-dialog-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-    <section ref={dialogRef} className="calendar-dialog" role="dialog" aria-modal="true" aria-labelledby="calendar-editor-title" aria-describedby={validation || requestError ? 'calendar-editor-error' : undefined}>
-      <header><div><p>{readOnly ? 'Read-only calendar' : event ? 'Calendar event' : 'New calendar event'}</p><h2 id="calendar-editor-title">{readOnly ? 'Event details' : event ? 'Edit event' : 'Add event'}</h2></div><GhostIconButton icon="close" label="Close event editor" onClick={onClose} disabled={busy} /></header>
+  return <><Dialog open title={readOnly ? 'Event details' : event ? 'Edit event' : 'Add event'} closeLabel="Close event editor" busy={busy} presentation="editor" className="calendar-dialog" onClose={onClose}>
+      <p className="calendar-dialog__eyebrow">{readOnly ? 'Read-only calendar' : event ? 'Calendar event' : 'New calendar event'}</p>
       <div className="calendar-editor-week" role="group" aria-label="Event week">
         <div className="calendar-editor-week__heading"><span>Event date</span><strong>{weekTitle(weekStart)}</strong></div>
         <div className="calendar-editor-week__days">{editorDays.map(day => <button type="button" key={dateKey(day)} aria-label={`Move event to ${dayTitle(day)}`} aria-pressed={dateKey(day) === selectedDate} disabled={readOnly || busy || !selectedDate} onClick={() => { moveEventToDay(day); }}><span>{new Intl.DateTimeFormat('en-IE', { weekday: 'short' }).format(day)}</span><strong>{day.getDate()}</strong></button>)}</div>
@@ -314,12 +279,12 @@ function EventEditor({ state, sources, timeZone, busy, readOnly, requestError, o
         <footer><div>{!readOnly && onDelete ? <button type="button" className="calendar-button danger ghost" disabled={busy} onClick={() => { setConfirmDelete(true); }}>Delete event</button> : null}{event && onAddTodo ? <button type="button" className="calendar-button ghost" disabled={busy} onClick={() => { onAddTodo({ title: `Follow up on ${event.title}`, source: { type: 'calendar', id: event.id, parentId: event.calendarId } }); }}>Add to To-Do</button> : null}</div>
           <div>{readOnly ? <button type="button" className="calendar-button primary" onClick={onClose}>Close</button> : <><button type="button" className="calendar-button ghost" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="calendar-button primary" disabled={busy}>{busy ? 'Saving…' : 'Save event'}</button></>}</div></footer>
       </form>
-      {confirmDelete ? <ConfirmDialog open title="Delete calendar event?" confirmLabel="Delete event" destructive busy={busy}
-        onClose={() => { if (!busy) setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); onDelete?.().catch(() => undefined); }}>
-        <p>This permanently removes “{event?.title}” from its calendar.</p>
-      </ConfirmDialog> : null}
-    </section>
-  </div>;
+    </Dialog>
+    {confirmDelete ? <ConfirmDialog open title="Delete calendar event?" confirmLabel="Delete event" destructive busy={busy}
+      onClose={() => { if (!busy) setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); onDelete?.().catch(() => undefined); }}>
+      <p>This permanently removes “{event?.title}” from its calendar.</p>
+    </ConfirmDialog> : null}
+  </>;
 }
 
 function TimelineView({ view, selected, eventsByDay, sourceById, canWrite, onSelect, onOpen }: {

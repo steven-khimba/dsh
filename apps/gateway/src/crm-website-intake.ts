@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
-import { z } from 'zod';
 import { forwardedCrmHeaders } from './crm-forwarding.js';
-import { boundedBody } from './security.js';
+import { boundedBody, gatewayIdentifierPattern, decodeJsonBytes } from './security.js';
+import { websiteConfigurationPublicSchema } from './website-configuration-schema.js';
 import type { AppBindings } from './types.js';
 
 const maxWebsiteRequestBytes = 64 * 1024;
@@ -45,69 +45,7 @@ export const websiteCataloguePaths = new Set([
   '/crm/v1/website/catalogue/open-viewings/index',
 ]);
 const websiteCatalogueMediaPath = '/crm/v1/website/catalogue/media';
-const publicWebsiteTelephone = z.string().min(1).max(100).regex(/^\+?[0-9(). -]+$/u).refine(value => {
-  const digits = value.replace(/\D/gu, '').length;
-  return value === value.trim() && digits >= 7 && digits <= 15;
-}, 'Telephone numbers must be trimmed and contain 7 to 15 digits.');
-const publicTeamIdentifier = z.string().regex(/^public-team-[a-z0-9][a-z0-9-]{0,87}$/u);
-const publicWebsiteTime = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u);
-const publicWebsiteHours = z.object({
-  week: z.array(z.object({ day: z.number().int().min(0).max(6), open: publicWebsiteTime, close: publicWebsiteTime }).strict())
-    .max(7).superRefine((days, context) => {
-      const seen = new Set<number>();
-      for (const [index, day] of days.entries()) {
-        if (seen.has(day.day)) context.addIssue({ code: 'custom', path: [index, 'day'], message: 'Each day must be unique.' });
-        if (day.open >= day.close) context.addIssue({ code: 'custom', path: [index, 'close'], message: 'Closing time must follow opening time.' });
-        seen.add(day.day);
-      }
-    }),
-  note: z.string().min(1).max(500).refine(value => value === value.trim()).optional(),
-}).strict();
-const publicWebsiteSocialUrl = z.string().max(2_048).refine(value => {
-  try {
-    const url = new URL(value);
-    return value === value.trim() && url.protocol === 'https:' && !url.username && !url.password;
-  } catch { return false; }
-});
-const publicWebsiteSite = z.object({
-  siteId: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u),
-  name: z.string().min(1).max(120),
-  legalName: z.string().min(1).max(200).optional(),
-  description: z.string().min(1).max(1_000).optional(),
-  accent: z.string().regex(/^#[0-9a-fA-F]{6}$/u).optional(),
-  socialLinks: z.array(z.object({ label: z.string().min(1).max(80).refine(value => value === value.trim()),
-    url: publicWebsiteSocialUrl }).strict()).max(10).optional(),
-  offices: z.array(z.object({
-    id: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u),
-    name: z.string().min(1).max(120), address: z.string().min(1).max(500),
-    telephone: publicWebsiteTelephone.optional(), email: z.email().max(320).optional(),
-    openingHours: publicWebsiteHours.optional(),
-  }).strict()).min(1).max(20).superRefine((offices, context) => {
-    const seen = new Set<string>();
-    for (const [index, office] of offices.entries()) {
-      if (seen.has(office.id)) context.addIssue({ code: 'custom', path: [index, 'id'], message: 'Office IDs must be unique.' });
-      seen.add(office.id);
-    }
-  }),
-  team: z.array(z.object({
-    id: publicTeamIdentifier,
-    name: z.string().min(1).max(120),
-    title: z.string().min(1).max(160).optional(),
-    officeId: z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u).optional(),
-    telephone: publicWebsiteTelephone.optional(),
-    email: z.email().max(320).optional(),
-  }).strict()).min(1).max(100).optional(),
-}).strict().superRefine((configuration, context) => {
-  const offices = new Set(configuration.offices.map(office => office.id));
-  const team = new Set<string>();
-  for (const [index, member] of (configuration.team ?? []).entries()) {
-    if (team.has(member.id)) context.addIssue({ code: 'custom', path: ['team', index, 'id'], message: 'Team member IDs must be unique.' });
-    team.add(member.id);
-    if (member.officeId !== undefined && !offices.has(member.officeId)) {
-      context.addIssue({ code: 'custom', path: ['team', index, 'officeId'], message: 'Team member office must be public.' });
-    }
-  }
-});
+const publicWebsiteSite = websiteConfigurationPublicSchema;
 
 type CrmBinding = { fetch(request: Request): Promise<Response> };
 
@@ -118,7 +56,7 @@ function error(message: string, status: number): Response {
 function websiteCredentials(request: Request): { siteId: string; authorization: string } | null {
   const siteId = request.headers.get('x-crm-site-id') ?? '';
   const authorization = request.headers.get('authorization') ?? '';
-  return /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u.test(siteId)
+  return gatewayIdentifierPattern(100).test(siteId)
     && /^Bearer [A-Za-z0-9_-]{32,256}$/u.test(authorization)
     ? { siteId, authorization } : null;
 }
@@ -313,7 +251,7 @@ export async function forwardWebsiteSite(request: Request, crm?: CrmBinding): Pr
     if (!response.ok) return await uncached(response);
     const bytes = await boundedBody(response, maxWebsiteRequestBytes);
     let decoded: unknown;
-    try { decoded = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)) as unknown; }
+    try { decoded = decodeJsonBytes(bytes) as unknown; }
     catch { return error('Website site configuration returned an invalid response.', 502); }
     const envelope = typeof decoded === 'object' && decoded !== null ? decoded as Record<string, unknown> : {};
     const parsed = publicWebsiteSite.safeParse(envelope['result']);

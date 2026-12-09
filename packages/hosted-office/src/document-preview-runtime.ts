@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { inflateRawSync } from 'node:zlib';
 import { createConverter, type RenderedImage } from '@deepseek-ai/libreoffice-kit';
 import { SaxesParser } from 'saxes';
+import { readBoundedJson, writeJson } from './http.js';
 
 const MAX_INPUT_BYTES = 20 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 28 * 1024 * 1024;
@@ -150,7 +151,13 @@ function zipEntries(bytes: Uint8Array): ZipEntry[] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = -1;
   for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 65_557); offset--) {
-    if (view.getUint32(offset, true) === 0x06054b50) { eocd = offset; break; }
+    if (view.getUint32(offset, true) !== 0x06054b50) continue;
+    // A signature inside trailing archive data is only the real end-of-central
+    // directory when the record plus its comment ends exactly at EOF.
+    const commentLength = view.getUint16(offset + 20, true);
+    if (offset + 22 + commentLength !== bytes.length) continue;
+    eocd = offset;
+    break;
   }
   if (eocd < 0) throw new PreviewRuntimeError(415, 'invalid_document', 'The Office document archive is invalid.');
   const count = view.getUint16(eocd + 10, true);
@@ -487,22 +494,17 @@ export class DocumentPreviewRuntime {
   }
 }
 
+const previewJsonHeaders = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
+
 async function readJson(req: IncomingMessage): Promise<unknown> {
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  for await (const chunk of req) {
-    const buffer: Uint8Array = Buffer.from(chunk as Uint8Array);
-    length += buffer.length;
-    if (length > MAX_REQUEST_BYTES) throw new PreviewRuntimeError(413, 'request_too_large', 'The preview request is too large.');
-    chunks.push(buffer);
-  }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-  catch { throw new PreviewRuntimeError(400, 'invalid_json', 'The preview request is not valid JSON.'); }
+  return readBoundedJson(req, MAX_REQUEST_BYTES, {
+    tooLarge: () => new PreviewRuntimeError(413, 'request_too_large', 'The preview request is too large.'),
+    invalid: () => new PreviewRuntimeError(400, 'invalid_json', 'The preview request is not valid JSON.'),
+  }, { fatalUtf8: false });
 }
 
 function json(res: ServerResponse, status: number, value: unknown): void {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' });
-  res.end(JSON.stringify(value));
+  writeJson(res, status, value, previewJsonHeaders);
 }
 
 export function installDocumentPreviewRuntime(ctx: { webServer: { register(route: { kind: 'prefix'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }): () => void } }): () => void {

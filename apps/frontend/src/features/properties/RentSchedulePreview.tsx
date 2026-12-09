@@ -1,9 +1,9 @@
 import { useRef, useState, type SubmitEvent } from "react";
 import type { PropertyClient, WorkRecord } from "../../adapters/property-client.js";
-import { errorMessage, formText, Status, stringValue } from "./internal.js";
+import { errorMessage, formText, Status, stringValue, eurFormatter } from "./internal.js";
 
 type RentPeriod = { readonly start: string; readonly endExclusive: string; readonly rentCents: number };
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 
 export function RentSchedulePreview({ client, record }: {
   readonly client: PropertyClient;

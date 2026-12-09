@@ -132,6 +132,52 @@ describe('OIDC provider', () => {
     expect(response.status).toBe(503);
   });
 
+  it('revokes access tokens when the browser session ends or membership lapses', async () => {
+    const f = await fixture();
+    const code = await issuedCode(f);
+    const tokenResponse = await exchange(f, code);
+    expect(tokenResponse.status).toBe(200);
+    const token = await tokenResponse.json() as { access_token: string };
+    const userinfo = () => app.fetch(new Request('https://office.example.com/oidc/userinfo', {
+      headers: { authorization: `Bearer ${token.access_token}` },
+    }), f.env);
+    expect((await userinfo()).status).toBe(200);
+    // Logout deletes the browser session; the access token must die with it.
+    f.db.raw.prepare('DELETE FROM sessions').run();
+    expect((await userinfo()).status).toBe(401);
+  });
+
+  it('refuses token exchange once the authorizing session is gone', async () => {
+    const f = await fixture();
+    const code = await issuedCode(f);
+    f.db.raw.prepare('DELETE FROM sessions').run();
+    const tokenResponse = await exchange(f, code);
+    expect(tokenResponse.status).toBe(400);
+    expect(await tokenResponse.json()).toEqual({ error: 'invalid_grant' });
+  });
+
+  it('accepts client secrets containing colons and rejects malformed Basic credentials', async () => {
+    const f = await fixture();
+    f.env.OIDC_CLIENT_SECRET = 'secret:with:colons';
+    const code = await issuedCode(f);
+    expect((await exchange(f, code, {}, 'secret:with:colons')).status).toBe(200);
+    const malformed = await app.fetch(new Request('https://office.example.com/oidc/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: 'Basic !!!not-base64!!!' },
+      body: 'grant_type=authorization_code',
+    }), f.env);
+    expect(malformed.status).toBe(401);
+    expect(await malformed.json()).toEqual({ error: 'invalid_client' });
+  });
+
+  it('rejects unsupported scopes at authorize', async () => {
+    const f = await fixture();
+    const response = await authorize(f, { scope: 'openid admin' });
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location')!);
+    expect(location.searchParams.get('error')).toBe('invalid_scope');
+  });
+
   it('serves discovery in shared workspace routing', async () => {
     const f = await fixture();
     f.env.WORKSPACE_ROUTING = 'shared';

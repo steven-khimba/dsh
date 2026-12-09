@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { encodeSignedReport, registerObject, registerRecords, registerText, type PropertyRegisterClient,
   type RegisterRecord } from "../../adapters/property-register-client.js";
-import { formText, Status } from "./internal.js";
+import { formText, Status, eurFormatter } from "./internal.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 type Props = { readonly operation: PropertyRegisterClient; readonly tenancy: RegisterRecord };
@@ -9,7 +9,7 @@ type Row = ReturnType<typeof registerObject>;
 const source = "protected_deposit_refund";
 const command = "ledger.protected_deposit.refund";
 const declaration = "I verified the full deposit was refunded to the entitled tenant and matched the external payment to this debit.";
-const eur = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const eur = eurFormatter;
 const money = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) ? eur.format(value / 100) : "Unavailable";
 
 export function TenancyDepositRefund(props: Props) {

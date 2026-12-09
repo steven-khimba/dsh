@@ -2,8 +2,17 @@
 import XCTest
 
 private actor PeopleStub: PeopleServing {
+    private var slowSearchStarted = false
+    private var slowSearchStartWaiter: CheckedContinuation<Void, Never>?
+    private var slowSearchGate: CheckedContinuation<Void, Never>?
+
     func list(kind: PartyKind, query: String, after _: String?) async throws -> PeopleDirectoryResult {
-        if query == "Slow search" { try await Task.sleep(for: .milliseconds(100)) }
+        if query == "Slow search" {
+            slowSearchStarted = true
+            slowSearchStartWaiter?.resume(returning: ())
+            slowSearchStartWaiter = nil
+            await withCheckedContinuation { slowSearchGate = $0 }
+        }
         let title = query.isEmpty ? "Record" : query
         let data = PeopleRecordData(
             displayName: kind == .person ? title : nil, givenName: nil, familyName: nil,
@@ -23,6 +32,16 @@ private actor PeopleStub: PeopleServing {
             )],
             nextCursor: nil
         )
+    }
+
+    func waitUntilSlowSearchStarted() async {
+        if slowSearchStarted { return }
+        await withCheckedContinuation { slowSearchStartWaiter = $0 }
+    }
+
+    func releaseSlowSearch() {
+        slowSearchGate?.resume(returning: ())
+        slowSearchGate = nil
     }
 
     func detail(id _: String) async throws -> PartyDetailResult {
@@ -83,13 +102,15 @@ final class PeopleModelTests: XCTestCase {
 
     @MainActor
     func testClearingSearchRestoresDirectoryAndRejectsLateSearchResponse() async {
-        let model = PeopleModel(repository: PeopleStub())
+        let stub = PeopleStub()
+        let model = PeopleModel(repository: stub)
         model.query = "Slow search"
         let slowSearch = Task { await model.loadCurrent() }
-        try? await Task.sleep(for: .milliseconds(10))
+        await stub.waitUntilSlowSearchStarted()
 
         model.query = ""
         await model.loadCurrent()
+        await stub.releaseSlowSearch()
         await slowSearch.value
 
         XCTAssertEqual(model.current.records.map(\.name), ["Record"])

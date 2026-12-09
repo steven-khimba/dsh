@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { sleep } from './verify-harness.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -7,6 +8,7 @@ import { resolve } from 'node:path';
 import {
   assertBrowserPolicyUnpatched, patchBrowserPolicy,
 } from '../runtime/patch-browser-policy.mjs';
+import { fixtureEnvironment } from './fixture-environment.mjs';
 
 const require = createRequire(import.meta.url);
 /** @typedef {import('node:child_process').ChildProcess & { stdout: import('node:stream').Readable, stderr: import('node:stream').Readable }} CapturedChild */
@@ -44,7 +46,7 @@ async function startSmoke(env) {
   smoke = capture(spawn(process.execPath, ['scripts/smoke.mjs'], {
     cwd: resolve('.'),
     env: {
-      ...env,
+      ...fixtureEnvironment(env),
       OFFICE_SMOKE_DATA: dataRoot,
       OFFICE_BRIDGE_PORT: String(runtimePort),
       OFFICE_SMOKE_GATEWAY_PORT: String(fixturePort),
@@ -84,7 +86,7 @@ async function waitFor(name, operation, timeoutMs = 60_000) {
     } catch (error) {
       lastError = error;
     }
-    await new Promise(resolvePromise => { setTimeout(resolvePromise, 25); });
+    await sleep(25);
   }
   throw new Error(`Timed out waiting for ${name}${lastError instanceof Error ? `: ${lastError.message}` : ''}\n${smokeOutput}`);
 }

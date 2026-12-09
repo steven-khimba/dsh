@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDirectExecution } from './guard-filesystem.mjs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -71,7 +72,7 @@ export async function generateSocialVideoTestMusic(outputDirectory = '.data/soci
   return { directory, cataloguePath, deploymentFragmentPath, catalogue };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isDirectExecution(import.meta.url)) {
   const result = await generateSocialVideoTestMusic(process.argv[2]);
   console.log(`Created test-only social-video music in ${result.directory}`);
   console.log(`Catalogue: ${result.cataloguePath}`);

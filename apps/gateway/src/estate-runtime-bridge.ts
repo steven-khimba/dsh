@@ -5,10 +5,10 @@ import { estateAgentRequestForPrincipal, estateCampaignInputBudget, estateProper
 import { crmPropertyGet, crmPropertyList, type CrmPropertyRow } from './crm-property-store.js';
 import type { PropertyWorkBinding } from './property-work-scope.js';
 import { checkPropertyPriceRegister, lookupEircode, searchPropertyPriceRegister } from './property-price-register.js';
-import { boundedJson } from './security.js';
+import { boundedJson, canonicalJsonString, gatewayIdentifier, now, sha256Hex } from './security.js';
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 
-const propertyIdentifier=z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+const propertyIdentifier = gatewayIdentifier(128);
 const internalIdentifier=z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/u);
 const listQuery=z.object({
   q:z.string().trim().max(200).optional(),type:estatePropertyListType.optional(),category:estatePropertyCategory.optional(),
@@ -170,6 +170,28 @@ async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspac
     return estateAgentRequestForPrincipal(new Request(`https://estate.internal${path.slice('/estate-agents'.length)}`,{
       method:'POST',headers:{'content-type':'application/json'},body:request.body,duplex:'half',
     } as RequestInit),env,principal(workspace));
+  }
+  // Final-valuation confirmation: the valuer confirms in chat (tool-side
+  // question card); this endpoint binds that confirmation to the exact
+  // professional-review payload digest and stores a receipt in the private
+  // workspace. The estate broker re-verifies it before rendering a final report.
+  if (path==='/estate-agents/valuations/confirm'&&request.method==='POST'){
+    if(!conversation||request.headers.get('x-office-session-id')!==conversation.sessionId)return jsonResponse({error:'Valuation confirmation requires the active private conversation.',code:'active_conversation_required'},403);
+    const confirmInput=z.object({
+      reviewPayload:z.record(z.string(),z.unknown()),
+      summary:z.string().trim().min(1).max(1000).optional(),
+    }).strict().parse(await boundedJson(request, 64 * 1024));
+    const payloadDigest=await sha256Hex(new TextEncoder().encode(canonicalJsonString(confirmInput.reviewPayload)));
+    const receiptId=crypto.randomUUID();
+    const createdAt=now();
+    const stub=env.WORKSPACES.getByName(workspace.id);
+    await stub.initialise(workspace.id);
+    await stub.recordValuationConfirmation({
+      receiptId, conversationId: conversation.sessionId, userId: workspace.user_id,
+      payloadDigest, summary: confirmInput.summary ?? '', createdAt, expiresAt: createdAt + 90 * 86400,
+    });
+    return jsonResponse({receiptId, conversationId: conversation.sessionId,
+      confirmedAt: new Date(createdAt * 1000).toISOString().slice(0, 10), payloadDigest});
   }
   const valuationPropertiesPath='/estate-agents/valuations/properties';
   if(path===valuationPropertiesPath&&request.method==='GET'){

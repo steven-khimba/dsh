@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
 import { gateway } from './client.js';
-import { captureStableFile } from './files.js';
+import { captureStableFile, isSavedArtifactId } from './files.js';
 import { RemotePersistence } from './persistence.js';
 import { contentTypeForFilename } from './file-content-type.js';
 
@@ -82,7 +82,7 @@ async function uploadCaptured(
   const saved = await response.json() as SavedArtifact;
   if (saved.filename !== capture.filename || saved.contentType !== capture.contentType
     || saved.bytes !== capture.bytes.byteLength || saved.digest !== capture.digest
-    || !/^[0-9a-f-]{36}$/u.test(saved.id) || !Number.isSafeInteger(saved.version) || saved.version < 1) {
+    || !isSavedArtifactId(saved.id) || !Number.isSafeInteger(saved.version) || saved.version < 1) {
     throw new Error(`Cannot present ${capture.filename}: saved bytes were not confirmed`);
   }
   return {

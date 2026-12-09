@@ -1,6 +1,6 @@
 import { describe,expect,it,vi } from 'vitest';
 import { handleEstateRuntimeRequest } from '../apps/gateway/src/estate-runtime-bridge.js';
-import { now, sha256Hex } from '../apps/gateway/src/security.js';
+import { canonicalJsonString, now, sha256Hex } from '../apps/gateway/src/security.js';
 import type { WorkspaceRecord } from '../apps/gateway/src/types.js';
 import type { PropertyWorkBinding } from '../apps/gateway/src/property-work-scope.js';
 import {
@@ -165,7 +165,24 @@ describe('estate agents private-workspace bridge',()=>{
     expect(mismatched.status).toBe(403);expect(await mismatched.json()).toMatchObject({code:'property_context_mismatch'});
   });
 
-  it('requires an attested active conversation for valuation property operations',async()=>{
+  it('records a final-valuation confirmation receipt bound to the review payload digest',async()=>{
+    const {env,stub}=await environment();
+    const recorded:Array<Record<string,unknown>>=[];
+    (stub as any).recordValuationConfirmation=vi.fn(async(record:Record<string,unknown>)=>{recorded.push(record);});
+    const reviewPayload={review_confirmed:true,confirmed_by:'Qualified Valuer',selected_method_ids:['income-check']};
+    const response=await call(env,'/estate-agents/valuations/confirm','POST',{reviewPayload,summary:'Final valuation confirmed.'});
+    expect(response.status).toBe(200);
+    const body=await response.json() as any;
+    expect(body.receiptId).toBeTruthy();
+    expect(body.conversationId).toBe(sessionId);
+    expect(body.payloadDigest).toBe(await sha256Hex(new TextEncoder().encode(canonicalJsonString(reviewPayload))));
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({receiptId:body.receiptId,conversationId:sessionId,userId:'alice',payloadDigest:body.payloadDigest});
+    const noConversation=await handleEstateRuntimeRequest(new Request('http://office.internal/estate-agents/valuations/confirm',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({reviewPayload})}),env,workspace);
+    expect(noConversation.status).toBe(403);
+  });
+
+  it('requires an attested active conversation for property operations',async()=>{
     const {env}=await environment();property(env,'p1');
     const request=new Request('http://office.internal/estate-agents/valuations/properties?q=Main%20Street');
     expect((await handleEstateRuntimeRequest(request,env,workspace)).status).toBe(403);

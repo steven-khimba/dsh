@@ -111,6 +111,13 @@ struct ConversationFollowTests {
         #expect(windows.sources.count == 1)
     }
 
+    @Test func nativeLinksRequireHttps() {
+        let httpSource = "Sources:\n- [Open](http://example.com/page)"
+        #expect(ConversationAssistantContent(httpSource).sources.isEmpty)
+        #expect(ConversationAssistantContent.markdown("See [x](http://example.com)").runs.allSatisfy { $0.link == nil })
+        #expect(ConversationAssistantContent.markdown("See [x](https://example.com)").runs.contains { $0.link != nil })
+    }
+
     @Test func nativeTimelineSuppressesOnlyProgressWithAMatchingActivity() {
         let fetch = "_Web page fetch requested…_"
         let search = "_Web search requested…_"

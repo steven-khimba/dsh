@@ -12,17 +12,13 @@ import {
 import { CataloguePhotoError, fetchCataloguePhoto } from './catalogue-photo.js';
 import { bridgeCallerAuthorised } from './crm-bridge.js';
 import { estateContentType } from './estate-content-type.js';
-import { boundedBody, bytesToBase64, integerLimit, sha256Hex } from './security.js';
+import { boundedBody, bytesToBase64, canonicalJsonString, integerLimit, jsonNoStore as json, now as epochNow, sha256Hex, gatewayIdentifier, decodeJsonBytes, boundedJson } from './security.js';
 import type { Env } from './types.js';
 
-const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+const identifier = gatewayIdentifier(128);
 
 function parseJson(value: string): unknown {
   return JSON.parse(value) as unknown;
-}
-
-function json(body: unknown, status = 200): Response {
-  return Response.json(body, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
 }
 
 const brochureRequest = dshBrochureRenderRequestSchema;
@@ -83,9 +79,12 @@ async function digestMatches(bytes: Uint8Array, expected: string): Promise<boole
   let binary = ''; for (const byte of digestBytes) binary += String.fromCharCode(byte);
   return expected === btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
 }
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)]));
+// Legacy locale-sorted canonical form. Retained ONLY to (a) verify digests
+// stored before the codepoint sort landed and (b) stamp the brand digest
+// that crosses to CRM, whose digest stability must not change silently.
+function legacyCanonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(legacyCanonical);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, legacyCanonical(item)]));
   return value;
 }
 function decode(value: string): Uint8Array {
@@ -183,7 +182,7 @@ async function finishPreparedBrochure(env: Env, row: Reservation): Promise<Reser
     }
   }
   await env.DB.prepare("UPDATE dsh_brochure_reservations SET status='queued',updated_at=? WHERE agency_id=? AND job_id=? AND status='running' AND attempts=0")
-    .bind(Math.floor(Date.now() / 1000), row.agency_id, row.job_id).run();
+    .bind(epochNow(), row.agency_id, row.job_id).run();
   return (await reservation(env, row.agency_id, row.job_id, true))!;
 }
 
@@ -235,7 +234,7 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
   if (!brandRow) throw new Error('active brand required');
   const specification = parseJson(brandRow.specification_json);
   const sourceAssetIds = z.array(identifier).max(100).parse(JSON.parse(brandRow.source_asset_ids || '[]'));
-  const brand = { id: brandRow.id, version: brandRow.version, revision: brandRow.revision, status: 'active', specification, digest: await sha256(JSON.stringify(canonical(specification))) };
+  const brand = { id: brandRow.id, version: brandRow.version, revision: brandRow.revision, status: 'active', specification, digest: await sha256(JSON.stringify(legacyCanonical(specification))) };
   await checkBrochureActor(env, agencyId, input.requestedBy);
   // Reserve the maximum renderer output before downloading or copying inputs.
   // The final insert repeats this check atomically against all durable reservations.
@@ -245,7 +244,7 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
   const cataloguePhotos: CataloguePhoto[] = input.marketing.cataloguePhotos ?? (input.marketing.cataloguePhotoUrls ?? []).map(url => ({ url }));
   if (cataloguePhotos.length !== new Set(cataloguePhotos.map(photo => photo.url)).size) throw new TypeError('duplicate gallery photo');
   if (input.assets.length + cataloguePhotos.length + sourceAssetIds.length > 100) throw new CataloguePhotoError('too_large', 'The selected photos, documents and required brand files exceed the 100-file limit. Deselect some files and try again.');
-  const jobId = crypto.randomUUID(), now = Math.floor(Date.now() / 1000);
+  const jobId = crypto.randomUUID(), now = epochNow();
   type SourceMetadata = Pick<BrochureInput['assets'][number], 'filename' | 'kind' | 'contentType' | 'digest'>;
   const stored: Array<{ id: string; key: string; size: number; item: SourceMetadata; bytes: Uint8Array }> = [];
   function stage(item: SourceMetadata, bytes: Uint8Array) {
@@ -312,7 +311,7 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
     // remove every exact key without creating an untracked object.
     if (committed) {
       await env.DB.prepare("UPDATE dsh_brochure_reservations SET status='failed',error=?,updated_at=? WHERE agency_id=? AND job_id=? AND status='running' AND attempts=0")
-        .bind((error instanceof Error ? error.message : 'Source upload failed').slice(0, 1000), Math.floor(Date.now() / 1000), agencyId, jobId).run();
+        .bind((error instanceof Error ? error.message : 'Source upload failed').slice(0, 1000), epochNow(), agencyId, jobId).run();
     }
     throw error;
   }
@@ -320,7 +319,7 @@ async function startBrochure(env: Env, agencyId: string, input: BrochureInput, r
 
 async function blockBrochure(env: Env, claim: Reservation, issues: z.infer<typeof brochureIssue>[], message: string): Promise<Reservation> {
   await env.DB.prepare("UPDATE dsh_brochure_reservations SET status='blocked',issues_json=?,error=?,updated_at=? WHERE agency_id=? AND job_id=? AND status='running' AND attempts=?")
-    .bind(JSON.stringify(issues), message, Math.floor(Date.now() / 1000), claim.agency_id, claim.job_id, claim.attempts).run();
+    .bind(JSON.stringify(issues), message, epochNow(), claim.agency_id, claim.job_id, claim.attempts).run();
   return (await reservation(env, claim.agency_id, claim.job_id, true))!;
 }
 
@@ -347,7 +346,7 @@ async function clearTrackedBrochureOutputs(env: Env, agencyId: string, jobId: st
 }
 
 async function processBrochure(env: Env, row: Reservation, deadlineAt: number): Promise<Reservation> {
-  const now = Math.floor(Date.now() / 1000);
+  const now = epochNow();
   const claimed = await env.DB.prepare("UPDATE dsh_brochure_reservations SET status='running',attempts=attempts+1,updated_at=? WHERE agency_id=? AND job_id=? AND attempts<3 AND (status IN ('queued','retry') OR (status='running' AND updated_at<?)) RETURNING *")
     .bind(now, row.agency_id, row.job_id, now - crmBrochureStaleSeconds(env)).first<Reservation>();
   if (!claimed) return (await reservation(env, row.agency_id, row.job_id, true))!;
@@ -395,7 +394,7 @@ async function processBrochure(env: Env, row: Reservation, deadlineAt: number): 
     if (blocking) {
       return await blockBrochure(env, claimed, output.result.issues, blocking.message);
     }
-    const ts = Math.floor(Date.now() / 1000);
+    const ts = epochNow();
     const currentClaim = `SELECT 1 FROM dsh_brochure_reservations
       WHERE agency_id=? AND job_id=? AND status='running' AND attempts=? AND EXISTS (${activeBrochureActor})`;
     const claimBindings = [row.agency_id, row.job_id, claimed.attempts, row.agency_id, claimed.actor_user_id];
@@ -453,7 +452,7 @@ async function processBrochure(env: Env, row: Reservation, deadlineAt: number): 
     const retry = !(error instanceof BrochureActorInactive || error instanceof BrochurePermanentFailure
       || message.startsWith('Permanent job failure:')) && claimed.attempts < 3;
     await env.DB.prepare("UPDATE dsh_brochure_reservations SET status=?,error=?,updated_at=? WHERE agency_id=? AND job_id=? AND status='running' AND attempts=?")
-      .bind(retry ? 'retry' : 'failed', message, Math.floor(Date.now() / 1000), row.agency_id, row.job_id, claimed.attempts).run();
+      .bind(retry ? 'retry' : 'failed', message, epochNow(), row.agency_id, row.job_id, claimed.attempts).run();
   } finally { await env.ESTATE_CONTAINERS.getByName(row.job_id).cancel().catch(() => {}); }
   return (await reservation(env, row.agency_id, row.job_id, true))!;
 }
@@ -466,7 +465,7 @@ export async function runCrmBrochureJob(env: Env, agencyId: string, jobId: strin
   let row = await reservation(env, agencyId, jobId, true);
   if (!row) return { status: 'missing', retryAt: null };
   const staleAfter = crmBrochureStaleSeconds(env);
-  const nowSeconds = Math.floor(Date.now() / 1000);
+  const nowSeconds = epochNow();
   if (row.status === 'running' && row.attempts >= 3 && row.updated_at < nowSeconds - staleAfter) {
     await env.DB.prepare(`UPDATE dsh_brochure_reservations
       SET status='failed',error='The brochure render could not be recovered.',updated_at=?
@@ -487,7 +486,7 @@ export async function runCrmBrochureJob(env: Env, agencyId: string, jobId: strin
 }
 
 async function cleanupFailedCrmBrochures(env: Env): Promise<unknown[]> {
-  const cutoff = Math.floor(Date.now() / 1000) - failedBrochureRetentionSeconds;
+  const cutoff = epochNow() - failedBrochureRetentionSeconds;
   const total = await env.DB.prepare(`SELECT COUNT(*) AS total FROM dsh_brochure_reservations
     WHERE status='failed' AND updated_at<?`).bind(cutoff).first<number>('total') ?? 0;
   const offset = total > crmBrochureCleanupBatchSize
@@ -536,7 +535,7 @@ export async function processCrmBrochureJobs(env: Env): Promise<void> {
     console.error(JSON.stringify({ event: 'dsh_brochure_retention_scan_failed',
       category: error instanceof Error ? error.name : 'Unknown' }));
   }
-  const stale = Math.floor(Date.now() / 1000) - crmBrochureStaleSeconds(env) - 1;
+  const stale = epochNow() - crmBrochureStaleSeconds(env) - 1;
   try {
     const reconcileBatchSize = 50;
     const total = await env.DB.prepare(`SELECT COUNT(*) AS total FROM dsh_brochure_reservations
@@ -614,7 +613,7 @@ async function acknowledgeBrochure(env: Env, agencyId: string, jobId: string, in
   await env.DB.batch([
     env.DB.prepare(`UPDATE dsh_brochure_reservations SET snapshot_json=?,updated_at=?
       WHERE agency_id=? AND job_id=? AND status='succeeded' AND snapshot_json=?`)
-      .bind(nextSnapshot, Math.floor(Date.now() / 1000), agencyId, jobId, row.snapshot_json),
+      .bind(nextSnapshot, epochNow(), agencyId, jobId, row.snapshot_json),
     env.DB.prepare('DELETE FROM dsh_brochure_source_assets WHERE agency_id=? AND job_id=?').bind(agencyId, jobId),
     env.DB.prepare('DELETE FROM dsh_brochure_files WHERE agency_id=? AND job_id=?').bind(agencyId, jobId),
   ]);
@@ -634,18 +633,18 @@ async function brochure(request: Request, env: Env, schedule: (task: Promise<unk
     if (url.search) return json({ error: 'Not found.' }, 404);
     if (request.method === 'POST' && url.pathname === '/crm/brochures/render') {
       const bytes = await boundedBody(request, 72 * 1024 * 1024);
-      const input = brochureRequest.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)));
+      const input = brochureRequest.parse(decodeJsonBytes(bytes));
       if (input.marketing.source.agencyId !== agencyId.data) return json({ error: 'Forbidden.' }, 403);
-      const requestDigest = await sha256(JSON.stringify(canonical(input))), existing = await reservation(env, agencyId.data, input.idempotencyKey);
-      if (existing && existing.request_digest !== requestDigest) return json({ error: 'This idempotency key belongs to another render request.' }, 409);
-      const current = await startBrochure(env, agencyId.data, input, requestDigest);
+      const requestDigest = await sha256(canonicalJsonString(input)), existing = await reservation(env, agencyId.data, input.idempotencyKey);
+      const legacyDigest = existing ? await sha256(JSON.stringify(legacyCanonical(input))) : requestDigest;
+      if (existing && existing.request_digest !== requestDigest && existing.request_digest !== legacyDigest) return json({ error: 'This idempotency key belongs to another render request.' }, 409);
+      const current = await startBrochure(env, agencyId.data, input, existing?.request_digest ?? requestDigest);
       if (['queued','retry'].includes(current.status)) schedule(env.ESTATE_JOBS.getByName(current.job_id).enqueueCrm(current.agency_id, current.job_id));
       return await brochureResult(env, current);
     }
     const acknowledgementMatch = /^\/crm\/brochures\/jobs\/([^/]+)\/acknowledge$/u.exec(url.pathname);
     if (request.method === 'POST' && acknowledgementMatch) {
-      const input = brochureAcknowledgement.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false })
-        .decode(await boundedBody(request, 256 * 1024))));
+      const input = brochureAcknowledgement.parse(await boundedJson(request, 256 * 1024));
       const jobId = identifier.parse(decodeURIComponent(acknowledgementMatch[1]!));
       return await acknowledgeBrochure(env, agencyId.data, jobId, input);
     }

@@ -7,9 +7,9 @@ import { membership } from './db.js';
 import { draftProperty, renderDraftPdf } from './crm-draft-pdf.js';
 import { loadBrochureArtwork } from './crm-brochure-artwork.js';
 import { brochureStyleUpdate, loadBrochureFonts, maxBrochureStyleBytes, validateBrochureLogo, workspaceBrochureStyle } from './crm-brochure-style.js';
-import { forwardedCrmHeaders } from './crm-forwarding.js';
-import type { PropertyWorkAuthorisation } from './crm-runtime-scope.js';
-import { boundedBody, boundedJson, requireSameOrigin, sha256Hex } from './security.js';
+import { crmActor as actor, crmErrorMessage, crmFetch, crmIdentifier as identifier, crmRequest } from './crm-forwarding.js';
+import { boundedBody, boundedJson, jsonNoStore as json, requireSameOrigin, sha256Hex, decodeJsonBytes } from './security.js';
+import { websiteConfigurationWriteSchema as websiteConfiguration, websiteIdentifier } from './website-configuration-schema.js';
 import type { AppBindings, Env, Principal } from './types.js';
 import { getCrmAccess, getCrmScope } from './crm-access.js';
 import { nativeError, nativeOwnerResponse } from './native-errors.js';
@@ -34,103 +34,12 @@ export {
   type CurrentPropertyWorkModelContext,
 } from './crm-runtime-integration.js';
 
-const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
-const websiteIdentifier = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u);
-const publicTeamIdentifier = z.string().regex(/^public-team-[a-z0-9][a-z0-9-]{0,87}$/u);
-const websiteTelephone = z.string().trim().min(1).max(100).regex(/^\+?[0-9(). -]+$/u).refine(value => {
-  const digits = value.replace(/\D/gu, '').length;
-  return digits >= 7 && digits <= 15;
-}, 'Telephone numbers must contain 7 to 15 digits.');
-const websiteTime = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/u);
-const websiteOpeningHours = z.object({
-  week: z.array(z.object({ day: z.number().int().min(0).max(6), open: websiteTime, close: websiteTime }).strict())
-    .max(7).superRefine((days, context) => {
-      const seen = new Set<number>();
-      for (const [index, day] of days.entries()) {
-        if (seen.has(day.day)) context.addIssue({ code: 'custom', path: [index, 'day'], message: 'Each day must be unique.' });
-        if (day.open >= day.close) context.addIssue({ code: 'custom', path: [index, 'close'], message: 'Closing time must follow opening time.' });
-        seen.add(day.day);
-      }
-    }),
-  note: z.string().trim().min(1).max(500).optional(),
-}).strict();
-const websiteSocialUrl = z.string().max(2_048).refine(value => {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password;
-  } catch { return false; }
-}, 'Enter a valid HTTPS URL without credentials.');
-const websiteConfiguration = z.object({
-  name: z.string().trim().min(1).max(120),
-  legalName: z.string().trim().min(1).max(200).optional(),
-  description: z.string().trim().min(1).max(1_000).optional(),
-  accent: z.string().regex(/^#[0-9a-fA-F]{6}$/u).optional(),
-  socialLinks: z.array(z.object({ label: z.string().trim().min(1).max(80), url: websiteSocialUrl }).strict()).max(10).optional(),
-  offices: z.array(z.object({
-    id: websiteIdentifier,
-    name: z.string().trim().min(1).max(120),
-    address: z.string().trim().min(1).max(500),
-    telephone: websiteTelephone.optional(),
-    email: z.email().max(320).optional(),
-    openingHours: websiteOpeningHours.optional(),
-  }).strict()).min(1).max(20).superRefine((offices, context) => {
-    const seen = new Set<string>();
-    for (const [index, office] of offices.entries()) {
-      if (seen.has(office.id)) context.addIssue({ code: 'custom', path: [index, 'id'], message: 'Office IDs must be unique.' });
-      seen.add(office.id);
-    }
-  }),
-  team: z.array(z.object({
-    id: publicTeamIdentifier,
-    name: z.string().trim().min(1).max(120),
-    title: z.string().trim().min(1).max(160).optional(),
-    officeId: websiteIdentifier.optional(),
-    telephone: websiteTelephone.optional(),
-    email: z.email().max(320).optional(),
-  }).strict()).min(1).max(100).optional(),
-}).strict().superRefine((configuration, context) => {
-  const offices = new Set(configuration.offices.map(office => office.id));
-  const team = new Set<string>();
-  for (const [index, member] of (configuration.team ?? []).entries()) {
-    if (team.has(member.id)) context.addIssue({ code: 'custom', path: ['team', index, 'id'], message: 'Team member IDs must be unique.' });
-    team.add(member.id);
-    if (member.officeId !== undefined && !offices.has(member.officeId)) {
-      context.addIssue({ code: 'custom', path: ['team', index, 'officeId'], message: 'Team member office must be public.' });
-    }
-  }
-});
 const maximumCrmDraftPropertyResponseBytes = 2 * 1024 * 1024;
-const maximumCrmErrorResponseBytes = 64 * 1024;
 const trackedValuationOperations = new Set([
   'prospect.save', 'prospect.convert', 'valuation.case.create', 'valuation.version.submit',
   'valuation.version.review', 'valuation.version.issue',
 ]);
 
-function json(body: unknown, status = 200): Response {
-  return Response.json(body, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
-}
-
-async function crmErrorMessage(response: Response): Promise<string> {
-  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(response, maximumCrmErrorResponseBytes)); }
-  catch { return ''; }
-}
-function crmRequest(request: Request, actor: { agencyId: string; userId: string }, human = false, targetPath?: string,
-  workScope?: PropertyWorkAuthorisation): Request {
-  const source = new URL(request.url);
-  const headers = forwardedCrmHeaders(request);
-  headers.set('x-crm-agency-id', identifier.parse(actor.agencyId));
-  headers.set('x-crm-user-id', identifier.parse(actor.userId));
-  if (human) headers.set('x-crm-human-confirmation', '1');
-  if (workScope) {
-    const encoded = JSON.stringify(workScope);
-    if (encoded.length > 8_192) throw new HTTPException(400, { message: 'The property work scope is too large.' });
-    headers.set('x-crm-property-work-scope', encoded);
-  }
-  return new Request(`https://crm.internal${targetPath ?? source.pathname}`, {
-    method: request.method, headers, body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
-    redirect: 'manual', signal: request.signal, duplex: request.body ? 'half' : undefined,
-  } as RequestInit);
-}
 
 
 /** Same-origin account route for direct staff actions and real human confirmations. */
@@ -142,7 +51,7 @@ crmAccountRoutes.get('/openapi.json', async c => {
 async function staffDirectory(c: Context<AppBindings>): Promise<Response> {
   const principal = c.get('principal');
   const agencyId = principal.organisationId;
-  const unavailable = () => c.json({ error: 'The staff directory requires People access.' }, 403);
+  const unavailable = () => c.json({ error: { code: 'forbidden', message: 'The staff directory requires People access.' } }, 403);
   if (!c.env.CRM || !agencyId) return unavailable();
   const access = await getCrmAccess(c.env, principal);
   if (!access.crmPeopleEnabled) return unavailable();
@@ -166,7 +75,7 @@ crmAccountRoutes.get('/staff', staffDirectory);
 crmAccountRoutes.get('/provider-connections', async c => {
   const principal = c.get('principal');
   await membership(c.env, principal, ['owner', 'admin']);
-  if (await getCrmScope(c.env, principal) !== 'full') return c.json({ error: 'CRM provider connections are unavailable for this organisation.' }, 403);
+  if (await getCrmScope(c.env, principal) !== 'full') return c.json({ error: { code: 'forbidden', message: 'CRM provider connections are unavailable for this organisation.' } }, 403);
   const { agencyId } = actor(principal);
   const rows = await c.env.DB.prepare(`SELECT con.id,con.provider,con.email,con.scopes,con.status,con.generation,
       con.user_id AS designatedOwnerId,u.name AS ownerName,m.role AS ownerRole
@@ -270,7 +179,7 @@ async function websiteConfigurationResponse(
 ): Promise<Response> {
   if (!upstream.ok) return accountResponse(upstream, agencyId);
   try {
-    const decoded: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(upstream, 64 * 1024)));
+    const decoded: unknown = await boundedJson(upstream, 64 * 1024);
     const parsed = z.looseObject({ result: z.looseObject({ siteId: websiteIdentifier }) }).safeParse(decoded);
     if (!parsed.success) throw new Error('Invalid CRM configuration response');
     const headers = new Headers(upstream.headers);
@@ -280,7 +189,7 @@ async function websiteConfigurationResponse(
     headers.set('x-office-organisation', agencyId);
     const { siteId } = parsed.data.result;
     if (expectedSiteId !== undefined && siteId !== expectedSiteId) {
-      return accountResponse(json({ error: 'This website belongs to another agency.' }, 403), agencyId);
+      return accountResponse(json({ error: { code: 'forbidden', message: 'This website belongs to another agency.' } }, 403), agencyId);
     }
     const publicOrigin = websitePublicOrigin(env, siteId);
     const editorAreas = websiteEditorAreas(env, siteId);
@@ -289,7 +198,7 @@ async function websiteConfigurationResponse(
       ...(publicOrigin === null ? {} : { publicOrigin }) } }),
     { status: upstream.status, headers });
   } catch {
-    return accountResponse(json({ error: 'The CRM returned an invalid website configuration.' }, 502), agencyId);
+    return accountResponse(json({ error: { code: 'bad_gateway', message: 'The CRM returned an invalid website configuration.' } }, 502), agencyId);
   }
 }
 
@@ -301,7 +210,7 @@ async function loadWebsiteConfiguration(
   const current = actor(principal, options.requireActiveCrmMembership);
   await membership(c.env, principal, ['owner', 'admin']);
   if (!await getCrmScope(c.env, principal)) {
-    return accountResponse(json({ error: 'Website configuration is unavailable for this workspace.' }, 403), current.agencyId);
+    return accountResponse(json({ error: { code: 'forbidden', message: 'Website configuration is unavailable for this workspace.' } }, 403), current.agencyId);
   }
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
@@ -324,11 +233,11 @@ async function saveWebsiteConfiguration(
   const current = actor(principal, options.requireActiveCrmMembership);
   await membership(c.env, principal, ['owner', 'admin']);
   if (!await getCrmScope(c.env, principal)) {
-    return accountResponse(json({ error: 'Website configuration is unavailable for this workspace.' }, 403), current.agencyId);
+    return accountResponse(json({ error: { code: 'forbidden', message: 'Website configuration is unavailable for this workspace.' } }, 403), current.agencyId);
   }
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 32 * 1024))); }
-  catch { return accountResponse(json({ error: 'Enter valid public website details.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, 32 * 1024); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Enter valid public website details.' } }, 400), current.agencyId); }
   const parsed = z.object({
     confirmed: z.literal(true),
     input: z.object({
@@ -338,10 +247,10 @@ async function saveWebsiteConfiguration(
     }).strict(),
   }).strict().safeParse(body);
   if (!parsed.success) {
-    return accountResponse(json({ error: 'Review and explicitly confirm valid public website details.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'Review and explicitly confirm valid public website details.' } }, 400), current.agencyId);
   }
   if (options.expectedSiteId !== undefined && parsed.data.input.siteId !== options.expectedSiteId) {
-    return accountResponse(json({ error: 'This website editing session is scoped to another site.' }, 403), current.agencyId);
+    return accountResponse(json({ error: { code: 'forbidden', message: 'This website editing session is scoped to another site.' } }, 403), current.agencyId);
   }
   const canonical = JSON.stringify(parsed.data.input);
   const idempotencyKey = `website-site-configuration:${await sha256Hex(new TextEncoder().encode(canonical))}`;
@@ -459,7 +368,7 @@ crmAccountRoutes.get('/brochure-style', async c => {
   const principal = c.get('principal');
   const { agencyId } = actor(principal);
   await membership(c.env, principal, ['owner']);
-  if (!await getCrmScope(c.env, principal)) return c.json({ error: 'Brochure style is unavailable for this workspace.' }, 403);
+  if (!await getCrmScope(c.env, principal)) return c.json({ error: { code: 'forbidden', message: 'Brochure style is unavailable for this workspace.' } }, 403);
   return accountResponse(json(await workspaceBrochureStyle(c.env, agencyId)), agencyId);
 });
 crmAccountRoutes.put('/brochure-style', async c => {
@@ -467,16 +376,16 @@ crmAccountRoutes.put('/brochure-style', async c => {
   const principal = c.get('principal');
   const { agencyId, userId } = actor(principal);
   await membership(c.env, principal, ['owner']);
-  if (!await getCrmScope(c.env, principal)) return c.json({ error: 'Brochure style is unavailable for this workspace.' }, 403);
+  if (!await getCrmScope(c.env, principal)) return c.json({ error: { code: 'forbidden', message: 'Brochure style is unavailable for this workspace.' } }, 403);
   const bytes = await boundedBody(c.req.raw, maxBrochureStyleBytes);
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(bytes)); }
-  catch { return c.json({ error: 'Invalid brochure style.' }, 400); }
+  try { body = decodeJsonBytes(bytes); }
+  catch { return c.json({ error: { code: 'invalid_request', message: 'Invalid brochure style.' } }, 400); }
   const parsed = brochureStyleUpdate.safeParse(body);
-  if (!parsed.success) return c.json({ error: 'Check the brochure name, colour and logo.' }, 400);
+  if (!parsed.success) return c.json({ error: { code: 'invalid_request', message: 'Check the brochure name, colour and logo.' } }, 400);
   const { revision, style } = parsed.data;
   if (style.logo && !await validateBrochureLogo(style.logo)) {
-    return c.json({ error: 'Use a readable PNG or JPEG logo up to 144 KB and 1.5 megapixels.' }, 400);
+    return c.json({ error: { code: 'invalid_request', message: 'Use a readable PNG or JPEG logo up to 144 KB and 1.5 megapixels.' } }, 400);
   }
   const saved = await c.env.DB.withSession('first-primary').prepare(`
     INSERT INTO dsh_brochure_styles(agency_id,revision,style_json)
@@ -488,20 +397,20 @@ crmAccountRoutes.put('/brochure-style', async c => {
     WHERE dsh_brochure_styles.revision=?
     RETURNING revision
   `).bind(JSON.stringify(style), userId, agencyId, revision, revision, revision).first<{ revision: number }>();
-  if (!saved) return c.json({ error: 'The brochure style or workspace access changed. Reopen the settings and try again.' }, 409);
+  if (!saved) return c.json({ error: { code: 'conflict', message: 'The brochure style or workspace access changed. Reopen the settings and try again.' } }, 409);
   return accountResponse(json({ revision: saved.revision, style }), agencyId);
 });
 crmAccountRoutes.get('/properties/:propertyId/draft-pdf', async c => {
   const principal = c.get('principal');
   const current = actor(principal, true);
   if (c.req.query('workspace') !== current.agencyId) {
-    return c.json({ error: 'Your workspace changed. Open the property again to preview its brochure.' }, 409);
+    return c.json({ error: { code: 'conflict', message: 'Your workspace changed. Open the property again to preview its brochure.' } }, 409);
   }
   const propertyId = identifier.safeParse(c.req.param('propertyId'));
-  if (!propertyId.success) return c.json({ error: 'Invalid draft brochure request.' }, 400);
+  if (!propertyId.success) return c.json({ error: { code: 'invalid_request', message: 'Invalid draft brochure request.' } }, 400);
   const instructionId = c.req.query('instructionId');
   if (instructionId !== undefined && !identifier.safeParse(instructionId).success) {
-    return c.json({ error: 'Invalid instruction for this draft.' }, 400);
+    return c.json({ error: { code: 'invalid_request', message: 'Invalid instruction for this draft.' } }, 400);
   }
 
   const draft = await crmDraftBrochure(c.env, principal, propertyId.data, instructionId, c.req.raw.signal, false);
@@ -520,11 +429,11 @@ crmAccountRoutes.post('/properties/:propertyId/brochures', async c => {
   const propertyId = identifier.parse(c.req.param('propertyId'));
   let body: unknown;
   const bytes = await boundedBody(c.req.raw, 16 * 1024);
-  try { body = JSON.parse(new TextDecoder().decode(bytes)); }
-  catch { return accountResponse(json({ error: 'Invalid property brochure request.' }, 400), current.agencyId); }
+  try { body = decodeJsonBytes(bytes); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid property brochure request.' } }, 400), current.agencyId); }
   const parsed = propertyBrochureEnvelope.safeParse(body);
   if (!parsed.success || (parsed.data.input.propertyId !== undefined && parsed.data.input.propertyId !== propertyId)) {
-    return accountResponse(json({ error: 'The brochure request must match the open property.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'The brochure request must match the open property.' } }, 400), current.agencyId);
   }
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
@@ -537,11 +446,11 @@ crmAccountRoutes.post('/properties/:propertyId/marketing-review', async c => {
   const current = actor(c.get('principal'), true);
   const propertyId = identifier.safeParse(c.req.param('propertyId'));
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 16 * 1024))); }
-  catch { return accountResponse(json({ error: 'Invalid property review request.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, 16 * 1024); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid property review request.' } }, 400), current.agencyId); }
   const parsed = propertyReviewEnvelope.safeParse(body);
   if (!propertyId.success || !parsed.success || parsed.data.input.id !== propertyId.data) {
-    return accountResponse(json({ error: 'The review request must match the open property.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'The review request must match the open property.' } }, 400), current.agencyId);
   }
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
@@ -555,12 +464,12 @@ crmAccountRoutes.post('/properties/:propertyId/bers/:berId/review', async c => {
   const propertyId = identifier.safeParse(c.req.param('propertyId'));
   const berId = identifier.safeParse(c.req.param('berId'));
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 16 * 1024))); }
-  catch { return accountResponse(json({ error: 'Invalid BER review request.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, 16 * 1024); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid BER review request.' } }, 400), current.agencyId); }
   const parsed = propertyBerReviewEnvelope.safeParse(body);
   if (!propertyId.success || !berId.success || !parsed.success
     || parsed.data.input.propertyId !== propertyId.data || parsed.data.input.id !== berId.data) {
-    return accountResponse(json({ error: 'The BER review must match the open property and current certificate.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'The BER review must match the open property and current certificate.' } }, 400), current.agencyId);
   }
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
@@ -574,12 +483,12 @@ crmAccountRoutes.post('/properties/:propertyId/instructions/:instructionId/marke
   const propertyId = identifier.safeParse(c.req.param('propertyId'));
   const instructionId = identifier.safeParse(c.req.param('instructionId'));
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 16 * 1024))); }
-  catch { return accountResponse(json({ error: 'Invalid instruction approval request.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, 16 * 1024); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid instruction approval request.' } }, 400), current.agencyId); }
   const parsed = propertyInstructionApprovalEnvelope.safeParse(body);
   if (!propertyId.success || !instructionId.success || !parsed.success
     || parsed.data.input.propertyId !== propertyId.data || parsed.data.input.id !== instructionId.data) {
-    return accountResponse(json({ error: 'The approval must match the open property and selected instruction.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'The approval must match the open property and selected instruction.' } }, 400), current.agencyId);
   }
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
@@ -593,14 +502,14 @@ crmAccountRoutes.post('/catalogue-manifests/replace/usage', async c => {
   const current = actor(principal, true);
   await membership(c.env, principal, ['owner', 'admin']);
   if (await getCrmScope(c.env, principal) !== 'catalogue_demo') {
-    return accountResponse(json({ error: 'Catalogue replacement inspection is available only in the catalogue demo workspace.' }, 403), current.agencyId);
+    return accountResponse(json({ error: { code: 'forbidden', message: 'Catalogue replacement inspection is available only in the catalogue demo workspace.' } }, 403), current.agencyId);
   }
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, maximumCatalogueManifestBytes))); }
-  catch { return accountResponse(json({ error: 'Select a valid catalogue manifest up to 8 MB.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, maximumCatalogueManifestBytes); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Select a valid catalogue manifest up to 8 MB.' } }, 400), current.agencyId); }
   const envelope = z.object({ input: availableCatalogueManifest }).strict().safeParse(body);
   if (!envelope.success) {
-    return accountResponse(json({ error: 'This is not a valid guarded replacement manifest.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'This is not a valid guarded replacement manifest.' } }, 400), current.agencyId);
   }
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
@@ -619,18 +528,18 @@ crmAccountRoutes.post('/catalogue-manifests/:action', async c => {
   const scope = await getCrmScope(c.env, principal);
   if (action !== 'sync' && action !== 'replace') return c.notFound();
   if (!scope || action === 'replace' && scope !== 'catalogue_demo') {
-    return accountResponse(json({ error: action === 'replace'
+    return accountResponse(json({ error: { code: 'forbidden', message: action === 'replace'
       ? 'Catalogue replacement is available only in the catalogue demo workspace.'
-      : 'Catalogue synchronisation is unavailable for this workspace.' }, 403), current.agencyId);
+      : 'Catalogue synchronisation is unavailable for this workspace.' } }, 403), current.agencyId);
   }
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, maximumCatalogueManifestBytes))); }
-  catch { return accountResponse(json({ error: 'Select a valid catalogue manifest up to 8 MB.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, maximumCatalogueManifestBytes); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Select a valid catalogue manifest up to 8 MB.' } }, 400), current.agencyId); }
   const envelope = z.object({ input: action === 'sync' ? recentCatalogueManifest : availableCatalogueManifest }).strict().safeParse(body);
   if (!envelope.success) {
-    return accountResponse(json({ error: action === 'sync'
+    return accountResponse(json({ error: { code: 'invalid_request', message: action === 'sync'
       ? 'This is not a valid recent-transactions manifest.'
-      : 'This is not a valid guarded replacement manifest.' }, 400), current.agencyId);
+      : 'This is not a valid guarded replacement manifest.' } }, 400), current.agencyId);
   }
   const operation = action === 'sync' ? 'demo.catalogue.sync' : 'demo.catalogue.replace';
   const request = new Request(c.req.url, {
@@ -668,7 +577,7 @@ crmAccountRoutes.get('/website-routing', async c => {
   const current = actor(principal, true);
   await membership(c.env, principal, ['owner', 'admin']);
   if (!await getCrmScope(c.env, principal)) {
-    return accountResponse(json({ error: 'Website routing is unavailable for this workspace.' }, 403), current.agencyId);
+    return accountResponse(json({ error: { code: 'forbidden', message: 'Website routing is unavailable for this workspace.' } }, 403), current.agencyId);
   }
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
@@ -683,13 +592,13 @@ crmAccountRoutes.put('/website-routing', async c => {
   const current = actor(principal, true);
   await membership(c.env, principal, ['owner', 'admin']);
   if (!await getCrmScope(c.env, principal)) {
-    return accountResponse(json({ error: 'Website routing is unavailable for this workspace.' }, 403), current.agencyId);
+    return accountResponse(json({ error: { code: 'forbidden', message: 'Website routing is unavailable for this workspace.' } }, 403), current.agencyId);
   }
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 8 * 1024))); }
-  catch { return accountResponse(json({ error: 'Enter valid website routing settings.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, 8 * 1024); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Enter valid website routing settings.' } }, 400), current.agencyId); }
   const parsed = websiteRoutingEnvelope.safeParse(body);
-  if (!parsed.success) return accountResponse(json({ error: 'Confirm valid website routing settings.' }, 400), current.agencyId);
+  if (!parsed.success) return accountResponse(json({ error: { code: 'invalid_request', message: 'Confirm valid website routing settings.' } }, 400), current.agencyId);
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
     body: JSON.stringify({ input: parsed.data.input, idempotencyKey: parsed.data.idempotencyKey }),
@@ -704,15 +613,15 @@ crmAccountRoutes.post('/viewings/:viewingId/publication', async c => {
   const current = actor(principal, true);
   await membership(c.env, principal, ['owner', 'admin']);
   if (await getCrmScope(c.env, principal) !== 'full') {
-    return accountResponse(json({ error: 'Open-viewing publication is unavailable for this workspace.' }, 403), current.agencyId);
+    return accountResponse(json({ error: { code: 'forbidden', message: 'Open-viewing publication is unavailable for this workspace.' } }, 403), current.agencyId);
   }
   const viewingId = identifier.safeParse(c.req.param('viewingId'));
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 16 * 1024))); }
-  catch { return accountResponse(json({ error: 'Invalid open-viewing publication request.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, 16 * 1024); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid open-viewing publication request.' } }, 400), current.agencyId); }
   const envelope = viewingPublicationEnvelope.safeParse(body);
   if (!viewingId.success || !envelope.success || envelope.data.input.id !== viewingId.data) {
-    return accountResponse(json({ error: 'The publication request must match the selected viewing.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'The publication request must match the selected viewing.' } }, 400), current.agencyId);
   }
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
@@ -743,14 +652,14 @@ crmAccountRoutes.put('/website-intake-capability', async c => {
   const current = actor(principal, true);
   await membership(c.env, principal, ['owner', 'admin']);
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 8 * 1024))); }
-  catch { return accountResponse(json({ error: 'Enter a valid website submission approval.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, 8 * 1024); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Enter a valid website submission approval.' } }, 400), current.agencyId); }
   const parsed = websiteIntakeCapabilityEnvelope.safeParse(body);
   if (!parsed.success) {
-    return accountResponse(json({ error: 'Confirm the change and provide an approval or revocation reference.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'Confirm the change and provide an approval or revocation reference.' } }, 400), current.agencyId);
   }
   if (parsed.data.input.enabled && !(await getCrmAccess(c.env, principal)).crmPeopleEnabled) {
-    return accountResponse(json({ error: 'People access is required before online submissions can be enabled.' }, 403), current.agencyId);
+    return accountResponse(json({ error: { code: 'forbidden', message: 'People access is required before online submissions can be enabled.' } }, 403), current.agencyId);
   }
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
@@ -765,8 +674,7 @@ crmAccountRoutes.put('/website-intake-capability', async c => {
 async function websiteIntakeResponse(upstream: Response, env: Env, agencyId: string, list: boolean): Promise<Response> {
   if (!upstream.ok) return accountResponse(upstream, agencyId);
   try {
-    const decoded: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false })
-      .decode(await boundedBody(upstream, 8 * 1024 * 1024)));
+    const decoded: unknown = await boundedJson(upstream, 8 * 1024 * 1024);
     const item = z.looseObject({ assignedAgentId: identifier.nullable().optional() });
     const schema = list
       ? z.looseObject({ result: z.looseObject({ items: z.array(item).max(100) }) })
@@ -799,7 +707,7 @@ async function websiteIntakeResponse(upstream: Response, env: Env, agencyId: str
     headers.set('x-office-organisation', agencyId);
     return new Response(JSON.stringify({ ...parsed.data, result: projected }), { status: upstream.status, headers });
   } catch {
-    return accountResponse(json({ error: 'The CRM returned an invalid website submission response.' }, 502), agencyId);
+    return accountResponse(json({ error: { code: 'bad_gateway', message: 'The CRM returned an invalid website submission response.' } }, 502), agencyId);
   }
 }
 
@@ -807,10 +715,10 @@ crmAccountRoutes.post('/website-intake-submissions/list', async c => {
   requireSameOrigin(c.req.raw, c.env.APP_ORIGIN);
   const current = actor(c.get('principal'), true);
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 8 * 1024))); }
-  catch { return accountResponse(json({ error: 'Invalid website submission list request.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, 8 * 1024); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid website submission list request.' } }, 400), current.agencyId); }
   const parsed = z.object({ input: websiteIntakeListInput }).strict().safeParse(body);
-  if (!parsed.success) return accountResponse(json({ error: 'Invalid website submission list request.' }, 400), current.agencyId);
+  if (!parsed.success) return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid website submission list request.' } }, 400), current.agencyId);
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
     body: JSON.stringify(parsed.data),
@@ -823,11 +731,11 @@ crmAccountRoutes.post('/website-intake-submissions/:submissionId/status', async 
   const current = actor(c.get('principal'), true);
   const submissionId = identifier.safeParse(c.req.param('submissionId'));
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 8 * 1024))); }
-  catch { return accountResponse(json({ error: 'Invalid website submission status request.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, 8 * 1024); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid website submission status request.' } }, 400), current.agencyId); }
   const parsed = websiteIntakeTransitionEnvelope.safeParse(body);
   if (!submissionId.success || !parsed.success || parsed.data.input.id !== submissionId.data) {
-    return accountResponse(json({ error: 'The status request must match the selected website submission.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'The status request must match the selected website submission.' } }, 400), current.agencyId);
   }
   const request = new Request(c.req.url, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
@@ -843,11 +751,11 @@ crmAccountRoutes.post('/website-intake-submissions/:submissionId/privacy-proposa
   await membership(c.env, principal, ['owner', 'admin']);
   const submissionId = identifier.safeParse(c.req.param('submissionId'));
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 8 * 1024))); }
-  catch { return accountResponse(json({ error: 'Invalid website privacy proposal.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, 8 * 1024); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid website privacy proposal.' } }, 400), current.agencyId); }
   const parsed = websiteIntakePrivacyProposalEnvelope.safeParse(body);
   if (!submissionId.success || !parsed.success || parsed.data.input.id !== submissionId.data) {
-    return accountResponse(json({ error: 'The privacy proposal must match the selected website submission.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'The privacy proposal must match the selected website submission.' } }, 400), current.agencyId);
   }
   const request = new Request(c.req.url, { method: 'POST', headers: { 'content-type': 'application/json' },
     signal: c.req.raw.signal, body: JSON.stringify(parsed.data) });
@@ -861,11 +769,11 @@ crmAccountRoutes.post('/website-intake-privacy/:proposalId/confirm', async c => 
   await membership(c.env, principal, ['owner', 'admin']);
   const proposalId = identifier.safeParse(c.req.param('proposalId'));
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder().decode(await boundedBody(c.req.raw, 8 * 1024))); }
-  catch { return accountResponse(json({ error: 'Invalid website privacy confirmation.' }, 400), current.agencyId); }
+  try { body = await boundedJson(c.req.raw, 8 * 1024); }
+  catch { return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid website privacy confirmation.' } }, 400), current.agencyId); }
   const parsed = websiteIntakePrivacyConfirmationEnvelope.safeParse(body);
   if (!proposalId.success || !parsed.success || parsed.data.input.proposalId !== proposalId.data) {
-    return accountResponse(json({ error: 'The privacy confirmation must match the reviewed proposal.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'The privacy confirmation must match the reviewed proposal.' } }, 400), current.agencyId);
   }
   const request = new Request(c.req.url, { method: 'POST', headers: { 'content-type': 'application/json' },
     signal: c.req.raw.signal, body: JSON.stringify(parsed.data) });
@@ -877,7 +785,7 @@ crmAccountRoutes.get('/website-intake-privacy/:operationId/status', async c => {
   const current = actor(principal, true);
   await membership(c.env, principal, ['owner', 'admin']);
   const operationId = identifier.safeParse(c.req.param('operationId'));
-  if (!operationId.success) return accountResponse(json({ error: 'Invalid website privacy operation.' }, 400), current.agencyId);
+  if (!operationId.success) return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid website privacy operation.' } }, 400), current.agencyId);
   const request = new Request(c.req.url, { method: 'POST', headers: { 'content-type': 'application/json' },
     signal: c.req.raw.signal, body: JSON.stringify({ input: { operationId: operationId.data } }) });
   return accountResponse(await crmFetch(c.env, crmRequest(request, current, true,
@@ -890,7 +798,7 @@ crmAccountRoutes.get('/website-intake-privacy/:operationId/documents/:documentId
   const operationId = identifier.safeParse(c.req.param('operationId'));
   const documentId = identifier.safeParse(c.req.param('documentId'));
   if (!operationId.success || !documentId.success) {
-    return accountResponse(json({ error: 'Invalid website privacy document.' }, 400), current.agencyId);
+    return accountResponse(json({ error: { code: 'invalid_request', message: 'Invalid website privacy document.' } }, 400), current.agencyId);
   }
   const request = new Request(c.req.url, { method: 'POST', headers: { 'content-type': 'application/json' },
     signal: c.req.raw.signal, body: JSON.stringify({ input: { operationId: operationId.data, documentId: documentId.data } }) });
@@ -904,15 +812,15 @@ async function crmAccountOperation(c: Context<AppBindings>, name: string): Promi
   if (name.startsWith('property.marketing.') || name === 'property.catalogue.review'
     || name === 'property.catalogue.ber.review' || name === 'property.catalogue.instruction.marketing.approve'
     || name === 'ber.review' || name === 'instruction.marketing.approve') {
-    return accountResponse(json({ error: 'Use the property workflow for this operation.' }, 403), current.agencyId);
+    return accountResponse(json({ error: { code: 'forbidden', message: 'Use the property workflow for this operation.' } }, 403), current.agencyId);
   }
   if (name === 'website.site.configuration.get' || name === 'website.site.configuration.set') {
-    return accountResponse(json({ error: 'Use the website details workflow for this operation.' }, 403), current.agencyId);
+    return accountResponse(json({ error: { code: 'forbidden', message: 'Use the website details workflow for this operation.' } }, 403), current.agencyId);
   }
   if (name.startsWith('website.intake.')) {
-    return accountResponse(json({ error: 'Use the website submissions workflow for this operation.' }, 403), current.agencyId);
+    return accountResponse(json({ error: { code: 'forbidden', message: 'Use the website submissions workflow for this operation.' } }, 403), current.agencyId);
   }
-  if (name === 'brochure.create') return accountResponse(json({ error: 'Open the property in Properties to create its brochure.' }, 403), current.agencyId);
+  if (name === 'brochure.create') return accountResponse(json({ error: { code: 'forbidden', message: 'Open the property in Properties to create its brochure.' } }, 403), current.agencyId);
   // The CRM checks current membership and release scope against its primary directory.
   const human = ['property.catalogue.edit', 'property.catalogue.assist', 'property.catalogue.photos.save', 'record.history', 'audit.search'].includes(name)
     || dshHumanConfirmationOperations.has(name);
@@ -957,13 +865,6 @@ nativeCrm.post('/operations/:operation', async c => {
   }
   return nativeOwnerResponse(await crmAccountOperation(c, operation));
 });
-function actor(principal: Principal, requireActiveMembership = false) {
-  if (!principal.organisationId) throw new HTTPException(409, { message: 'Choose an organisation first' });
-  if (requireActiveMembership && principal.activeCrmMembership !== 1) {
-    throw new HTTPException(403, { message: 'Organisation access is not permitted' });
-  }
-  return { agencyId: principal.organisationId, userId: principal.userId };
-}
 function accountResponse(upstream: Response, agencyId: string): Response {
   // Allowlist only safe representation headers. In particular never forward
   // Set-Cookie or cache directives from CRM onto the Office origin.
@@ -979,11 +880,4 @@ function accountResponse(upstream: Response, agencyId: string): Response {
   headers.set('referrer-policy', 'no-referrer');
   headers.set('x-office-organisation', agencyId);
   return new Response(upstream.body, { status: upstream.status, headers });
-}
-async function crmFetch(env: Env, request: Request): Promise<Response> {
-  try {
-    if (!env.CRM) throw new Error('CRM binding unavailable');
-    return await env.CRM.fetch(request);
-  }
-  catch { return json({ error: 'The CRM is not available in this Office environment.' }, 503); }
 }

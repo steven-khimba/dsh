@@ -150,6 +150,21 @@ actor PrivateDraftStore {
     try await vault.removeAll()
   }
 
+  /// Opportunistic sweep of expired drafts at scope entry. Expiry is also
+  /// enforced lazily on restore, so a failure here is not fatal to callers.
+  func sweepExpired() async throws {
+    for record in try await vault.recordsForPurge() {
+      do {
+        let draft = try decode(record.data)
+        if draft.expiresAt <= now() {
+          try await vault.remove(identifier: draft.scope.storageIdentifier)
+        }
+      } catch {
+        try await vault.removeRecord(stem: record.identifier)
+      }
+    }
+  }
+
   private func decode(_ data: Data, expectedScope: DraftScope? = nil) throws -> PrivateDraft {
     guard let draft = try? decoder.decode(PrivateDraft.self, from: data),
       draft.version == 1,

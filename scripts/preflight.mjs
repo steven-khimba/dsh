@@ -1,4 +1,5 @@
 import { configuration,remoteSecretNames,secrets } from './config.mjs';
+import { isDirectExecution } from './guard-filesystem.mjs';
 /** @param {unknown} error */
 const errorMessage = error => error instanceof Error ? error.message : String(error);
 /** @param {unknown} error */
@@ -16,4 +17,4 @@ export async function preflight(environment='staging', outputPath, releaseId) {
   if (!result || !secret) throw new Error('Preflight did not produce a complete deployment configuration.');
   return{...result,secret};
 }
-if(import.meta.url===`file://${process.argv[1]}`){try{const{settings}=await preflight(process.argv[2]);console.log(settings.setupOnly?'Setup-only publication is configured: sign-in, office connections and workspace access remain disabled.':'Configuration and secret formats are ready. Live OAuth consent, DNS, wildcard TLS and Cloudflare bindings still need deployment verification.');}catch(e){console.error(errorMessage(e));process.exitCode=1;}}
+if(isDirectExecution(import.meta.url)){try{const{settings}=await preflight(process.argv[2]);console.log(settings.setupOnly?'Setup-only publication is configured: sign-in, office connections and workspace access remain disabled.':'Configuration and secret formats are ready. Live OAuth consent, DNS, wildcard TLS and Cloudflare bindings still need deployment verification.');}catch(e){console.error(errorMessage(e));process.exitCode=1;}}

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { handlePropertyResultRequest, propertyResultMetadata } from '../apps/gateway/src/property-result-publication.js';
-import { base64url, sha256Hex } from '../apps/gateway/src/security.js';
+import { base64url, now, seal, sha256Hex } from '../apps/gateway/src/security.js';
 import { app } from '../apps/gateway/src/index.js';
 import { accountRequest, environment } from './helpers.js';
 
@@ -35,8 +35,10 @@ describe('property result publication', () => {
     const exactDigest = await sha256Hex(bytes);
     (stub as any).propertyResultAtEvent = vi.fn(async () => new Response(bytes, { headers: {
       'content-type': 'text/plain', 'content-length': String(bytes.length),
+      'x-office-result-reference': '33333333-3333-4333-8333-333333333333',
       'x-office-result-filename': encodeURIComponent('result.txt'),
-      'x-office-result-digest': exactDigest,
+      'x-office-result-digest': exactDigest, 'x-office-result-version': '3',
+      'x-office-result-attributed': '0', 'x-office-result-presentation': 'unverified',
     } }));
     const workspace = { id: 'a'.repeat(32), organisation_id: 'org-a', user_id: 'alice' };
     const response = await handlePropertyResultRequest(
@@ -48,8 +50,10 @@ describe('property result publication', () => {
     expect((stub as any).propertyResultAtEvent).toHaveBeenCalledWith('session/one', 7, 0);
     (stub as any).propertyResultAtEvent = vi.fn(async () => new Response(bytes, { headers: {
       'content-type': 'text/plain', 'content-length': String(bytes.length),
+      'x-office-result-reference': '33333333-3333-4333-8333-333333333333',
       'x-office-result-filename': encodeURIComponent('result.txt'),
-      'x-office-result-digest': '0'.repeat(64),
+      'x-office-result-digest': '0'.repeat(64), 'x-office-result-version': '3',
+      'x-office-result-attributed': '0', 'x-office-result-presentation': 'unverified',
     } }));
     await expect(handlePropertyResultRequest(
       new Request('https://workspace.example/property-results/event/session%2Fone/7/0/preview'), env, workspace,
@@ -129,12 +133,16 @@ describe('property result publication', () => {
       } } });
     }) } as unknown as Fetcher;
     const workspace = { id: 'a'.repeat(32), organisation_id: 'org-a', user_id: 'alice' };
-    const makeRequest = (confirm = true) => new Request('https://workspace.example/property-results/session-1/11111111-1111-4111-8111-111111111111/share', {
+    const resultTicket = await seal({
+      workspaceId: workspace.id, kind: 'result', id: '11111111-1111-4111-8111-111111111111',
+      artifactVersion: 7, digest: exactDigest, expiresAt: now() + 3600,
+    }, 'property-preview-ticket', env.TOKEN_ENCRYPTION_KEYS);
+    const makeRequest = (confirm = true, ticket: string = resultTicket) => new Request('https://workspace.example/property-results/session-1/11111111-1111-4111-8111-111111111111/share', {
       method: 'POST', headers: { origin: 'https://workspace.example', 'content-type': 'application/json' },
       body: JSON.stringify({
         propertyId: 'property-1', ownerKind: 'instruction', ownerId: 'instruction-1',
         classification: 'generated_report',
-        ...(confirm ? { confirmedExactPreview: true, confirmedUnverifiedOrigin: true } : {}),
+        ...(confirm ? { previewTicket: ticket, confirmedUnverifiedOrigin: true } : {}),
       }),
     });
     await expect(handlePropertyResultRequest(makeRequest(false), env, workspace)).rejects.toMatchObject({ name: 'ZodError' });
@@ -165,7 +173,7 @@ describe('property result publication', () => {
       method: 'POST', headers: { origin: 'https://workspace.example', 'content-type': 'application/json' },
       body: JSON.stringify({
         propertyId: 'property-1', ownerKind: 'instruction', ownerId,
-        classification: 'generated_report', confirmedExactPreview: true,
+        classification: 'generated_report', previewTicket: resultTicket,
       }),
     });
     const verified = await handlePropertyResultRequest(verifiedRequest(), env, workspace);
@@ -179,6 +187,12 @@ describe('property result publication', () => {
     });
     expect(requests[2]!.human).toBe('1');
     await expect(handlePropertyResultRequest(verifiedRequest('instruction-2'), env, workspace)).rejects.toMatchObject({ status: 409 });
+    expect(requests).toHaveLength(3);
+    const wrongVersionTicket = await seal({
+      workspaceId: workspace.id, kind: 'result', id: '11111111-1111-4111-8111-111111111111',
+      artifactVersion: 8, digest: exactDigest, expiresAt: now() + 3600,
+    }, 'property-preview-ticket', env.TOKEN_ENCRYPTION_KEYS);
+    await expect(handlePropertyResultRequest(makeRequest(true, wrongVersionTicket), env, workspace)).rejects.toMatchObject({ status: 409 });
     expect(requests).toHaveLength(3);
 
     (env.CRM.fetch as ReturnType<typeof vi.fn>).mockImplementation((request: Request) => {
@@ -246,8 +260,12 @@ describe('property result publication', () => {
 
     await expect(handlePropertyResultRequest(shareRequest(shareBody), env, workspace)).rejects.toMatchObject({ name: 'ZodError' });
     expect((stub as any).propertyFile).not.toHaveBeenCalled();
+    const fileTicket = await seal({
+      workspaceId: workspace.id, kind: 'file', id: artifactId,
+      artifactVersion: 9, digest: exactDigest, expiresAt: now() + 3600,
+    }, 'property-preview-ticket', env.TOKEN_ENCRYPTION_KEYS);
     const shared = await handlePropertyResultRequest(shareRequest({
-      ...shareBody, confirmedExactPreview: true, confirmedUnverifiedOrigin: true,
+      ...shareBody, previewTicket: fileTicket, confirmedUnverifiedOrigin: true,
     }), env, workspace);
     expect(shared?.status).toBe(200);
     expect(await shared?.json()).toMatchObject({
@@ -267,6 +285,7 @@ describe('property result publication', () => {
     expect(preview?.headers.get('content-type')).toBe('application/octet-stream');
     expect(preview?.headers.get('content-disposition')).toContain('attachment');
     expect(preview?.headers.get('content-security-policy')).toContain('sandbox');
+    expect(preview?.headers.get('x-office-preview-ticket')).toBeTruthy();
     expect(await preview?.text()).toBe('<script>x</script>');
   });
 });

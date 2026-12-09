@@ -18,4 +18,8 @@ const env = name === 'wrangler' ? process.env : fixtureEnvironment();
 const child = spawn(command, commandArgs, {
   stdio: 'inherit', env: { ...env, PATH: `${nodeDirectory}:${env.PATH}` },
 });
+child.on('error', error => {
+  process.stderr.write(`Failed to start ${command}: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.exit(127);
+});
 child.on('exit', code => process.exit(code ?? 1));

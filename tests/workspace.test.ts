@@ -20,7 +20,7 @@ describe('workspace lifecycle races', () => {
       sql.exec("INSERT INTO office_artifacts(id,filename,key,bytes,content_type,digest,status,kind,created_at,created_at_ms) VALUES(?,?,?,?,?,?,'ready','generated',?,?)",
         `file-${i}`, `file-${i}.txt`, `key-${i}`, 1, 'text/plain', 'a'.repeat(64), i, i * 1000);
     }
-    expect(workspace.listArtifacts()).toHaveLength(501);
+    expect(await workspace.listArtifacts()).toHaveLength(501);
     const propertyFiles = await workspace.propertyFiles();
     expect(propertyFiles).toHaveLength(501);
     expect(propertyFiles.at(-1)).toMatchObject({ artifactId: 'file-0' });

@@ -23,6 +23,7 @@ import {
   jsonRecord,
   Status,
 } from "./internal.js";
+import { sha256Hex } from "../../shared/crypto.js";
 import { openDocumentPreview } from "../../shared/document-preview.js";
 
 const brochureRecord = (value: unknown): JsonRecord => jsonRecord(value);
@@ -217,17 +218,19 @@ export function BrochurePanel({
   }, [artifactKey, client, latest, latestPdf]);
   useEffect(() => {
     if (!latest || !["queued", "rendering"].includes(latestStatus)) return;
+    let active = true;
     const timer = setTimeout(() => {
       client
         .mutate("brochure.get", { id: brochureString(latest, "id") })
         .then(() => {
-          setRefresh((value) => value + 1);
+          if (active) setRefresh((value) => value + 1);
         })
         .catch((error: unknown) => {
-          setFeedback(errorMessage(error));
+          if (active) setFeedback(errorMessage(error));
         });
     }, 5000);
     return () => {
+      active = false;
       clearTimeout(timer);
     };
   }, [client, latest, latestStatus]);
@@ -353,16 +356,7 @@ export function BrochurePanel({
     setBusy(true);
     try {
       const proposalId = approvalReview.proposalId;
-      const digest = new Uint8Array(
-        await crypto.subtle.digest(
-          "SHA-256",
-          new TextEncoder().encode(proposalId),
-        ),
-      );
-      const key = `brochure-approve:${[...digest]
-        .map((byte) => byte.toString(16).padStart(2, "0"))
-        .join("")
-        .slice(0, 48)}`;
+      const key = `brochure-approve:${(await sha256Hex(proposalId)).slice(0, 48)}`;
       await client.mutate("brochure.approve", { proposalId }, key);
       setApprovalReview(undefined);
       setFeedback("Brochure approved.");

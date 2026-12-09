@@ -32,6 +32,7 @@ export function DraftsView(props: {
   const [notice, setNotice] = useState('');
   const [confirmCopy, setConfirmCopy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [discardRequest, setDiscardRequest] = useState<{ readonly message: string; readonly action: () => void }>();
   const operationRef = useRef(false);
   const sendErrorRef = useRef<HTMLParagraphElement>(null);
   const draftButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -77,7 +78,13 @@ export function DraftsView(props: {
     finally { operationRef.current = false; setBusy(false); }
   };
   const open = async (id: string) => {
-    if (dirty && !window.confirm('Discard unsaved edits and open another draft?')) return;
+    if (dirty) {
+      setDiscardRequest({
+        message: 'Discard unsaved edits and open another draft?',
+        action: () => { run(async () => { adopt(await props.controller.getDraft(id)); }).catch(() => undefined); },
+      });
+      return;
+    }
     adopt(await props.controller.getDraft(id));
   };
   const save = async () => {
@@ -132,10 +139,16 @@ export function DraftsView(props: {
   const copy = async () => { if (selected) { adopt(await props.controller.copyDraft(selected.id, selected.revision)); await reload(); } };
   const remove = async () => { if (selected) { await props.controller.deleteDraft(selected.id, selected.revision); setSelected(undefined); setForm(undefined); await reload(); } };
   const backToDrafts = () => {
-    if (dirty && !window.confirm('Discard unsaved edits and return to drafts?')) return;
-    const lastSelected = selected?.id;
-    setSelected(undefined); setForm(undefined); setPreview(undefined); setAcknowledged(false); setConfirmCopy(false); setConfirmDelete(false);
-    if (lastSelected) requestAnimationFrame(() => { draftButtons.current.get(lastSelected)?.focus(); });
+    const leave = () => {
+      const lastSelected = selected?.id;
+      setSelected(undefined); setForm(undefined); setPreview(undefined); setAcknowledged(false); setConfirmCopy(false); setConfirmDelete(false);
+      if (lastSelected) requestAnimationFrame(() => { draftButtons.current.get(lastSelected)?.focus(); });
+    };
+    if (dirty) {
+      setDiscardRequest({ message: 'Discard unsaved edits and return to drafts?', action: leave });
+      return;
+    }
+    leave();
   };
   const attachmentCap = form ? data.attachmentLimits[form.account] ?? 20 * 1024 * 1024 : 20 * 1024 * 1024;
 
@@ -155,5 +168,6 @@ export function DraftsView(props: {
         <ConfirmDialog open={confirmDelete} title="Delete local draft?" confirmLabel="Confirm delete" cancelLabel="Cancel" destructive busy={unavailable} onClose={() => { setConfirmDelete(false); }} onConfirm={() => { run(remove).catch(() => undefined); }}><p>Delete this local draft and plugin-owned attachment copies? Provider messages and original files are unchanged.</p></ConfirmDialog>
       </> : <div className="email-empty"><h3>Select a draft</h3><p>Open a draft to edit, review and explicitly confirm delivery.</p></div>}
     </section>
+    <ConfirmDialog open={discardRequest !== undefined} title="Discard unsaved edits?" confirmLabel="Discard edits" destructive busy={unavailable} onClose={() => { setDiscardRequest(undefined); }} onConfirm={() => { const action = discardRequest?.action; setDiscardRequest(undefined); action?.(); }}><p>{discardRequest?.message}</p></ConfirmDialog>
   </div>;
 }

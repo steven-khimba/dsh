@@ -1,7 +1,5 @@
 /* An open daily briefing: content and space supply the hierarchy. */
 .today-dashboard { max-width:1040px; margin-inline:auto; }
-.today-dashboard .today-heading { margin-bottom:40px; }
-.today-dashboard .today-heading .office-page-header__description { margin:0; font-size:13px; }
 .today-dashboard .today-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:40px; align-items:start; }
 .today-dashboard .today-secondary { display:grid; min-width:0; gap:36px; }
 .today-dashboard .today-section { min-width:0; padding:0; border:0; border-radius:0; background:var(--canvas); }
@@ -40,7 +38,6 @@
  .today-dashboard .today-grid { grid-template-columns:minmax(0,1.35fr) minmax(260px,.85fr); gap:72px; }
 }
 @media(max-width:767px) {
- .today-dashboard .today-heading { margin-block:8px 30px; }
  .today-dashboard .today-grid { gap:32px; }
  .today-dashboard .today-secondary { gap:28px; }
  .today-dashboard .today-section h2 { font-size:18px; }

@@ -71,7 +71,10 @@ function baseReport(): any {
       reliance_and_conflicts_confirmed: true, inspection_scope_confirmed: true,
       tax_and_costs_confirmed: true, signatory_qualified_confirmed: true,
       selected_method_ids: ['income-check'], confirmed_by: 'Qualified Valuer',
-      qualifications: 'Registered valuer', confirmed_at: '2026-10-03' },
+      qualifications: 'Registered valuer', confirmed_at: '2026-10-03',
+      confirmation_receipt: { receipt_id: '11111111-2222-4333-8444-555555555555',
+        conversation_id: 'valuation-session', confirmed_at: '2026-10-03',
+        payload_digest: 'a'.repeat(64) } },
   };
 }
 
@@ -147,6 +150,19 @@ describe('property valuation calculation helper', () => {
 });
 
 describe('property valuation Word report builder', () => {
+  it('renders a draft when the complete review has no confirmation receipt', () => {
+    const dir = directory();
+    const input = join(dir, 'report.json');
+    const output = join(dir, 'report.docx');
+    const payload = baseReport();
+    delete payload.professional_review.confirmation_receipt;
+    json(input, payload);
+    const result = JSON.parse(execFileSync(python, [builder, input, output], { encoding: 'utf8' }));
+    expect(result.status).toBe('draft');
+    expect(result.issues.join(' ')).toContain('confirmation receipt');
+    expect(documentText(output)).toContain('Draft Property Valuation Report');
+  });
+
   it('creates a final report with evidence, workings and matching amount words', () => {
     const dir = directory();
     const input = join(dir, 'report.json');

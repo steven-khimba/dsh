@@ -1,19 +1,15 @@
 import { useCallback, useState } from "react";
 import { registerObject, registerRecords, registerText, type PropertyRegisterClient, type RegisterRecord } from "../../adapters/property-register-client.js";
-import { formText, Status } from "./internal.js";
+import { cents as parseCents, formText, Status, eurFormatter } from "./internal.js";
 import { humanise } from "./model.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 type Row = ReturnType<typeof registerObject>;
 type Props = { readonly tenancy: RegisterRecord; readonly documents: readonly Row[]; readonly operation: PropertyRegisterClient };
 const declaration = "I verified the applicable rent review interval, prior rent, calculator result and comparable tenancies.";
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 
-function cents(input: string): number {
-  const parsed = /^(\d{1,12})(?:\.(\d{1,2}))?$/u.exec(input);
-  if (!parsed) throw new RangeError("Enter amounts in euros and cents.");
-  return Number(parsed[1]) * 100 + Number((parsed[2] ?? "").padEnd(2, "0"));
-}
+const cents = (input: string): number => parseCents(input, { message: "Enter amounts in euros and cents." });
 
 export function ResidentialRentReviews(props: Props) {
   const [open, setOpen] = useState(false);

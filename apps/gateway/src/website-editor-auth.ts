@@ -4,15 +4,15 @@ import { HTTPException } from 'hono/http-exception';
 import type { MiddlewareHandler } from 'hono';
 import { z } from 'zod';
 import { membership } from './db.js';
-import { loginRateLimited } from './login-rate-limit.js';
-import { boundedJson, hash, now, randomToken, seal, unseal } from './security.js';
+import { loginRateLimitedForRequest } from './login-rate-limit.js';
+import { boundedJson, hash, now, randomToken, seal, unseal, gatewayIdentifier } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 import { configuredSite, requirePublishing } from './website-pages.js';
 import {
   websiteEditorAreas, websiteEditorClientCredential, websitePublicOrigin, type WebsiteEditorArea,
 } from './website-editor-config.js';
 
-const identifier = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u);
+const identifier = gatewayIdentifier(100);
 const browserState = z.string().min(16).max(512).regex(/^[A-Za-z0-9_-]+$/u);
 const codeChallenge = z.string().length(43).regex(/^[A-Za-z0-9_-]+$/u);
 const codeVerifier = z.string().min(43).max(128).regex(/^[A-Za-z0-9_-]+$/u);
@@ -166,7 +166,7 @@ async function requireClient(env: Env, request: Request, siteId: string, useAuth
 async function principalForGrant(env: Env, grant: Pick<GrantPayload, 'sessionHash' | 'userId' | 'organisationId'>): Promise<Principal> {
   const row = await env.DB.prepare(`SELECT u.id AS userId,u.email,u.name,s.organisation_id AS organisationId
     FROM sessions s JOIN users u ON u.id=s.user_id
-    WHERE s.token_hash=? AND s.user_id=? AND s.organisation_id=? AND s.expires_at>?`)
+    WHERE s.token_hash=? AND s.user_id=? AND s.organisation_id=? AND s.expires_at>? AND s.token_kind='browser'`)
     .bind(grant.sessionHash, grant.userId, grant.organisationId, now()).first<Omit<Principal, 'sessionHash'>>();
   if (!row) throw new HTTPException(401, { message: 'Sign in to Reagent again to continue editing.' });
   return { ...row, sessionHash: grant.sessionHash };
@@ -178,6 +178,9 @@ const codePayloadSchema = requestSchema.extend({ userId: identifier, organisatio
 
 export const websiteEditorExchange = new Hono<AppBindings>();
 websiteEditorExchange.post('/', async c => {
+  if (await loginRateLimitedForRequest(c.req.header('cf-connecting-ip'), c.env, 'website-editor-exchange')) {
+    throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
+  }
   const input = exchangeInput.parse(await boundedJson(c.req.raw, 16 * 1024));
   await requireClient(c.env, c.req.raw, input.siteId, true);
   const stateHash = await hash(input.code);
@@ -240,11 +243,11 @@ websiteEditorAuthorization.get('/authorize', async c => {
   const token = getCookie(c, cookieName);
   const sessionHash = token ? await hash(token) : null;
   const principal = sessionHash ? await c.env.DB.prepare(`SELECT u.id AS userId,u.email,u.name,s.organisation_id AS organisationId
-    FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?`)
+    FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND s.token_kind='browser'`)
     .bind(sessionHash, now()).first<Omit<Principal, 'sessionHash'>>() : null;
   if (!principal || !sessionHash) {
     const clientKey = c.req.header('cf-connecting-ip');
-    if (clientKey && loginRateLimited(`website-editor:${clientKey}`)) {
+    if (await loginRateLimitedForRequest(clientKey, c.env, 'website-editor')) {
       throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
     }
     const continuation = await storeContinuation(c.env, request);

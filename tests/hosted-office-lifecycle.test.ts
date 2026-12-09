@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { RunLeaseCheckpoint, runLeaseRetryDelay, shouldEndRunLease, shouldRecheckRunLeaseAfterTreeWork, shouldRetryRunLeaseCheckpoint } from '../packages/hosted-office/src/lifecycle.js';
+import { RUN_TASK_LIMIT_MS, RunLeaseCheckpoint, armRunTaskTimer, clearRunTaskTimer, runLeaseRetryDelay, shouldEndRunLease, shouldRecheckRunLeaseAfterTreeWork, shouldRetryRunLeaseCheckpoint } from '../packages/hosted-office/src/lifecycle.js';
 import { createWorkspaceFixture } from './workspace-fixture.js';
 
 describe('hosted office task leases', () => {
@@ -14,6 +14,30 @@ describe('hosted office task leases', () => {
     expect(shouldRecheckRunLeaseAfterTreeWork(false, 'idle', 3, 3, 20, 20)).toBe(false);
     expect(shouldRecheckRunLeaseAfterTreeWork(true, 'running', 3, 3, 20, 20)).toBe(false);
     expect(shouldRecheckRunLeaseAfterTreeWork(true, 'idle', 3, 4, 20, 20)).toBe(false);
+  });
+
+  it('deletes the task timer when it fires so a later turn can re-arm it', () => {
+    vi.useFakeTimers();
+    try {
+      const timers = new Map<string, ReturnType<typeof setTimeout>>();
+      const onFire = vi.fn();
+      armRunTaskTimer(timers, 'session', onFire);
+      // Arming twice while pending is a no-op.
+      armRunTaskTimer(timers, 'session', onFire);
+      expect(timers.size).toBe(1);
+      vi.advanceTimersByTime(RUN_TASK_LIMIT_MS - 1);
+      expect(onFire).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onFire).toHaveBeenCalledTimes(1);
+      expect(timers.has('session')).toBe(false);
+      // A new generation arms a fresh timer instead of inheriting the spent one.
+      armRunTaskTimer(timers, 'session', onFire);
+      expect(timers.has('session')).toBe(true);
+      clearRunTaskTimer(timers, 'session');
+      expect(timers.has('session')).toBe(false);
+      vi.advanceTimersByTime(RUN_TASK_LIMIT_MS * 2);
+      expect(onFire).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 
   it('cancels an idle tree wait when a newer turn supersedes its checkpoint', () => {

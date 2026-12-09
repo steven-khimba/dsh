@@ -1,4 +1,5 @@
-import { configuration, command } from './config.mjs';
+import { configuration } from './config.mjs';
+import { describeUpgradeTarget, parseOneRow, removeConfigOnExit, resolveUpgradeEnvironment, upgradeWranglerText } from './d1-upgrade.mjs';
 import { verifyDatabaseSchema } from './database-schema.mjs';
 import { isDirectExecution } from './guard-filesystem.mjs';
 
@@ -19,26 +20,14 @@ export function assertMembershipAccessGenerationUpgradeState(row) {
   return 'current';
 }
 
-function parseOneRow(output, label) {
-  let results;
-  try { results = JSON.parse(String(output)); }
-  catch { throw new Error(`${label} returned unreadable JSON.`); }
-  const row = results?.[0]?.results?.[0];
-  if (!results?.[0]?.success || !row || typeof row !== 'object') throw new Error(`${label} returned an unexpected D1 response.`);
-  return row;
-}
-
-function wrangler(args, options = {}) {
-  const result = /** @type {{ stdout: string | Buffer }} */ (command(
-    ['node_modules/wrangler/bin/wrangler.js', ...args], { encoding: 'utf8', stdio: 'pipe', ...options },
-  ));
-  return result.stdout;
-}
+const wrangler = upgradeWranglerText;
 
 export async function membershipAccessGenerationSchemaUpgrade(argv = process.argv.slice(2)) {
-  const environment = argv.find(argument => !argument.startsWith('--')) ?? 'production';
+  const environment = resolveUpgradeEnvironment(argv);
   const apply = argv.includes('--apply');
   const { settings, path } = await configuration(environment);
+  describeUpgradeTarget(environment, settings);
+  removeConfigOnExit(path);
   const common = ['--remote', '--config', path];
   const inspect = () => parseOneRow(wrangler(['d1', 'execute', settings.databaseName, ...common, '--json', '--command', stateSql]), 'Membership access-generation schema inspection');
   const state = assertMembershipAccessGenerationUpgradeState(inspect());

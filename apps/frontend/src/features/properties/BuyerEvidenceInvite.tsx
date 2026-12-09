@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { registerText, type PropertyRegisterClient, type RegisterRecord } from "../../adapters/property-register-client.js";
+import { sha256Hex } from "../../shared/crypto.js";
 import { formText, Status } from "./internal.js";
 import { useRegisterMutation } from "./register-controls.js";
 
@@ -35,7 +36,7 @@ export function BuyerEvidenceInvite({ operation, refresh, request }: {
       pending.current = { siteId, email, token };
       mutation.run("buyer_evidence.portal.invite", async () => ({
         requestId: request.id, expectedRevision: request.revision, siteId, recipientEmail: email,
-        invitationDigest: hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)))),
+        invitationDigest: await sha256Hex(token),
       }), () => {
         pending.current = null;
         setCode(`${request.id}.${token}`);

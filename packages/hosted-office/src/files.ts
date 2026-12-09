@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { mkdir, open, readdir, lstat, readFile, rename, realpath, rm } from 'node:fs/promises';
+import { mkdir, open, readdir, lstat, rename, realpath, rm } from 'node:fs/promises';
 import { resolve, dirname, relative, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { rpc, gateway } from './client.js';
@@ -19,6 +19,20 @@ interface Artifact { id: string; filename: string; bytes: number; digest: string
 interface SavedArtifact extends Artifact { contentType: string; }
 const known = new Map<string, Omit<Artifact, 'bytes'>>();
 const fileKey = (row: Pick<Artifact,'filename'|'kind'>) => `${row.kind === 'attachment' ? 'attachment' : row.kind === 'visualization' ? 'visualization' : 'workspace'}/${row.filename}`;
+/** The one saved-artifact id validator, shared by persist and present paths. */
+export function isSavedArtifactId(value: unknown): value is string {
+  return typeof value === 'string'
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value);
+}
+interface StatFingerprint { readonly size: bigint; readonly mtimeNs: bigint; readonly ino: bigint; readonly digest: string }
+const statFingerprints = new Map<string, StatFingerprint>();
+async function statFingerprint(path: string): Promise<Omit<StatFingerprint, 'digest'> | undefined> {
+  try {
+    const stat = await lstat(path, { bigint: true });
+    if (!stat.isFile() || stat.isSymbolicLink()) return undefined;
+    return { size: stat.size, mtimeNs: stat.mtimeNs, ino: stat.ino };
+  } catch { return undefined; }
+}
 let fileOperations: Promise<void> = Promise.resolve();
 function queueFileOperation(operation: () => Promise<void>): Promise<void> {
   const work = fileOperations.then(operation);
@@ -57,10 +71,19 @@ export function hydrateFiles(signal?: AbortSignal): Promise<void> {
   return queueFileOperation(() => restoreFiles(signal));
 }
 async function restoreFiles(signal?: AbortSignal): Promise<void> {
-  const manifest = await rpc<Artifact[]>('/files', undefined, signal); const seen = new Set<string>();
+  const manifest = await rpc<Artifact[]>('/files', undefined, signal);
+  // Keep only the newest version per (kind, filename); never whichever
+  // duplicate row the server happens to list first. Rows without a version
+  // (older fixtures) compare as version 0 and keep first-seen order.
+  const newestByKey = new Map<string, Artifact>();
   for (const row of manifest) {
+    const key = fileKey(row);
+    const held = newestByKey.get(key);
+    if (!held || (row.version ?? 0) > (held.version ?? 0)) newestByKey.set(key, row);
+  }
+  for (const row of newestByKey.values()) {
     signal?.throwIfAborted();
-    const key = fileKey(row); if (seen.has(key)) continue; seen.add(key);
+    const key = fileKey(row);
     const previous = known.get(key);
     if (previous?.id === row.id && previous.version === row.version) continue;
     if (row.bytes > maxBytes()) throw new Error('Saved file exceeds limit');
@@ -69,9 +92,21 @@ async function restoreFiles(signal?: AbortSignal): Promise<void> {
     // Do not overwrite a local edit with a remotely downloaded version during a task.
     try {
       const stat = await lstat(path); if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Unsafe local file');
-      const digest = createHash('sha256').update(await readFile(path)).digest('hex');
-      if (digest === row.digest) { known.set(key, row); continue; }
-      if (previous && digest !== previous.digest) throw new Error(`Save or rename your local changes to ${row.filename} before downloading another version`);
+      if (stat.size > maxBytes()) throw new Error('Saved file exceeds limit');
+      const rootReal = await realpath(root);
+      const localBytes = await captureStableFile(path, rootReal, maxBytes(), 'Saved file', signal);
+      const digest = createHash('sha256').update(localBytes).digest('hex');
+      if (digest === row.digest) {
+        known.set(key, row);
+        const fingerprint = await statFingerprint(path);
+        if (fingerprint) statFingerprints.set(key, { ...fingerprint, digest });
+        continue;
+      }
+      // With no known entry (e.g. after a container restart) a differing local
+      // file may be an unsynced edit; overwriting it would lose the edit
+      // silently. Fail closed instead of downloading over it.
+      if (previous === undefined) throw new Error(`Save or rename your local changes to ${row.filename} before downloading another version`);
+      if (digest !== previous.digest) throw new Error(`Save or rename your local changes to ${row.filename} before downloading another version`);
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     const response = await fetch(new URL(`/files/${row.id}`, gateway()), {
       signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
@@ -96,6 +131,8 @@ async function restoreFiles(signal?: AbortSignal): Promise<void> {
       if (bytes !== row.bytes || digest.digest('hex') !== row.digest) throw new Error('Saved file integrity check failed');
       await rename(temp, path);
       known.set(key, row);
+      const fingerprint = await statFingerprint(path);
+      if (fingerprint) statFingerprints.set(key, { ...fingerprint, digest: row.digest });
     } finally {
       await rm(temp, { force: true });
     }
@@ -172,15 +209,23 @@ async function persistFileWithSignal(path: string, filename: string, kind: 'gene
   } as RequestInit & { duplex: 'half' });
   if (!response.ok) throw new Error(`File save failed (${response.status}); your file has not been confirmed durable`);
   const saved = await response.json() as SavedArtifact;
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(saved.id)
+  if (!isSavedArtifactId(saved.id)
     || saved.filename !== filename || saved.bytes !== bytes.byteLength || saved.digest !== digest
     || saved.contentType !== contentType || !Number.isSafeInteger(saved.version) || saved.version < 1) {
     throw new Error('File save failed; the durable copy did not match the captured file');
   }
   known.set(fileKey({ kind, filename }), { id: saved.id, filename, digest: saved.digest, kind, version: saved.version });
 }
-let syncing: Promise<void> | undefined;
+let syncLoop: Promise<void> | undefined;
 let requestedSyncGeneration = 0;
+interface SyncWaiter {
+  readonly generation: number;
+  readonly signal?: AbortSignal;
+  settled: boolean;
+  readonly resolve: () => void;
+  readonly reject: (error: unknown) => void;
+}
+let syncWaiters: SyncWaiter[] = [];
 async function scanFiles(signal?: AbortSignal): Promise<void> {
   const seen = new Set<string>();
   async function visit(root: string, dir: string, kind: 'generated' | 'visualization', rootReal?: string) {
@@ -204,9 +249,22 @@ async function scanFiles(signal?: AbortSignal): Promise<void> {
       const key = fileKey({ kind, filename });
       seen.add(key);
       if (seen.size > 5000) throw new Error('Workspace has too many files');
+      // Stat-based precheck: an unchanged (size, mtimeNs, ino) fingerprint for
+      // the durably known digest skips the full re-read/hash of this scan.
+      // Any other case falls through to the capture-stable-full-read path.
+      const before = await statFingerprint(path);
+      const cached = statFingerprints.get(key);
+      if (before && cached && cached.size === before.size && cached.mtimeNs === before.mtimeNs
+        && cached.ino === before.ino && known.get(key)?.digest === cached.digest) continue;
       const bytes = await captureStableFile(path, safeRoot, maxBytes(), `Cannot checkpoint ${filename}`, signal);
       const digest = createHash('sha256').update(bytes).digest('hex');
       if (known.get(key)?.digest !== digest) await persistFileWithSignal(path, filename, kind, signal);
+      const after = await statFingerprint(path);
+      if (before && after && before.size === after.size && before.mtimeNs === after.mtimeNs && before.ino === after.ino) {
+        statFingerprints.set(key, { ...before, digest });
+      } else {
+        statFingerprints.delete(key);
+      }
     }
   }
   await visit(workspaceRoot(), workspaceRoot(), 'generated');
@@ -228,23 +286,60 @@ async function scanFiles(signal?: AbortSignal): Promise<void> {
     // A newer remote version wins over this runtime's stale deletion.
     await response.json();
     known.delete(key);
+    statFingerprints.delete(key);
   }
 }
+function settleSyncWaiter(waiter: SyncWaiter, error?: unknown): void {
+  if (waiter.settled) return;
+  waiter.settled = true;
+  if (error === undefined && waiter.signal?.aborted) waiter.reject(waiter.signal.reason);
+  else if (error === undefined) waiter.resolve();
+  else waiter.reject(error);
+}
+
+/**
+ * Coalesced checkpoint: concurrent callers share scan passes, but each caller
+ * keeps its own completion promise and each pass runs under its own caller's
+ * signal. A pass failure settles only the waiter whose signal drove that
+ * pass; remaining waiters retry under their own signals instead of inheriting
+ * the first caller's abort or failure.
+ */
 export function syncFiles(signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
   requestedSyncGeneration += 1;
-  if (syncing) return syncing;
-  syncing = queueFileOperation(async () => {
-    try {
-      let completedGeneration = 0;
-      while (completedGeneration < requestedSyncGeneration) {
-        const targetGeneration = requestedSyncGeneration;
-        await scanFiles(signal);
-        completedGeneration = targetGeneration;
-      }
-    } finally {
-      syncing = undefined;
+  const generation = requestedSyncGeneration;
+  return new Promise<void>((resolve, reject) => {
+    syncWaiters.push({ generation, signal, settled: false, resolve, reject });
+    if (!syncLoop) {
+      syncLoop = queueFileOperation(async () => {
+        try {
+          while (syncWaiters.some(waiter => !waiter.settled)) {
+            const pending = syncWaiters.filter(waiter => !waiter.settled);
+            // Settle waiters aborted before their pass starts under their own signal.
+            for (const waiter of pending) {
+              if (waiter.signal?.aborted) settleSyncWaiter(waiter, waiter.signal.reason);
+            }
+            const live = syncWaiters.filter(waiter => !waiter.settled);
+            if (!live.length) break;
+            // The newest pending generation drives the next pass; scans read
+            // current filesystem state, so one pass satisfies every waiter up
+            // to that generation (waiters arriving mid-pass stay pending).
+            const passWaiter = live.reduce((latest, waiter) => waiter.generation > latest.generation ? waiter : latest);
+            try {
+              await scanFiles(passWaiter.signal);
+            } catch (error) {
+              settleSyncWaiter(passWaiter, error);
+              continue;
+            }
+            for (const waiter of live) {
+              if (waiter.generation <= passWaiter.generation) settleSyncWaiter(waiter);
+            }
+          }
+        } finally {
+          syncLoop = undefined;
+          syncWaiters = syncWaiters.filter(waiter => !waiter.settled);
+        }
+      });
     }
   });
-  return syncing;
 }

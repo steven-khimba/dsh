@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { scopeCrmRuntimeOperation } from '../apps/gateway/src/crm-runtime-scope.js';
+import { scopeCrmRuntimeOperation } from '../apps/gateway/src/property-work-scope.js';
 
 const instruction = { propertyId: 'property-a', instructionId: 'instruction-a' };
 

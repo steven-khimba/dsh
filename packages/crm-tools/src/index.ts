@@ -1,8 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool, type ParameterSchemaSpec, type ToolDefinition, type ValueSchemaSpec } from '@deepseek-ai/dsh-tools';
 import { crmToolManifest, type CrmToolManifestEntry } from './manifest.js';
+import { dshHumanConfirmationOperations } from './confirmation-policy.js';
 
-export { dshHumanConfirmationOperations } from './confirmation-policy.js';
+export { dshHumanConfirmationOperations };
 
 export const name = 'dsh-crm-tools';
 export const inject = ['tools'];
@@ -20,6 +21,7 @@ interface OpenApiOperation {
 }
 
 interface JsonSchema {
+  $ref?: string;
   type?: string;
   description?: string;
   enum?: Json[];
@@ -30,12 +32,25 @@ interface JsonSchema {
   oneOf?: JsonSchema[];
   anyOf?: JsonSchema[];
   items?: JsonSchema;
+  // Constraint keywords the DSH schema subset cannot enforce natively; they
+  // are folded into the tool description (see constraintNotes) instead.
+  pattern?: string;
+  format?: string;
+  minimum?: number;
+  maximum?: number;
+  exclusiveMinimum?: number | boolean;
+  exclusiveMaximum?: number | boolean;
+  minLength?: number;
+  maxLength?: number;
+  minItems?: number;
+  maxItems?: number;
 }
 
 interface CrmOpenApi {
   openapi?: string;
   'x-crm-release-scope'?: 'catalogue_demo';
   paths?: Record<string, { post?: OpenApiOperation }>;
+  components?: { schemas?: Record<string, JsonSchema> };
 }
 
 export interface CrmRequestOptions {
@@ -50,8 +65,35 @@ export type CrmRequest = (operation: string, options: CrmRequestOptions) => Prom
 
 const gateway = () => process.env.OFFICE_GATEWAY ?? 'http://office.internal';
 
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_OPENAPI_BYTES = 16 * 1024 * 1024;
+
+/** Bounded body read mirroring hosted-office client.ts (no cross-package dependency). */
+async function boundedText(response: Response, maximumBytes: number): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maximumBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error('response exceeds the size limit');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 async function responseJson(response: Response): Promise<JsonObject> {
-  const raw = await response.text();
+  let raw: string;
+  try {
+    raw = await boundedText(response, MAX_RESPONSE_BYTES);
+  } catch {
+    throw new Error('The CRM returned an unreadable response.');
+  }
   try {
     const value = raw ? JSON.parse(raw) as Json : {};
     if (value && typeof value === 'object' && !Array.isArray(value)) return value;
@@ -88,11 +130,44 @@ export async function loadCrmOpenApi(signal: AbortSignal): Promise<CrmOpenApi | 
   });
   if (response.status === 403) return null;
   if (!response.ok) throw new Error(`CRM contract request failed (${response.status}).`);
-  return response.json() as Promise<CrmOpenApi>;
+  let raw: string;
+  try {
+    raw = await boundedText(response, MAX_OPENAPI_BYTES);
+  } catch {
+    throw new Error('The CRM contract response is unreadable or exceeds the size limit.');
+  }
+  try {
+    return (raw === '' ? {} : JSON.parse(raw)) as CrmOpenApi;
+  } catch {
+    throw new Error('The CRM contract response is unreadable or exceeds the size limit.');
+  }
+}
+
+/** Fold JSON-Schema constraints the DSH subset cannot enforce into the description. */
+function constraintNotes(schema: JsonSchema): string {
+  const notes: string[] = [];
+  if (schema.pattern) notes.push(`pattern ${schema.pattern}`);
+  if (schema.format) notes.push(`format ${schema.format}`);
+  if (schema.minimum !== undefined) notes.push(`minimum ${schema.minimum}`);
+  if (schema.maximum !== undefined) notes.push(`maximum ${schema.maximum}`);
+  if (schema.exclusiveMinimum !== undefined) notes.push(`exclusive minimum ${String(schema.exclusiveMinimum)}`);
+  if (schema.exclusiveMaximum !== undefined) notes.push(`exclusive maximum ${String(schema.exclusiveMaximum)}`);
+  if (schema.minLength !== undefined) notes.push(`minLength ${schema.minLength}`);
+  if (schema.maxLength !== undefined) notes.push(`maxLength ${schema.maxLength}`);
+  if (schema.minItems !== undefined) notes.push(`minItems ${schema.minItems}`);
+  if (schema.maxItems !== undefined) notes.push(`maxItems ${schema.maxItems}`);
+  return notes.length ? ` Constraints: ${notes.join(', ')}.` : '';
+}
+
+function described(spec: ValueSchemaSpec, schema: JsonSchema): ValueSchemaSpec {
+  const base = schema.description ?? '';
+  const notes = constraintNotes(schema);
+  if (!base && !notes) return spec;
+  return { ...spec, description: `${base}${notes}`.trim() } as ValueSchemaSpec;
 }
 
 function scalarSpec(schema: JsonSchema): ValueSchemaSpec {
-  const description = schema.description ? { description: schema.description } : {};
+  const description = schema.description ? { description: `${schema.description}${constraintNotes(schema)}` } : (constraintNotes(schema) ? { description: constraintNotes(schema).trim() } : {});
   if (schema.const === null) return { type: 'null', const: null, ...description };
   if (typeof schema.const === 'string') return { type: 'string', const: schema.const, ...description };
   if (typeof schema.const === 'number') return { type: Number.isInteger(schema.const) ? 'integer' : 'number', const: schema.const, ...description };
@@ -105,43 +180,92 @@ function scalarSpec(schema: JsonSchema): ValueSchemaSpec {
   return { type: 'json', ...description };
 }
 
-function valueSpec(schema: JsonSchema, depth = 0): ValueSchemaSpec {
+function resolveRef(schema: JsonSchema, root: CrmOpenApi, seen: ReadonlySet<string>): JsonSchema | undefined {
+  if (!schema.$ref) return schema;
+  if (seen.has(schema.$ref)) return undefined;
+  const parts = schema.$ref.startsWith('#/') ? schema.$ref.slice(2).split('/') : [];
+  let node: unknown = root;
+  for (const part of parts) {
+    const key = part.replaceAll('~1', '/').replaceAll('~0', '~');
+    if (!node || typeof node !== 'object') { node = undefined; break; }
+    node = (node as Record<string, unknown>)[key];
+  }
+  if (!node || typeof node !== 'object' || Array.isArray(node)) {
+    throw new Error(`CRM contract schema reference cannot be resolved: ${schema.$ref}`);
+  }
+  // Sibling keys beside $ref (classically only description) override the target.
+  const effective: JsonSchema = { ...(node as JsonSchema) };
+  for (const [key, value] of Object.entries(schema)) {
+    if (key !== '$ref' && value !== undefined) (effective as Record<string, unknown>)[key] = value;
+  }
+  return effective;
+}
+
+export function valueSpec(schema: JsonSchema, root: CrmOpenApi, depth = 0, seen: ReadonlySet<string> = new Set()): ValueSchemaSpec {
   if (depth > 12) return { type: 'json', description: schema.description };
-  const alternatives = schema.oneOf ?? schema.anyOf;
+  const ref = schema.$ref;
+  const resolved = resolveRef(schema, root, seen);
+  if (resolved === undefined) return { type: 'json', description: schema.description };
+  const nextSeen = ref ? new Set([...seen, ref]) : seen;
+  const alternatives = resolved.oneOf ?? resolved.anyOf;
   if (alternatives && alternatives.length >= 2) {
-    const values = alternatives.map(item => valueSpec(item, depth + 1));
-    return { oneOf: values as [ValueSchemaSpec, ValueSchemaSpec, ...ValueSchemaSpec[]], ...(schema.description ? { description: schema.description } : {}) };
+    const values = alternatives.map(item => valueSpec(item, root, depth + 1, nextSeen));
+    return described({ oneOf: values as [ValueSchemaSpec, ValueSchemaSpec, ...ValueSchemaSpec[]] }, resolved);
   }
-  if (schema.type === 'array') return { type: 'array', ...(schema.items ? { items: valueSpec(schema.items, depth + 1) } : {}), ...(schema.description ? { description: schema.description } : {}) };
-  if (schema.type !== 'object' && !schema.properties) return scalarSpec(schema);
-  const required = new Set(schema.required ?? []);
+  if (resolved.type === 'array') {
+    return described({ type: 'array', ...(resolved.items ? { items: valueSpec(resolved.items, root, depth + 1, nextSeen) } : {}) }, resolved);
+  }
+  if (resolved.type !== 'object' && !resolved.properties) return scalarSpec(resolved);
+  const required = new Set(resolved.required ?? []);
   const properties: ParameterSchemaSpec = {};
-  for (const [key, property] of Object.entries(schema.properties ?? {})) {
-    properties[key] = { ...valueSpec(property, depth + 1), ...(required.has(key) ? { required: true as const } : {}) };
+  for (const [key, property] of Object.entries(resolved.properties ?? {})) {
+    properties[key] = { ...valueSpec(property, root, depth + 1, nextSeen), ...(required.has(key) ? { required: true as const } : {}) };
   }
-  return {
+  return described({
     type: 'object', properties,
     // DSH's native schema subset supports open or closed objects, while OpenAPI
     // also supports a schema for map values. Keep typed maps open here and let
     // the CRM enforce their value schema at its service boundary.
-    additionalProperties: schema.additionalProperties === true || typeof schema.additionalProperties === 'object',
-    ...(schema.description ? { description: schema.description } : {}),
-  };
+    additionalProperties: resolved.additionalProperties === true || typeof resolved.additionalProperties === 'object',
+  }, resolved);
 }
 
 function operationFrom(openApi: CrmOpenApi, entry: CrmToolManifestEntry): OpenApiOperation | undefined {
   return openApi.paths?.[`/crm/v1/operations/${entry.operation}`]?.post;
 }
 
+/** Manifest literals narrow per-entry; read the optional classification through the shared entry type. */
+const classificationOf = (entry: CrmToolManifestEntry): CrmToolManifestEntry['classification'] => entry.classification;
+
 export function assertCrmToolContract(openApi: CrmOpenApi): void {
   const missing = crmToolManifest.filter(entry => !operationFrom(openApi, entry)).map(entry => entry.operation);
   if (missing.length) throw new Error(`CRM contract is missing Office operations: ${missing.join(', ')}`);
+  // Operations exposed to the agent that also appear on the human-confirmation
+  // list must carry an explicit agent classification in the manifest; an
+  // unclassified dual-listed operation is ambiguous and fails registration.
+  const unclassified = crmToolManifest
+    .filter(entry => dshHumanConfirmationOperations.has(entry.operation) && classificationOf(entry) === undefined)
+    .map(entry => entry.operation);
+  if (unclassified.length) {
+    throw new Error(`CRM contract dual-listed operations lack explicit classification: ${unclassified.join(', ')}`);
+  }
+  // Manifest-internal consistency only. Server-flag disagreements
+  // (x-crm-idempotent / x-crm-human) are handled per-operation in
+  // crmToolsFromOpenApi: the unsafe operation is skipped, never registered,
+  // instead of failing the whole session's tool registration.
+  const mismatches: string[] = [];
+  for (const entry of crmToolManifest) {
+    if (classificationOf(entry) === 'propose-only' && !entry.operation.endsWith('.propose')) {
+      mismatches.push(`${entry.operation} (classified propose-only but is not a propose operation)`);
+    }
+  }
+  if (mismatches.length) throw new Error(`CRM contract classification mismatch: ${mismatches.join('; ')}`);
 }
 
-function toolParameters(operation: OpenApiOperation): ParameterSchemaSpec {
+function toolParameters(operation: OpenApiOperation, root: CrmOpenApi): ParameterSchemaSpec {
   const envelope = operation.requestBody?.content?.['application/json']?.schema;
   const input = envelope?.properties?.input ?? { type: 'object', additionalProperties: false };
-  const inputSpec = valueSpec(input);
+  const inputSpec = valueSpec(input, root);
   return {
     input: { ...inputSpec, required: true, description: input.description ?? 'Input defined by the live versioned CRM contract.' },
     ...(operation['x-crm-idempotent'] ? {
@@ -160,8 +284,14 @@ export function crmToolsFromOpenApi(openApi: CrmOpenApi, request: CrmRequest = d
   for (const entry of crmToolManifest) {
     const operation = operationFrom(openApi, entry);
     if (!operation || operation['x-crm-human']) continue;
-    const mutates = operation['x-crm-idempotent'] === true;
-    const parameters = toolParameters(operation);
+    // Human-only classifications are never registered for the agent, even if
+    // a server contract omits x-crm-human.
+    if (classificationOf(entry) === 'human-only') continue;
+    // A mutating op whose server contract omits x-crm-idempotent would
+    // register without an idempotency key; skip it rather than expose it.
+    if (entry.mutates && !operation['x-crm-idempotent']) continue;
+    const mutates = entry.mutates;
+    const parameters = toolParameters(operation, openApi);
     tools.push(defineTool({
       name: entry.tool,
       description: `${entry.description} Agency identity always comes from the authenticated DSH session, never tool arguments.`,

@@ -80,17 +80,26 @@ def property_facts(payload: dict[str, Any]) -> dict[str, Any]:
     require(category is None or (isinstance(category, str) and category in CATEGORY_HEADINGS), "Property category is invalid")
     require("isAuction" not in prop or isinstance(prop.get("isAuction"), bool), "Property auction status must be true or false")
     require(prop.get("isAuction") is not True or prop.get("marketingType") == "sale", "Only a property for sale can be marked for auction")
-    if prop.get("factsStatus") == "confirmed" and isinstance(facts, dict):
+    confirmed = prop.get("factsStatus") == "confirmed"
+    if confirmed and isinstance(facts, dict):
         for key, value in facts.items():
-            if not isinstance(value, dict) or "status" not in value or value.get("status") == "confirmed":
-                result[key] = value.get("value") if isinstance(value, dict) and "value" in value else value
-    for key in ("address", "price", "priceQualifier", "bedrooms", "bathrooms"):
+            annotated = isinstance(value, dict) and "status" in value and "value" in value
+            if annotated:
+                if value.get("status") == "confirmed":
+                    result[key] = value["value"]
+            else:
+                result[key] = value
+    top_level_fields = ["address", "marketingType"]
+    if confirmed:
+        top_level_fields.extend(("price", "priceQualifier", "bedrooms", "bathrooms"))
+    for key in top_level_fields:
         if key in prop and key not in result:
             result[key] = prop[key]
+    if "marketingType" in prop:
+        result["marketingType"] = prop["marketingType"]
     result["category"] = category
     result["isAuction"] = prop.get("isAuction") is True
-    if prop.get("marketingType") in {"sale", "letting"}:
-        result["transactionType"] = prop["marketingType"]
+    result["transactionType"] = result.get("marketingType")
     if result.get("transactionType") == "letting" and result.get("rent") is None and result.get("price") is not None:
         result["rent"] = result["price"]
     ber = result.get("ber") if isinstance(result.get("ber"), dict) else {}
@@ -104,8 +113,7 @@ def property_facts(payload: dict[str, Any]) -> dict[str, Any]:
             if key in result and field not in ber:
                 ber[field] = result[key]
                 break
-    if ber:
-        result["ber"] = ber
+    result["ber"] = ber
     return result
 
 

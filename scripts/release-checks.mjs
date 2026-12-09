@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { isDirectExecution } from './guard-filesystem.mjs';
 
 const repository = 'steven-khimba/dsh';
-const requiredJobs = ['check', 'browser', 'runtime'];
+const requiredJobs = ['check', 'browser', 'runtime', 'ios'];
 
 /** @param {unknown} value */
 function object(value) {
@@ -58,7 +58,7 @@ export async function verifyCurrentReleaseChecks() {
   await verifyReleaseChecks(sha, process.env.DSH_GITHUB_ACTIONS_READ_TOKEN);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isDirectExecution(import.meta.url)) {
   try { await verifyCurrentReleaseChecks(); }
   catch (error) { console.error(error instanceof Error ? error.message : 'Release checks failed.'); process.exitCode = 1; }
 }

@@ -194,18 +194,22 @@ async function openEditedDraft(page: Page): Promise<void> {
   const message = page.getByLabel('Message');
   await expect(message).toHaveValue('Saved text');
   await message.fill('Unsaved changes');
-  await expect(page.getByText('Unsaved edits')).toBeVisible();
+  await expect(page.getByText('Unsaved edits', { exact: true })).toBeVisible();
 }
 
 test('Inbox requires confirmation before discarding unsaved draft edits', async ({ page }) => {
   await openEditedDraft(page);
-  page.once('dialog', dialog => { expect(dialog.message()).toBe('Discard unsaved edits and open the inbox?'); dialog.dismiss().catch(() => undefined); });
   await page.getByRole('combobox', { name: 'Folder' }).selectOption('folder:');
+  const confirmation = page.getByRole('alertdialog', { name: 'Discard unsaved edits?' });
+  await expect(confirmation).toBeVisible();
+  await expect(confirmation).toContainText('Discard unsaved edits and open the inbox?');
+  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByLabel('Message')).toHaveValue('Unsaved changes');
   await expect(page.getByRole('combobox', { name: 'Folder' })).toHaveValue('local-drafts');
 
-  page.once('dialog', dialog => { dialog.accept().catch(() => undefined); });
   await page.getByRole('button', { name: 'Back to mailbox' }).click();
+  await expect(page.getByRole('alertdialog', { name: 'Discard unsaved edits?' })).toBeVisible();
+  await page.getByRole('alertdialog', { name: 'Discard unsaved edits?' }).getByRole('button', { name: 'Discard edits' }).click();
   await expect(page.getByRole('heading', { name: 'No mailbox connected' })).toBeVisible();
 });
 
@@ -215,8 +219,11 @@ test('the mobile draft back action preserves the unsaved-edit confirmation', asy
   const back = page.getByRole('button', { name: 'Back to drafts', exact: true });
   await expect(back).toHaveAttribute('data-office-native-back', '');
   await expect(page.getByRole('button', { name: 'Back to mailbox' })).toHaveAttribute('data-office-native-back', '');
-  page.once('dialog', dialog => { expect(dialog.message()).toBe('Discard unsaved edits and return to drafts?'); dialog.dismiss().catch(() => undefined); });
   await back.click();
+  const confirmation = page.getByRole('alertdialog', { name: 'Discard unsaved edits?' });
+  await expect(confirmation).toBeVisible();
+  await expect(confirmation).toContainText('Discard unsaved edits and return to drafts?');
+  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByLabel('Message')).toHaveValue('Unsaved changes');
 });
 

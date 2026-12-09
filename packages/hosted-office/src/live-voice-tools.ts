@@ -3,6 +3,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools';
 import {
   isSavedVoiceWork, liveVoiceTaskDraft, liveVoiceTodoDraft, liveVoiceWorkflow, liveVoiceWorkflows, type LiveVoiceHandoff,
 } from './live-voice-workflows.js';
+import { isReservedVolatileIdentity } from './persistence.js';
 
 export interface LiveVoiceQuestionOption { label: string; }
 export interface LiveVoiceQuestion {
@@ -39,7 +40,10 @@ export const liveVoiceReadTools = [
   'calendar_sources', 'calendar_events', 'calendar_event',
   'crm_property_work_get', 'crm_property_work_list', 'crm_record_get', 'crm_record_list',
   'crm_party_search', 'crm_person_search', 'crm_role_badges', 'crm_instruction_overlaps', 'crm_match_explain',
-  'crm_document_search', 'crm_brochure_get', 'crm_brochure_list', 'crm_calendar_availability', 'crm_calendar_status',
+  'crm_document_search', 'crm_document_extraction_status', 'crm_brochure_get', 'crm_brochure_list', 'crm_calendar_availability', 'crm_calendar_status',
+  'crm_email_draft_get', 'crm_email_draft_list', 'crm_recovery_restore_status', 'crm_proposal_get',
+  'crm_connection_status', 'crm_intake_review_list', 'crm_intake_review_get',
+  'crm_ledger_status', 'crm_ledger_matter_balance', 'crm_reconciliation_get', 'crm_ledger_extraction_status',
   'estate_valuation_property_search', 'estate_valuation_check_price_register', 'estate_valuation_search_price_register', 'lookup_eircode',
   'office_help', 'schedule_list', 'schedule_view', 'todo_list', 'todo_preferences', 'todo_get',
 ] as const;
@@ -48,6 +52,42 @@ const savedVoiceWorkTools = new Set<string>([...liveVoiceReadTools, 'ask_user_qu
 
 export function savedVoiceWorkToolAllowed(sessionId: string, tool: string): boolean {
   return !isSavedVoiceWork(sessionId) || savedVoiceWorkTools.has(tool);
+}
+
+/**
+ * Whether the saved voice-work restriction applies to a session or any of its
+ * delegation ancestors. The harness persists `parentSession` on each session
+ * header, so ancestry is walked by id (the immediate parent id is checked
+ * even when that parent session is no longer live). A reserved volatile
+ * session itself is restricted at creation time; a *descendant* of one is
+ * treated as restricted (deny-by-default) if it somehow exists. Residual
+ * risk: ancestors beyond a missing live parent session cannot be resolved,
+ * so a chain broken by an unattributed intermediate session is not walked.
+ */
+export function isVoiceWorkRestricted(
+  sessionId: string,
+  parentOf: (sessionId: string) => string | undefined,
+): boolean {
+  const visited = new Set<string>();
+  let current: string | undefined = sessionId;
+  let isSelf = true;
+  for (let depth = 0; current !== undefined && depth < 16; depth += 1) {
+    if (visited.has(current)) break;
+    visited.add(current);
+    if (isSavedVoiceWork(current)) return true;
+    if (!isSelf && isReservedVolatileIdentity(current)) return true;
+    isSelf = false;
+    current = parentOf(current);
+  }
+  return false;
+}
+
+export function voiceWorkToolAllowed(
+  sessionId: string,
+  tool: string,
+  parentOf: (id: string) => string | undefined,
+): boolean {
+  return !isVoiceWorkRestricted(sessionId, parentOf) || savedVoiceWorkTools.has(tool);
 }
 
 const output = {

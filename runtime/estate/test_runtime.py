@@ -3,6 +3,7 @@ import os
 import shutil
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -74,6 +75,127 @@ class EstateRuntimeTest(unittest.TestCase):
             render.property_facts({"property": {"marketingType": "letting", "category": "residential", "isAuction": True}})
         with self.assertRaisesRegex(ValueError, "category is invalid"):
             render.property_facts({"property": {"marketingType": "sale", "category": "office", "isAuction": False}})
+
+    def test_facts_status_parity_with_server_confirmed_facts(self):
+        # Shared-shaped fixture mirroring server.mjs confirmedFacts(): only a
+        # globally confirmed snapshot may contribute price/qualifier/bedrooms/
+        # bathrooms (top-level or via facts). Address/marketingType always pass.
+        def shared_property(facts_status):
+            return {
+                "address": "10 Test Street", "marketingType": "sale",
+                "price": 475000, "priceQualifier": "Guide price", "bedrooms": 3, "bathrooms": 2,
+                "factsStatus": facts_status,
+                "facts": {
+                    "plainFact": "plain",
+                    "confirmedAnnotated": {"value": "confirmed-value", "status": "confirmed"},
+                    "proposedAnnotated": {"value": "proposed-value", "status": "proposed"},
+                    "valueOnly": {"value": "not-annotated"},
+                },
+            }
+
+        for status in ("draft", "proposed", "unconfirmed", None):
+            with self.subTest(factsStatus=status):
+                prop = shared_property(status)
+                if status is None:
+                    del prop["factsStatus"]
+                raw_facts = render.property_facts({"property": prop})
+                for key in ("price", "priceQualifier", "bedrooms", "bathrooms",
+                            "plainFact", "confirmedAnnotated", "proposedAnnotated", "valueOnly"):
+                    self.assertNotIn(key, raw_facts)
+                self.assertEqual(raw_facts["address"], "10 Test Street")
+                self.assertEqual(raw_facts["marketingType"], "sale")
+                self.assertEqual(raw_facts["transactionType"], "sale")
+                self.assertEqual(render.display_price(raw_facts), "Price on application")
+
+        confirmed = render.property_facts({"property": shared_property("confirmed")})
+        self.assertEqual(confirmed["price"], 475000)
+        self.assertEqual(confirmed["priceQualifier"], "Guide price")
+        self.assertEqual(confirmed["bedrooms"], 3)
+        self.assertEqual(confirmed["bathrooms"], 2)
+        self.assertEqual(confirmed["plainFact"], "plain")
+        self.assertEqual(confirmed["confirmedAnnotated"], "confirmed-value")
+        self.assertNotIn("proposedAnnotated", confirmed)
+        # An object without both status and value is not annotated in JS either.
+        self.assertEqual(confirmed["valueOnly"], {"value": "not-annotated"})
+
+        override = shared_property("confirmed")
+        override["facts"] = {"price": {"value": 470000, "status": "confirmed"}}
+        self.assertEqual(render.property_facts({"property": override})["price"], 470000)
+
+        letting = render.property_facts({"property": {
+            "address": "10 Test Street", "marketingType": "letting", "price": 2400,
+            "factsStatus": "draft", "facts": {},
+        }})
+        self.assertNotIn("price", letting)
+        self.assertNotIn("rent", letting)
+
+    def test_ber_scale_uses_shared_manifest_like_javascript(self):
+        manifest = json.loads((render.ROOT / "ber-artwork.json").read_text(encoding="utf-8"))
+        server_source = (render.ROOT / "server.mjs").read_text(encoding="utf-8")
+        self.assertIn("ber-artwork.json", server_source)
+        self.assertIn("issuedOnOrAfter", server_source)
+        self.assertNotIn("2026-05-24", server_source)
+        self.assertEqual(
+            set(manifest["scales"]["new"]["ratings"]),
+            {"A0", "A", "B", "C", "D", "E", "F", "G"},
+        )
+        self.assertEqual(
+            set(manifest["scales"]["old"]["ratings"]),
+            {"A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3", "D1", "D2", "E1", "E2", "F", "G"},
+        )
+        for rating, issue_date, filename in (
+            ("A0", "2026-05-24", "new-a0.png"),
+            ("B", "2026-06-01", "new-b.png"),
+            ("A1", "2026-05-23", "old-a1.png"),
+            ("G", "2025-01-01", "old-g.png"),
+        ):
+            with self.subTest(rating=rating, issueDate=issue_date):
+                self.assertEqual(
+                    render.ber_artwork({"rating": rating, "issueDate": issue_date}).name,
+                    filename,
+                )
+        for rating, issue_date in (("A0", "2026-05-23"), ("A1", "2026-05-24"), ("D1", "2026-05-24")):
+            with self.subTest(rating=rating, issueDate=issue_date), self.assertRaisesRegex(ValueError, "rating is invalid"):
+                render.ber_artwork({"rating": rating, "issueDate": issue_date})
+
+    def test_generated_output_validation_rejects_dot_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            for bad in (".", ".."):
+                with self.subTest(path=bad):
+                    (output / "output-manifest.json").write_text(json.dumps({"files": [{
+                        "path": bad, "filename": bad, "kind": "brochure", "contentType": "application/pdf",
+                    }]}), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "unsafe path"):
+                        worker.validate_outputs(output)
+
+    def test_docx_media_over_25mib_is_skipped_without_preview(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            previews = root / "previews"
+            previews.mkdir()
+            path = root / "particulars.docx"
+            document = Document()
+            document.add_paragraph("Confirmed oversized media text")
+            document.save(path)
+            with zipfile.ZipFile(path, "a", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("word/media/huge.png", b"\0" * (25 * 1024 * 1024 + 1))
+            result = worker.inspect_docx(path, previews)
+            self.assertIn("Confirmed oversized media text", result["text"])
+            self.assertEqual(result["embeddedImages"], [])
+            self.assertEqual(list(previews.glob("*huge*")), [])
+
+    def test_font_parsing_is_cached_by_path(self):
+        candidates = [Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+                      Path("/System/Library/Fonts/Supplemental/Arial.ttf")]
+        source = next((item for item in candidates if item.exists()), None)
+        if source is None:
+            self.skipTest("No test font installed")
+        render.font_weight.cache_clear()
+        self.assertEqual(render.font_weight(source), render.font_weight(source))
+        info = render.font_weight.cache_info()
+        self.assertEqual(info.misses, 1)
+        self.assertEqual(info.hits, 1)
 
     def test_crm_brochure_photo_order_is_brochure_only(self):
         manifest = {"assets": [

@@ -94,7 +94,9 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
   const [proactive, setProactive] = useState(true);
   const [timeZone, setTimeZone] = useState('Europe/Dublin');
   const [zoneDraft, setZoneDraft] = useState('Europe/Dublin');
-  const [title, setTitle] = useState(initialCreateRecovery.receipt?.payload.title ?? '');
+  // Titles stay in memory only; a reloaded retryable receipt carries a digest,
+  // so the title must be re-entered before the exact same request can retry.
+  const [title, setTitle] = useState('');
   const [createView, setCreateView] = useState(initialCreateRecovery);
   const [editor, setEditor] = useState<Editor>();
   const [sourceDetail, setSourceDetail] = useState<TodoSourceDetail>();
@@ -220,7 +222,6 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
     setCreateView(next.inspection.state === 'none' && (createUncertain || prior) && !allowSettled
       ? { inspection: { state: 'review', reason: 'invalid' }, ...(prior ? { receipt: prior } : {}) }
       : next);
-    if (next.receipt) setTitle(next.receipt.payload.title);
     if (next.storageError) setError(next.storageError);
     else if (fallback) setError(fallback);
   };
@@ -230,15 +231,15 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
     loadGeneration.current += 1; setBusy(true); setError('');
     let receipt: TodoCreateReceipt | undefined;
     let definitiveCleared = false;
+    const payload: TodoCreatePayload = { title: value };
     try {
-      const payload: TodoCreatePayload = createView.receipt?.payload ?? { title: value };
-      receipt = createRecovery.reserve(payload, createView.receipt?.requestId ?? null);
+      receipt = await createRecovery.reserve(payload, createView.receipt?.requestId ?? null);
       receipt = createRecovery.beginAttempt(receipt.requestId);
-      const task = await client.create(receipt.payload.title, receipt.payload.sources, receipt.requestId);
+      const task = await client.create(payload.title, payload.sources, receipt.requestId);
       createRecovery.confirm(receipt.requestId);
       setTasks(current => task.archived === archived ? [task, ...current.filter(item => item.id !== task.id)] : current);
       setCreateView({ inspection: { state: 'none' } });
-      setTitle(current => current === submitted || current === receipt?.payload.title ? '' : current);
+      setTitle(current => current === submitted ? '' : current);
     }
     catch (reason) {
       if (receipt && reason instanceof OfficeRequestError && reason.code === 'todo_retry_expired') {
@@ -246,7 +247,7 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
       } else if (receipt && reason instanceof OfficeRequestError && reason.status >= 400 && reason.status < 500
         && reason.status !== 408 && reason.status !== 429 && reason.code !== 'todo_uncertain'
         && reason.code !== 'organisation_changed' && reason.code !== 'request_conflict') {
-        client.discardUncertainCreate(receipt.payload.title, receipt.payload.sources, receipt.requestId);
+        client.discardUncertainCreate(payload.title, payload.sources, receipt.requestId);
         try { if (receipt.leaseId) { createRecovery.failDefinitive(receipt.requestId, receipt.leaseId); definitiveCleared = true; } } catch { /* A retained receipt remains safe to review. */ }
       }
       refreshCreateRecovery(errorText(reason), definitiveCleared, receipt);
@@ -424,7 +425,10 @@ export function TodoPage(props: FeatureProps & { readonly onStartConversation?: 
       if (!createRecovery) return;
       try {
         const receipt = createView.receipt;
-        if (receipt && !client.discardUncertainCreate(receipt.payload.title, receipt.payload.sources, receipt.requestId)) { setError('The previous attempt is still being sent. Wait before discarding it.'); return; }
+        // The persisted receipt is digest-only; after a reload there is no
+        // in-memory payload, and the client treats a remounted surface with
+        // nothing in flight as safe to discard by request identity.
+        if (receipt && !client.discardUncertainCreate(title, undefined, receipt.requestId)) { setError('The previous attempt is still being sent. Wait before discarding it.'); return; }
         if (!createRecovery.discard(receipt?.requestId)) {
           const current = createRecovery.inspect();
           if (current.state !== 'none') { refreshCreateRecovery('The previous attempt is still active in another view.'); return; }

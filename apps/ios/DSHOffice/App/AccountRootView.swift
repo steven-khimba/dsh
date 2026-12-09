@@ -70,7 +70,11 @@ struct AccountRootView: View {
     case .preserve:
       return
     case let .keep(scope):
-      await ValuationLiveActivities.reconcile(keeping: scope)
+      if let activities {
+        await activities.unregisterOutOfScope()
+      } else {
+        await ValuationLiveActivities.reconcile(keeping: scope)
+      }
       if scope != nil, !Task.isCancelled, scenePhase == .active { activities?.restore() }
     }
   }

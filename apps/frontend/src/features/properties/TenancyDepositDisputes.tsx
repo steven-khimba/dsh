@@ -1,19 +1,15 @@
 import { useCallback, useState } from "react";
 import { encodeSignedReport, registerObject, registerRecord, registerRecords, registerText, type PropertyRegisterClient, type RegisterRecord } from "../../adapters/property-register-client.js";
-import { formText, Status } from "./internal.js";
+import { cents as parseCents, formText, Status, eurFormatter } from "./internal.js";
 import { humanise } from "./model.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 type Props = { readonly tenancy: RegisterRecord; readonly operation: PropertyRegisterClient; readonly transactionId: string };
 type Row = ReturnType<typeof registerObject>;
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 const resolutionDeclaration = "I recorded the evidenced outcome of this deposit dispute.";
 
-function cents(input: string): number {
-  const parsed = /^(\d{1,12})(?:\.(\d{1,2}))?$/u.exec(input);
-  if (!parsed) throw new RangeError("Enter an amount in euros and cents.");
-  return Number(parsed[1]) * 100 + Number((parsed[2] ?? "").padEnd(2, "0"));
-}
+const cents = (input: string): number => parseCents(input, { message: "Enter an amount in euros and cents." });
 
 function amount(input: unknown): string {
   return typeof input === "number" ? euro.format(input / 100) : "Unavailable";

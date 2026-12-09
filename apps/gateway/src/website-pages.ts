@@ -4,14 +4,14 @@ import { z } from 'zod';
 import { audit, membership } from './db.js';
 import { estateReceipt, replayEstateReceipt, writeEstateReceipt, type Receipt } from './estate-receipts.js';
 import { forwardWebsiteSite, websitePublicSitePath } from './crm-website-intake.js';
-import { base64url, boundedBody, boundedJson, now, unbase64url } from './security.js';
+import { base64url, boundedJson, now, unbase64url, gatewayIdentifier } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 import { websiteEditorAreas } from './website-editor-config.js';
 import {
   publicWebsiteMediaResponse, requireReadyWebsiteMedia, uploadWebsiteMedia, websiteNewsHero,
 } from './website-media.js';
 
-const identifier = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u);
+const identifier = gatewayIdentifier(100);
 const unsafeEditorialText = [
   /[<>`\r\n]/u,
   /(?:https?:\/\/|www\.)/iu,
@@ -296,7 +296,7 @@ export async function configuredSite(env: Env, principal: Principal, signal: Abo
     throw new HTTPException(response.status === 403 ? 403 : 502, { message: 'Website publishing is unavailable for this agency.' });
   }
   let decoded: unknown;
-  try { decoded = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(response, maximumPageBytes))); }
+  try { decoded = await boundedJson(response, maximumPageBytes); }
   catch { throw new HTTPException(502, { message: 'The CRM returned an invalid website configuration.' }); }
   const parsed = z.object({ result: z.looseObject({ siteId: identifier }) }).safeParse(decoded);
   if (!parsed.success) throw new HTTPException(502, { message: 'The CRM returned an invalid website configuration.' });
@@ -704,7 +704,7 @@ staffWebsitePages.post('/news/media', uploadNewsCover);
 export async function publicWebsitePage(request: Request, env: Env, pageSlug: string): Promise<Response> {
   const parsedSlug = publicSlug.safeParse(pageSlug);
   if (!parsedSlug.success || request.method !== 'GET' || new URL(request.url).search) {
-    return Response.json({ error: 'Website page not found.' }, { status: 404, headers: { 'cache-control': 'no-store' } });
+    return Response.json({ error: { code: 'not_found', message: 'Website page not found.' } }, { status: 404, headers: { 'cache-control': 'no-store' } });
   }
   const validationUrl = new URL(request.url); validationUrl.pathname = websitePublicSitePath; validationUrl.search = '';
   const validated = await forwardWebsiteSite(new Request(validationUrl, {
@@ -712,11 +712,11 @@ export async function publicWebsitePage(request: Request, env: Env, pageSlug: st
   }), env.SETUP_ONLY === 'true' ? undefined : env.CRM);
   if (!validated.ok) return validated;
   let decoded: unknown;
-  try { decoded = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(validated, maximumPageBytes))); }
-  catch { return Response.json({ error: 'Website site configuration returned an invalid response.' }, { status: 502, headers: { 'cache-control': 'no-store' } }); }
+  try { decoded = await boundedJson(validated, maximumPageBytes); }
+  catch { return Response.json({ error: { code: 'bad_gateway', message: 'Website site configuration returned an invalid response.' } }, { status: 502, headers: { 'cache-control': 'no-store' } }); }
   const site = z.looseObject({ siteId: identifier }).safeParse(decoded);
   if (!site.success || site.data.siteId !== request.headers.get('x-crm-site-id')) {
-    return Response.json({ error: 'Website site configuration returned an invalid response.' }, { status: 502, headers: { 'cache-control': 'no-store' } });
+    return Response.json({ error: { code: 'bad_gateway', message: 'Website site configuration returned an invalid response.' } }, { status: 502, headers: { 'cache-control': 'no-store' } });
   }
   const row = await env.DB.prepare(`SELECT page.site_id,page.page_type,page.slug,page.published_revision,page.published_at,
     version.version,version.content_json FROM estate_website_pages page
@@ -724,7 +724,7 @@ export async function publicWebsitePage(request: Request, env: Env, pageSlug: st
     WHERE page.site_id=? AND page.slug=? AND page.published_version_id IS NOT NULL LIMIT 1`)
     .bind(site.data.siteId, parsedSlug.data).first<Pick<PageRow, 'site_id' | 'page_type' | 'slug' | 'published_revision' | 'published_at' | 'version' | 'content_json'>>();
   if (!row || row.published_at === null || row.published_revision === null) {
-    return Response.json({ error: 'Website page not found.' }, { status: 404, headers: { 'cache-control': 'no-store' } });
+    return Response.json({ error: { code: 'not_found', message: 'Website page not found.' } }, { status: 404, headers: { 'cache-control': 'no-store' } });
   }
   return Response.json({ siteId: row.site_id, page: {
     type: row.page_type, slug: row.slug, revision: row.published_revision, version: row.version, publishedAt: row.published_at,
@@ -757,15 +757,14 @@ async function validatedPublicSite(request: Request, env: Env): Promise<string |
   if (!validated.ok) return validated;
   let decoded: unknown;
   try {
-    decoded = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false })
-      .decode(await boundedBody(validated, maximumPageBytes))) as unknown;
+    decoded = await boundedJson(validated, maximumPageBytes) as unknown;
   } catch {
-    return Response.json({ error: 'Website site configuration returned an invalid response.' },
+    return Response.json({ error: { code: 'bad_gateway', message: 'Website site configuration returned an invalid response.' } },
       { status: 502, headers: { 'cache-control': 'no-store' } });
   }
   const site = z.looseObject({ siteId: identifier }).safeParse(decoded);
   if (!site.success || site.data.siteId !== request.headers.get('x-crm-site-id')) {
-    return Response.json({ error: 'Website site configuration returned an invalid response.' },
+    return Response.json({ error: { code: 'bad_gateway', message: 'Website site configuration returned an invalid response.' } },
       { status: 502, headers: { 'cache-control': 'no-store' } });
   }
   return site.data.siteId;
@@ -788,7 +787,7 @@ function publishedNews(row: PublishedNewsRow, detail: boolean) {
 
 export async function publicWebsiteNews(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET') {
-    return Response.json({ error: 'Website News route not found.' }, { status: 404, headers: { 'cache-control': 'no-store' } });
+    return Response.json({ error: { code: 'not_found', message: 'Website News route not found.' } }, { status: 404, headers: { 'cache-control': 'no-store' } });
   }
   const url = new URL(request.url);
   const limit = queryLimit(url, 24, 24);
@@ -817,7 +816,7 @@ export async function publicWebsiteNews(request: Request, env: Env): Promise<Res
 export async function publicWebsiteNewsArticle(request: Request, env: Env, articleSlug: string): Promise<Response> {
   const parsedSlug = newsSlug.safeParse(articleSlug);
   if (!parsedSlug.success || request.method !== 'GET' || new URL(request.url).search) {
-    return Response.json({ error: 'Website News article not found.' }, { status: 404, headers: { 'cache-control': 'no-store' } });
+    return Response.json({ error: { code: 'not_found', message: 'Website News article not found.' } }, { status: 404, headers: { 'cache-control': 'no-store' } });
   }
   const validated = await validatedPublicSite(request, env);
   if (validated instanceof Response) return validated;
@@ -828,7 +827,7 @@ export async function publicWebsiteNewsArticle(request: Request, env: Env, artic
       AND page.published_revision IS NOT NULL AND page.published_at IS NOT NULL LIMIT 1`)
     .bind(validated, parsedSlug.data).first<PublishedNewsRow>();
   if (!row) {
-    return Response.json({ error: 'Website News article not found.' }, { status: 404, headers: { 'cache-control': 'no-store' } });
+    return Response.json({ error: { code: 'not_found', message: 'Website News article not found.' } }, { status: 404, headers: { 'cache-control': 'no-store' } });
   }
   return Response.json({ siteId: validated, article: publishedNews(row, true) }, { headers: { 'cache-control': 'no-store' } });
 }

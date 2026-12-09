@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
+import tempfile
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, InvalidOperation, getcontext
 from pathlib import Path
 from typing import Any
 
 getcontext().prec = 34
+MAX_INPUT_BYTES = 5 * 1024 * 1024
 CENT = Decimal("0.01")
 AREA_FACTORS = {
     ("sqm", "sqft"): Decimal("10.763910416709722"),
@@ -213,6 +216,8 @@ def calculate(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_json(path: Path) -> dict[str, Any]:
+    if not path.is_file() or path.stat().st_size > MAX_INPUT_BYTES:
+        raise CalculationError("input JSON is unavailable or exceeds 5 MiB")
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
@@ -220,6 +225,20 @@ def load_json(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise CalculationError("input JSON must be an object")
     return value
+
+
+def write_atomic(path: Path, encoded: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def main() -> int:
@@ -234,7 +253,10 @@ def main() -> int:
         return 2
     encoded = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
     if args.output:
-        args.output.write_text(encoded, encoding="utf-8")
+        try:
+            write_atomic(args.output, encoded)
+        except OSError as error:
+            raise CalculationError(f"could not write JSON output: {error}") from error
     else:
         print(encoded, end="")
     return 0

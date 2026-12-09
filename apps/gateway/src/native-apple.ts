@@ -5,12 +5,12 @@ import type { MiddlewareHandler } from 'hono';
 import { createRemoteJWKSet, importPKCS8, jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import { audit } from './db.js';
-import { loginRateLimited } from './login-rate-limit.js';
+import { loginRateLimitedForRequest } from './login-rate-limit.js';
 import { loginConfig, loginConfigured, type LoginIdentity } from './oidc.js';
 import {
-  issueNativeSession, nativeLoginEnabled, nativeOrganisationEnabled, readNativePrincipal,
+  issueAuditedNativeSession, nativeLoginEnabled, nativeOrganisationEnabled, readNativePrincipal,
 } from './native-sessions.js';
-import { boundedBody, boundedJson, hash, now, randomToken, seal, unseal } from './security.js';
+import { boundedJson, hash, now, randomToken, seal, unseal, token43Schema, bearerToken43Pattern } from './security.js';
 import type { AppBindings, Env } from './types.js';
 
 const appleIssuer = 'https://appleid.apple.com';
@@ -26,12 +26,12 @@ const appleAttemptLifetime = 10 * 60;
 const linkGrantLifetime = 5 * 60;
 const appleTokenMaximumBytes = 32 * 1024;
 const appleResponseMaximumBytes = 256 * 1024;
-const token43 = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+const token43 = token43Schema;
 const appleCode = z.string().min(1).max(4096);
 const identityToken = z.string().min(1).max(appleTokenMaximumBytes);
 const appleIdentifier = z.string().min(3).max(255).regex(/^[A-Za-z0-9][A-Za-z0-9.-]+$/u);
 const appleSigningIdentifier = z.string().regex(/^[A-Z0-9]{10}$/u);
-const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/iu;
+const bearer = bearerToken43Pattern;
 const appPkceVerifier = z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/u);
 
 let appleResolver: ReturnType<typeof createRemoteJWKSet> | undefined;
@@ -169,7 +169,7 @@ export async function validateAppleCode(config: AppleConfiguration, code: string
   });
   if (!response.ok) throw new HTTPException(502, { message: 'Apple sign-in could not be completed. Start again.' });
   try {
-    const body = JSON.parse(new TextDecoder().decode(await boundedBody(response, appleResponseMaximumBytes))) as unknown;
+    const body = await boundedJson(response, appleResponseMaximumBytes) as unknown;
     const parsed = z.object({
       id_token: identityToken,
       refresh_token: z.string().min(1).max(16384),
@@ -221,21 +221,6 @@ export async function completeAppleLinkGoogle(
   return { code, state: state.nativeState };
 }
 
-async function issueAuditedSession(env: Env, userId: string) {
-  const credentials = await issueNativeSession(env, userId);
-  const selected = await env.DB.prepare(`SELECT organisation_id FROM sessions
-    WHERE token_kind='ios' AND user_id=? AND device_id=?`).bind(userId, credentials.deviceId)
-    .first<{ organisation_id: string | null }>();
-  try {
-    await audit(env, 'login', 'success', { userId, organisationId: selected?.organisation_id ?? null });
-  } catch (error) {
-    await env.DB.prepare(`DELETE FROM sessions WHERE token_kind='ios' AND user_id=? AND device_id=?`)
-      .bind(userId, credentials.deviceId).run();
-    throw error;
-  }
-  return credentials;
-}
-
 export const nativeApple = new Hono<AppBindings>();
 
 nativeApple.use('/link/google/start', linkAuthenticated);
@@ -248,7 +233,7 @@ nativeApple.post('/link/google/start', async c => {
     throw new HTTPException(503, { message: 'Apple account linking is unavailable.' });
   }
   const clientKey = c.req.header('cf-connecting-ip');
-  if (clientKey && loginRateLimited(`native-apple-link:${clientKey}`)) {
+  if (await loginRateLimitedForRequest(clientKey, c.env, 'native-apple-link')) {
     throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
   }
   const input = z.object({ state: token43, codeChallenge: token43 }).strict()
@@ -460,7 +445,7 @@ nativeApple.post('/start', async c => {
     throw new HTTPException(503, { message: 'Apple sign-in is unavailable.' });
   }
   const clientKey = c.req.header('cf-connecting-ip');
-  if (clientKey && loginRateLimited(`native-apple-login:${clientKey}`)) {
+  if (await loginRateLimitedForRequest(clientKey, c.env, 'native-apple-login')) {
     throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
   }
   const attemptId = randomToken();
@@ -513,5 +498,5 @@ nativeApple.post('/complete', async c => {
     WHERE provider='apple' AND issuer=? AND subject=? AND user_id=? RETURNING user_id`)
     .bind(credential, initialIdentity.issuer, initialIdentity.subject, userId).first();
   if (!saved) throw new HTTPException(403, { message: 'This Apple identity is not linked to an account.' });
-  return c.json(await issueAuditedSession(c.env, userId));
+  return c.json(await issueAuditedNativeSession(c.env, userId));
 });

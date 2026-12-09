@@ -9,7 +9,7 @@ import { deleteEstateStorageObject } from './estate-storage-cleanup.js';
 import { estateContentType } from './estate-content-type.js';
 import { crmBrochureAlarmWorkMilliseconds, runCrmBrochureJob } from './crm-integration.js';
 import { enrichVoiceSuggestions, runEstateTranscription } from './estate-voice.js';
-import { bytesToBase64, integerLimit, now, safeFilename, sha256Hex } from './security.js';
+import { bytesToBase64, integerLimit, now, safeFilename, sha256Hex, verifyBlob } from './security.js';
 import { crmPropertySuggest } from './crm-property-store.js';
 import { estateSocialVideoContentSchema } from '@dsh-office/estate-agents/contracts';
 import type { Env } from './types.js';
@@ -338,7 +338,7 @@ export class EstateJob extends DurableObject<EstateEnv> {
             if(!object)throw new Error(`Permanent job failure: A rendered output is missing from storage: ${upload.filename}`);
             if(typeof object.size==='number'&&object.size!==upload.bytes){await object.body.cancel();throw new Error(`Permanent job failure: A rendered output failed integrity validation: ${upload.filename}`);}
             const bytes=new Uint8Array(await object.arrayBuffer());
-            if(bytes.length!==upload.bytes||await sha256Hex(bytes)!==upload.digest||!await validGeneratedExport(upload,bytes,'social_video'))throw new Error(`Permanent job failure: A rendered output failed integrity validation: ${upload.filename}`);
+            if(!await verifyBlob(bytes,upload.bytes,upload.digest)||!await validGeneratedExport(upload,bytes,'social_video'))throw new Error(`Permanent job failure: A rendered output failed integrity validation: ${upload.filename}`);
             publishedBytes+=upload.bytes;
             published.push({id:upload.id,key:upload.key,filename:upload.filename,kind:upload.kind,contentType:upload.contentType,bytes:upload.bytes,digest:upload.digest});
           }

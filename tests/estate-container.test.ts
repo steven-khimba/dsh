@@ -178,7 +178,7 @@ describe('isolated estate model broker', () => {
     const response = await container.model(request({ kind: 'copy', system: 's', prompt: 'p' }), 'job-a', 'epoch-a');
 
     expect(response.status).toBe(422);
-    expect(await response.json()).toEqual({ error: 'Your agency has reached its daily model request limit. Retry after midnight UTC.' });
+    expect(await response.json()).toEqual({ error: { code: 'unprocessable', message: 'Your agency has reached its daily model request limit. Retry after midnight UTC.' } });
     expect(provider).not.toHaveBeenCalled();
   });
   it.each([[429, 429], [504, 502]])('keeps upstream HTTP %i retryable', async (upstreamStatus, status) => {

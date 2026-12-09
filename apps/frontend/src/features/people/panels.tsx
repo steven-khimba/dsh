@@ -5,6 +5,7 @@ import { peopleRecordName } from '../../adapters/people-client.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { errorMessage, idempotencyFor, linkedRecordHash, localDateToday } from './model.js';
 import { isPreviewableDocument, openDocumentPreview } from '../../shared/document-preview.js';
+import { downloadBlob } from '../../shared/download.js';
 
 export const relationshipRoleNames: Readonly<Record<string, string>> = { owner: 'Owner', landlord: 'Landlord', occupier: 'Occupier', tenant: 'Tenant', seller: 'Seller', purchaser: 'Purchaser', applicant: 'Applicant', guarantor: 'Guarantor', representative: 'Representative', director: 'Director', solicitor: 'Solicitor', executor: 'Executor', authorised_agent: 'Authorised agent' };
 const roleNames = relationshipRoleNames;
@@ -211,10 +212,7 @@ export function MergePanel({ client, survivor, onMerged }: { readonly client: Pe
 const privacyNames: Readonly<Record<string, string>> = { export: 'Export personal data', anonymise: 'Anonymise record', delete: 'Delete record' };
 function download(file: { readonly filename: string; readonly contentType: string; readonly contentBase64: string }) {
   const bytes = Uint8Array.from(atob(file.contentBase64), character => character.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes], { type: file.contentType }));
-  const anchor = document.createElement('a');
-  anchor.href = url; anchor.download = file.filename; document.body.append(anchor); anchor.click(); anchor.remove();
-  setTimeout(() => { URL.revokeObjectURL(url); }, 1000);
+  downloadBlob(file.filename, new Blob([bytes], { type: file.contentType }));
 }
 
 export interface PrivacyOutcome {

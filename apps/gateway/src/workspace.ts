@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { isValuationComparableSession } from '@dsh-office/estate-agents/contracts';
 import type { Env, WorkspaceRecord } from './types.js';
 import type { PropertySessionBinding } from './workspace-store.js';
-import { boundedBody, integerLimit, now, hash, safeFilename, sha256Hex, privateFileResponse } from './security.js';
+import { boundedBody, integerLimit, now, hash, safeFilename, sha256Hex, privateFileResponse, boundedJson } from './security.js';
 import { handleMcp } from './mcp.js';
 import { consumeModelRequest } from './db.js';
 import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from './model.js';
@@ -62,7 +62,7 @@ export class Workspace extends WorkspacePropertyRuntime {
     // finish any interrupted upgrade where the backfill did not complete.
     ctx.storage.sql.exec('UPDATE office_artifacts SET created_at_ms=created_at*1000 WHERE created_at_ms IS NULL');
   }
-  listArtifacts(): Omit<ArtifactHead, 'key'>[] {
+  async listArtifacts(): Promise<Omit<ArtifactHead, 'key'>[]> { try { await this.record(); } catch { return []; }
     return this.ctx.storage.sql.exec<ArtifactHead>('SELECT *,rowid AS version FROM office_artifacts WHERE status=? ORDER BY rowid DESC', 'ready').toArray().map(({ key: _key, ...r }) => r);
   }
   private currentArtifact(filename: string): ArtifactHead | undefined {
@@ -380,7 +380,7 @@ export class Workspace extends WorkspacePropertyRuntime {
     if (currentConversation?.[1] && request.method === 'POST') {
       if (!actor) return new Response('A live conversation is required', { status: 403 });
       try {
-        const input = z.object({ requestId: z.uuid(), expectedRevision: z.number().int().positive() }).strict().parse(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4096))) as unknown);
+        const input = z.object({ requestId: z.uuid(), expectedRevision: z.number().int().positive() }).strict().parse(await boundedJson(request, 4096) as unknown);
         const link = new Request(request.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...input, sessionId: actor.rootSessionId }) });
         return await handleTodoConversationRequest(link, store, currentConversation[1]);
       } catch { return new Response('Invalid conversation link', { status: 400 }); }
@@ -690,7 +690,7 @@ export class Workspace extends WorkspacePropertyRuntime {
     if (path.startsWith('/estate-agents/')) {
       const claimedSessionId=request.headers.get('x-office-session-id');
       if (voiceToolLease && !path.startsWith('/estate-agents/valuations/properties') && !isValuationRegisterPath(path)) {
-        return Response.json({ error: 'Complete this Estate Agents action in its reviewed Reagent workflow.' }, { status: 403 });
+        return Response.json({ error: { code: 'forbidden', message: 'Complete this Estate Agents action in its reviewed Reagent workflow.' } }, { status: 403 });
       }
       if (!path.startsWith('/estate-agents/valuations/properties') && !isValuationRegisterPath(path)) {
         return handleEstateRuntimeRequest(request,this.env,workspace);
@@ -707,7 +707,7 @@ export class Workspace extends WorkspacePropertyRuntime {
         ? new Response('Live voice CRM reads use the scoped tool transport', { status: 403 })
         : handleCrmRuntimeRequest(request, this.env, workspace);
       const claimedSessionId = request.headers.get('x-office-session-id');
-      if (!claimedSessionId) return Response.json({ error: 'CRM tools require the active private conversation.' }, { status: 403 });
+      if (!claimedSessionId) return Response.json({ error: { code: 'forbidden', message: 'CRM tools require the active private conversation.' } }, { status: 403 });
       try {
         const binding = await this.activePropertySessionContext(claimedSessionId);
         const response = handleCrmRuntimeRequest(request, this.env, workspace, {
@@ -715,12 +715,12 @@ export class Workspace extends WorkspacePropertyRuntime {
         });
         return voiceToolLease ? await this.liveVoiceToolResponse(claimedSessionId, voiceToolLease, response) : await response;
       } catch {
-        return Response.json({ error: 'CRM tools require the active private conversation.' }, { status: 403 });
+        return Response.json({ error: { code: 'forbidden', message: 'CRM tools require the active private conversation.' } }, { status: 403 });
       }
     }
     if (path === '/models') return Response.json({ data: [{ id: this.env.DEEPSEEK_MODEL, object: 'model' }] });
     if (path === '/anthropic/v1/messages' || path === '/anthropic/messages') return this.modelRequest(request, workspace, epoch);
-    if (path === '/files' && request.method === 'GET') return Response.json(this.listArtifacts());
+    if (path === '/files' && request.method === 'GET') return Response.json(await this.listArtifacts());
     if (path === '/files' && request.method === 'POST') {
       const bytes = await boundedBody(request, integerLimit(this.env.MAX_FILE_BYTES, 52428800, 52428800));
       const requestedKind = request.headers.get('x-file-kind');
@@ -729,12 +729,12 @@ export class Workspace extends WorkspacePropertyRuntime {
     }
     if (path.startsWith('/files/') && request.method === 'GET') return this.artifact(path.slice(7));
     if (path.startsWith('/files/') && request.method === 'DELETE') return this.removeRuntimeArtifact(path.slice(7), request.headers.get('x-file-version'), epoch);
-    const body: unknown = request.method === 'POST' ? JSON.parse(new TextDecoder().decode(await boundedBody(request, 4 * 1024 * 1024))) : {};
+    const body: unknown = request.method === 'POST' ? await boundedJson(request, 4 * 1024 * 1024) : {};
     if(epoch!==await this.ctx.storage.get('epoch'))return new Response('Stale runtime',{status:403});
     if (path === '/run/start') {
       const { sessionId, scheduled } = z.object({ sessionId: z.string(), scheduled: z.boolean().optional() }).parse(body);
-      if (this.maintenanceOperations) return Response.json({ error: 'Workspace maintenance is in progress.' }, { status: 409 });
-      if (this.bindingSessions.has(sessionId)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
+      if (this.maintenanceOperations) return Response.json({ error: { code: 'conflict', message: 'Workspace maintenance is in progress.' } }, { status: 409 });
+      if (this.bindingSessions.has(sessionId)) return Response.json({ error: { code: 'conflict', message: 'This conversation is being linked to a property.' } }, { status: 409 });
       const result = await this.ctx.storage.transaction(async tx => {
         if (epoch !== await tx.get('epoch') || this.stopping) return { status: 403, error: 'Runtime is no longer active' };
         if (this.bindingSessions.has(sessionId)) return { status: 409, error: 'This conversation is being linked to a property.' };
@@ -782,7 +782,7 @@ export class Workspace extends WorkspacePropertyRuntime {
         artifacts: z.array(z.unknown()).min(1).max(8),
       }).strict().parse(body);
       if (this.bindingSessions.has(input.sessionId)) {
-        return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
+        return Response.json({ error: { code: 'conflict', message: 'This conversation is being linked to a property.' } }, { status: 409 });
       }
       await this.prepareTrace(input.sessionId);
       await this.scheduleTraceDrain();
@@ -803,7 +803,7 @@ export class Workspace extends WorkspacePropertyRuntime {
       async () => epoch === await this.ctx.storage.get('epoch') && !this.stopping && !this.deleting, value => this.store.createSession(value));
     if (path === '/prompt-receipts/claim' && request.method === 'POST') {
       const sessionId = z.object({ sessionId: z.string() }).parse(body).sessionId;
-      if (this.bindingSessions.has(sessionId)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
+      if (this.bindingSessions.has(sessionId)) return Response.json({ error: { code: 'conflict', message: 'This conversation is being linked to a property.' } }, { status: 409 });
       return claimPromptReceipt(this, this.store, request, body, async () => epoch === await this.ctx.storage.get('epoch')
         && !this.stopping && !this.deleting && !this.maintenanceOperations && !this.bindingSessions.has(sessionId));
     }
@@ -815,13 +815,13 @@ export class Workspace extends WorkspacePropertyRuntime {
       if (request.method === 'GET' && match[2] === 'summary') return Response.json(this.store.sessionSummary(id));
       if (request.method === 'GET') return Response.json(match[2] === 'events' ? this.store.readEvents(id, Number(url.searchParams.get('offset') ?? 0), Number(url.searchParams.get('limit') ?? 1000), true) : this.store.session(id, true));
       if (request.method === 'POST' && match[2] === 'append') {
-        if (this.bindingSessions.has(id)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
+        if (this.bindingSessions.has(id)) return Response.json({ error: { code: 'conflict', message: 'This conversation is being linked to a property.' } }, { status: 409 });
         await this.prepareTrace(id);
         await this.scheduleTraceDrain();
         // Trace setup can yield across shutdown or replacement. Old runtime
         // suffixes must not enter the log after its epoch has been fenced.
         if (epoch !== await this.ctx.storage.get('epoch')) return new Response('Stale runtime', { status: 403 });
-        if (this.bindingSessions.has(id)) return Response.json({ error: 'This conversation is being linked to a property.' }, { status: 409 });
+        if (this.bindingSessions.has(id)) return Response.json({ error: { code: 'conflict', message: 'This conversation is being linked to a property.' } }, { status: 409 });
         const result = this.appendWorkspaceSessionEvents(id, body);
         if (this.env.TRACE_ARCHIVE && Array.isArray(body) && (JSON.stringify(body).length >= 1024 * 1024 || body.some(isTurnEndEvent))) {
           this.ctx.waitUntil(this.drainTraceArchive());
@@ -866,8 +866,8 @@ export class Workspace extends WorkspacePropertyRuntime {
     const requestSignal = voiceRun ? AbortSignal.any([request.signal, voiceRun.lifetime.signal]) : request.signal;
     let binding: PropertySessionBinding | null;
     try { binding = await this.activePropertySessionContext(claimedSessionId); }
-    catch { return new Response('Model requests require the active private conversation', { status: 403 }); }
-    if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
+    catch (error) { console.log('DEBUG binding failed', error); return new Response('Model requests require the active private conversation', { status: 403 }); }
+    if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) { console.log('DEBUG epoch mismatch', epoch, await this.ctx.storage.get('epoch')); return new Response('Stale runtime', { status: 403 }); }
     let currentPropertyWork;
     // Admission still requires the root's live lease. This specialist only
     // needs public research criteria, so do not append the parent's CRM data.
@@ -879,7 +879,7 @@ export class Workspace extends WorkspacePropertyRuntime {
         return new Response('The current CRM property context is unavailable', { status });
       }
     }
-    const parsed = modelRequestBody(JSON.parse(new TextDecoder().decode(await boundedBody(request, 4 * 1024 * 1024))), this.env, connection);
+    const parsed = modelRequestBody(await boundedJson(request, 4 * 1024 * 1024), this.env, connection);
     const body = currentPropertyWork ? withPropertyWorkContext(parsed, currentPropertyWork) : parsed;
     if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
     const diagnosticId = crypto.randomUUID();
@@ -994,7 +994,7 @@ export class Workspace extends WorkspacePropertyRuntime {
       const stub = env.WORKSPACES.getByName(params.workspaceId);
       if (stub.id.toString() !== context.containerId) return new Response('Container identity mismatch', { status: 403 });
       try { return await stub.runtimeRequest(request, params.epoch); }
-      catch { return Response.json({ error: 'Workspace operation failed. Reconnect or retry the task.' }, { status: 503 }); }
+      catch { return Response.json({ error: { code: 'unavailable', message: 'Workspace operation failed. Reconnect or retry the task.' } }, { status: 503 }); }
     },
   }; }
 }

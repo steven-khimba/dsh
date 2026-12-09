@@ -1,7 +1,7 @@
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
-import { boundedJson } from './security.js';
+import { boundedJson, gatewayIdentifierPattern } from './security.js';
 import type { Env } from './types.js';
 
 export type CrmPropertyActor = { organisationId: string; userId: string };
@@ -27,7 +27,7 @@ export type CrmPropertyChanges = Partial<CrmPropertyInput> & {
 };
 type MutationKey = { idempotencyKey: string };
 
-const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
+const identifier = gatewayIdentifierPattern(128);
 const propertyIdentifier = z.string().trim().min(1).max(128).regex(identifier);
 const propertyProjection = z.object({
   id: propertyIdentifier,
@@ -92,6 +92,7 @@ async function operation(env: Pick<Env, 'CRM'>, actor: CrmPropertyActor, name: s
     response = await env.CRM.fetch(new Request(`https://crm.internal/crm/v1/operations/${name}`, {
       method: 'POST', headers: actorHeaders(actor, Boolean(options.human)),
       body: JSON.stringify({ input, ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}) }),
+      signal: AbortSignal.timeout(10_000),
     }));
   } catch {
     throw new HTTPException(503, { message: 'The CRM is not available in this Office environment.' });

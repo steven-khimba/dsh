@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import { gatewayIdentifier } from './security.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
 import type { TodoRecords } from './todo-records.js';
 import type { WorkspaceStore } from './workspace-store.js';
 
-const propertyIdSchema = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+const propertyIdSchema = gatewayIdentifier(128);
 const conversationIdSchema = z.string().regex(/^ios-[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u);
 const baseInputSchema = z.strictObject({
   requestId: z.uuid(), taskId: z.uuid(), expectedRevision: z.number().int().positive(),

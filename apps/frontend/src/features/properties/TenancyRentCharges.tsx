@@ -1,10 +1,10 @@
 import { useCallback, useState } from "react";
 import { registerObject, registerRecord, registerRecords, registerText, type PropertyRegisterClient } from "../../adapters/property-register-client.js";
-import { formText, Status } from "./internal.js";
+import { cents, formText, Status, eurFormatter } from "./internal.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 const declaration = "I reviewed the rent periods, opening proration, due dates and coverage against the signed tenancy terms.";
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 
 export function TenancyRentCharges(props: {
   readonly tenancy: ReturnType<typeof registerRecord>;
@@ -20,9 +20,7 @@ export function TenancyRentCharges(props: {
 
 function openingCents(value: string) {
   if (!value) return null;
-  if (!/^\d{1,12}(?:\.\d{1,2})?$/u.test(value)) throw new Error("Enter the opening rent in euros and cents.");
-  const [euros = "", cents = ""] = value.split(".");
-  return Number(euros) * 100 + Number(cents.padEnd(2, "0"));
+  return cents(value, { message: "Enter the opening rent in euros and cents." });
 }
 
 function Charges({ tenancy, administrator, operation }: {

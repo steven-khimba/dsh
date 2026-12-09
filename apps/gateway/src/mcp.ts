@@ -1,18 +1,25 @@
 import { z } from 'zod';
 import { availableTools, toolInput } from './office-tools.js';
-import { boundedBody, integerLimit, safeFilename, seal, unseal } from './security.js';
+import { boundedBody, integerLimit, safeFilename, seal, unseal, boundedJson, decodeJsonBytes } from './security.js';
 import type { ConnectionRecord, Env, Provider, Role, WorkspaceRecord } from './types.js';
 import { audit } from './db.js';
 import { localConnectionScopes } from './providers.js';
 
 const rpc = z.object({ jsonrpc: z.literal('2.0'), id: z.union([z.string(), z.number()]).optional(), method: z.string(), params: z.record(z.string(), z.unknown()).optional() });
 const storedScopes = z.array(z.string());
+
+/** Audit without masking the tool result: a failed audit write is logged, never surfaced. */
+async function auditSafely(env: Parameters<typeof audit>[0], action: string, outcome: string, actor: Parameters<typeof audit>[3], target: string): Promise<void> {
+  try { await audit(env, action, outcome, actor, target); }
+  catch (error) { console.error(JSON.stringify({ event: 'office_tool_audit_failed', action, category: error instanceof Error ? error.name : 'Unknown' })); }
+}
+
 export async function handleMcp(request: Request, env: Env, workspace: WorkspaceRecord, provider: Provider, epoch: string | undefined, runtimeAuthorised: () => Promise<boolean>): Promise<Response> {
   if (request.method === 'DELETE') return new Response(null, { status: 204 });
   if (request.method !== 'POST') return new Response(null, { status: 405 });
   const bytes = await boundedBody(request, 65536);
   let input: unknown;
-  try { input = JSON.parse(new TextDecoder().decode(bytes)); }
+  try { input = decodeJsonBytes(bytes); }
   catch { return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, { status: 400 }); }
   const parsed = rpc.safeParse(input);
   if (!parsed.success) return Response.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request' } }, { status: 400 });
@@ -80,21 +87,20 @@ export async function handleMcp(request: Request, env: Env, workspace: Workspace
       await requireAuthority(true);
       const saved = await env.WORKSPACES.getByName(workspace.id).putArtifact(safeFilename(z.string().parse(args.filename)), bytes, result.headers.get('content-type') ?? 'application/octet-stream', 'source',epoch);
       await requireAuthority(true);
-      await audit(env, `office.${provider}.${spec.name}`, 'success', { organisationId: workspace.organisation_id, userId: workspace.user_id }, connection.id);
-      await requireAuthority(true);
+      await auditSafely(env, `office.${provider}.${spec.name}`, 'success', { organisationId: workspace.organisation_id, userId: workspace.user_id }, connection.id);
       return reply({ content: [{ type: 'text', text: JSON.stringify({ ...saved, localPath: `/workspace/${saved.filename}`, instructions: 'The runtime will fetch this saved file into the workspace before the next tool call.' }) }], structuredContent: saved });
     }
-    const data = JSON.parse(new TextDecoder().decode(await boundedBody(result, 2 * 1024 * 1024))) as Record<string, unknown>;
+    const data = await boundedJson(result, 2 * 1024 * 1024) as Record<string, unknown>;
     await requireAuthority();
     let nextCursor: string | undefined;
     if (typeof data.nextPageToken === 'string') { const next = new URL(url); next.searchParams.set('pageToken', data.nextPageToken); nextCursor = await seal({ tool: spec.name, url: next.toString() }, `cursor:${connection.id}:${connection.generation}`, env.TOKEN_ENCRYPTION_KEYS); delete data.nextPageToken; }
     if (typeof data['@odata.nextLink'] === 'string') { nextCursor = await seal({ tool: spec.name, url: data['@odata.nextLink'] }, `cursor:${connection.id}:${connection.generation}`, env.TOKEN_ENCRYPTION_KEYS); delete data['@odata.nextLink']; }
     const structuredContent = { data, ...(nextCursor ? { nextCursor } : {}), source: provider, readOnly: true };
-    await audit(env, `office.${provider}.${spec.name}`, 'success', { organisationId: workspace.organisation_id, userId: workspace.user_id }, connection.id);
     await requireAuthority();
+    await auditSafely(env, `office.${provider}.${spec.name}`, 'success', { organisationId: workspace.organisation_id, userId: workspace.user_id }, connection.id);
     return reply({ content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent });
   } catch (error) {
-    await audit(env, `office.${provider}.${spec.name}`, 'failed', { organisationId: workspace.organisation_id, userId: workspace.user_id }, connection.id);
+    await auditSafely(env, `office.${provider}.${spec.name}`, 'failed', { organisationId: workspace.organisation_id, userId: workspace.user_id }, connection.id);
     const message = error instanceof z.ZodError ? 'Invalid tool arguments' : error instanceof Error ? error.message : 'Office operation failed';
     return reply({ isError: true, content: [{ type: 'text', text: message }] });
   }

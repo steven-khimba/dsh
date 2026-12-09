@@ -8,13 +8,13 @@ import { nativeError } from './native-errors.js';
 import { nativeWorkspaceAccessActive } from './native-prompt.js';
 import { buildNativeTodoLaunchContext, nativeTodoPropertyVerifier, parseNativeTodoLaunchTask, type NativeTodoLaunchTask } from './native-todo-launch-context.js';
 import { propertyContextId } from './property-work-context.js';
-import { boundedJson } from './security.js';
+import { boundedJson, positiveIntParam } from './security.js';
 import type { AppBindings } from './types.js';
 import type { Workspace } from './workspace.js';
 
 const expectedWorkspaceId = nativeCreateBody.shape.expectedWorkspaceId;
 const previewQuery = z.strictObject({
-  expectedWorkspaceId, expectedRevision: z.string().regex(/^[1-9]\d{0,15}$/u).transform(Number).pipe(z.number().int().positive()),
+  expectedWorkspaceId, expectedRevision: positiveIntParam(16),
 });
 const launchBody = nativeCreateBody.extend({ expectedRevision: z.number().int().positive(), propertyId: propertyContextId.optional() });
 const launchReceipt = z.strictObject({

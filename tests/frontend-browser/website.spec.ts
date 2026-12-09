@@ -115,6 +115,46 @@ test('Submissions remains available to staff after the editorial hand-off', asyn
   await expect.poll(() => office.locator('main').evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 });
 
+test('privacy export downloads the confirmed document', async ({ page }) => {
+  const headers = { 'x-office-organisation': organisationId };
+  await routeOwner(page);
+  await page.route('**/api/crm/website-intake-availability', route => route.fulfill({ headers, json: { enabled: true } }));
+  await page.route('**/api/crm/website-intake-submissions/list', route => route.fulfill({ headers, json: { result: {
+    items: [{
+      id: 'privacy-enquiry', revision: 1, updatedAt: '2026-11-19T12:00:00Z', receivedAt: '2026-11-19T12:00:00Z',
+      requestKind: 'enquiry', status: 'new', contact: { displayName: 'Example owner', email: null, telephone: null },
+      propertyId: null, instructionId: null, assignedAgentId: null, assignedAgentName: null,
+      extractedRequest: 'Privacy export proof', nextAction: null,
+    }],
+    next: null,
+  } } }));
+  await page.route('**/api/crm/website-intake-submissions/privacy-enquiry/privacy-proposals', route => route.fulfill({
+    headers, json: { result: { proposalId: 'proposal-proof', expiresAt: '2030-01-01T00:00:00Z' } },
+  }));
+  await page.route('**/api/crm/website-intake-privacy/proposal-proof/confirm', route => route.fulfill({
+    headers,
+    json: { result: { operationId: 'operation-proof', status: 'completed', restrictions: [], result: { exportDocuments: [{ id: 'document-proof', filename: 'export-proof.json' }] } } },
+  }));
+  const contentBase64 = Buffer.from(JSON.stringify({ proof: true })).toString('base64');
+  await page.route('**/api/crm/website-intake-privacy/operation-proof/documents/document-proof', route => route.fulfill({
+    headers, json: { result: { document: { filename: 'export-proof.json', contentType: 'application/json' }, contentBase64 } },
+  }));
+  const office = await mountWebsite(page, 'submissions');
+  await expect(office.getByRole('heading', { name: 'Example owner' })).toBeVisible();
+  await office.getByText('Privacy', { exact: true }).click();
+  await office.getByLabel(/Reason for the audit record/u).fill('Subject access proof');
+  await office.getByRole('button', { name: 'Review privacy operation' }).click();
+  await expect(office.getByText('Confirm personal data export')).toBeVisible();
+  await office.getByRole('button', { name: 'Confirm', exact: true }).click();
+  const downloadButton = office.getByRole('button', { name: 'Download export-proof.json' });
+  await expect(downloadButton).toBeVisible();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    downloadButton.click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('export-proof.json');
+});
+
 for (const crmScope of ['full', 'catalogue_demo'] as const) {
   test(`website valuation requests preserve the ${crmScope} agency workflow`, async ({ page }) => {
     const headers = { 'x-office-organisation': organisationId };

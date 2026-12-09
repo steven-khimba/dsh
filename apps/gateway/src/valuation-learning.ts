@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { audit, membership } from './db.js';
-import { boundedJson, hash, now } from './security.js';
+import { boundedJson, hash, now, gatewayIdentifier } from './security.js';
 import type { AppBindings, Principal } from './types.js';
 
 const STATE_BYTES = 128 * 1024;
@@ -25,7 +25,7 @@ const RECEIPT_LIMITS = {
 } as const;
 const REQUIRED_POSITIVE_REPORTS = 5;
 
-const identifier = z.string().min(8).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/u);
+const identifier = gatewayIdentifier(100, 8);
 const propertyType = z.enum(['residential', 'commercial', 'agricultural', 'development', 'mixed', 'general']);
 const section = z.enum([
   'assignment', 'identity', 'inspection', 'location', 'description', 'condition', 'services', 'tenure',

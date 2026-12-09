@@ -1,4 +1,5 @@
 import { Hono, type Context } from 'hono';
+import { positiveIntParam } from './security.js';
 import { z } from 'zod';
 import { membership, privateWorkspace } from './db.js';
 import { nativeError, nativeOwnerResponse } from './native-errors.js';
@@ -9,7 +10,7 @@ const recentQuery = z.strictObject({ expectedWorkspaceId: workspaceId, cursor: z
 const receiptQuery = z.strictObject({
   expectedWorkspaceId: workspaceId,
   expectedTaskId: z.uuid(),
-  expectedAfterRevision: z.string().regex(/^[1-9]\d{0,15}$/u).transform(Number).pipe(z.number().int().positive()),
+  expectedAfterRevision: positiveIntParam(16),
 });
 
 async function forward(c: Context<AppBindings>, operation: 'recent' | 'undo' | 'conversation'): Promise<Response> {

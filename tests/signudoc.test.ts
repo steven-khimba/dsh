@@ -205,6 +205,38 @@ describe('signudoc broker', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it('stamps the creating organisation server-side, overriding caller metadata', async () => {
+    const { env } = await configuredEnvironment();
+    const fetch = stubUpstream();
+    try {
+      const response = await handleSignudocRequest(env, actor, envelopeRequest(envelopeData({ metadata: { dshOrganisationId: 'org-b', campaign: 'spring' } })));
+      expect(response.status).toBe(200);
+      const init = fetch.mock.calls[0]![1] as RequestInit;
+      const sent = (init.body as FormData).get('data') as string;
+      expect(JSON.parse(sent)).toMatchObject({ metadata: { dshOrganisationId: 'org-a', campaign: 'spring' } });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('hides envelopes stamped for another organisation and filters lists', async () => {
+    const { env } = await configuredEnvironment();
+    const foreign = { ...upstreamEnvelope, id: 'env-foreign', metadata: { dshOrganisationId: 'org-b' } };
+    const own = { ...upstreamEnvelope, id: 'env-own', metadata: { dshOrganisationId: 'org-a' } };
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.includes('/envelopes/env-foreign')) return Response.json(foreign);
+      return Response.json({ data: [foreign, own, upstreamEnvelope], nextCursor: null });
+    }));
+    try {
+      const hidden = await handleSignudocRequest(env, actor, new Request('https://office.internal/signudoc/envelopes/env-foreign'));
+      expect(hidden.status).toBe(404);
+      expect(await hidden.json()).toMatchObject({ error: { code: 'envelope_unavailable' } });
+
+      const list = await handleSignudocRequest(env, actor, new Request('https://office.internal/signudoc/envelopes'));
+      const body = await list.json() as { envelopes: { id: string }[] };
+      expect(body.envelopes.map(envelope => envelope.id)).toEqual(['env-own', 'env-123']);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('reports an unreachable install without inventing a success', async () => {
     const { env } = await configuredEnvironment();
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('network down'); }));

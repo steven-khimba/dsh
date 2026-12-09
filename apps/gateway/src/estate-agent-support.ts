@@ -21,7 +21,8 @@ import {
   type CrmPropertyActor,
   type CrmPropertyRow,
 } from './crm-property-store.js';
-import { boundedBody, now, sha256Hex, bytesToBase64 } from './security.js';
+import { boundedBody, canonicalJson, now, verifyBlob, bytesToBase64 } from './security.js';
+export { canonicalJson };
 import type { AppBindings, Env, Principal } from './types.js';
 
 export type EstateEnv = Env;
@@ -206,11 +207,6 @@ export const validateBrandSpecification = new Ajv2020({ allErrors:true }).compil
 export const isBrandSpecification=(value:unknown):value is BrandSpecification=>validateBrandSpecification(value);
 
 export function json<T>(value:string|T|null|undefined,fallback:T):T { if(value===null||value===undefined||value==='')return fallback;if(typeof value!=='string')return value;try{return JSON.parse(value) as T;}catch{return fallback;} }
-export function canonicalJson(value:unknown):unknown{
-  if(Array.isArray(value))return value.map(canonicalJson);
-  if(value!==null&&typeof value==='object')return Object.fromEntries(Object.entries(value as JsonObject).sort(([left],[right])=>left<right?-1:left>right?1:0).map(([key,item])=>[key,canonicalJson(item)]));
-  return value;
-}
 export function readableBrandSpecification(specification:BrandSpecification):string{
   const inline=(value:unknown)=>String(value??'').replace(/\s+/g,' ').trim(),asset=(value:unknown)=>inline(value)||'not supplied',lines=[`# ${inline(specification.agencyName)} brand specification`,'',`Schema version: ${specification.schemaVersion}`,`Confidence: ${specification.confidence}`,'','## Colours',...Object.entries(specification.colours).map(([name,value])=>`- ${name}: ${inline(value)}`),'','## Typography',`- Heading: ${inline(specification.typography.heading.family)}; weight ${specification.typography.heading.weight}; fallbacks ${specification.typography.heading.fallbacks.map(inline).join(', ')}`,`- Body: ${inline(specification.typography.body.family)}; weight ${specification.typography.body.weight}; fallbacks ${specification.typography.body.fallbacks.map(inline).join(', ')}`,'','## Logos',`- Primary asset: ${asset(specification.logos.primaryAssetId)}`,`- Dark-background asset: ${asset(specification.logos.darkAssetId)}`,`- Placement: ${specification.logos.placement}`,`- Minimum width: ${specification.logos.minimumWidthPx}px`,`- Clear-space ratio: ${specification.logos.clearSpaceRatio}`,'','## Spacing and grid',`- Base spacing unit: ${specification.spacing.unitPx}px`,`- Page margins (top, right, bottom, left): ${specification.spacing.pageMarginsMm.join(', ')}mm`,`- Grid: ${specification.spacing.gridColumns} columns; ${specification.spacing.gutterMm}mm gutter`,'','## Layouts'];
   const labels:Record<string,string>={brochure:'Brochure',windowCard:'Window card',socialSquare:'Social square',socialPortrait:'Social portrait'};for(const [channel,set] of Object.entries(specification.layouts)) {lines.push('',`### ${channel[0]!.toUpperCase()}${channel.slice(1)}`);for(const [name,layout] of Object.entries(set))lines.push(`- ${labels[name]??name}: ${layout.width} × ${layout.height}${layout.unit}; ${layout.orientation}; hero ratio ${layout.heroRatio}${layout.template ? `; template ${layout.template}` : '; template standard'}`);}
@@ -238,7 +234,7 @@ export async function verifiedCampaignFileBytes(env:Env,row:CampaignFileRow,mess
   const object=await env.FILES.get(row.storage_key);if(!object)throw new HTTPException(503,{message});
   if(typeof object.size==='number'&&object.size!==row.bytes){await object.body.cancel();throw new HTTPException(503,{message});}
   const bytes=new Uint8Array(await object.arrayBuffer());
-  if(bytes.length!==row.bytes||await sha256Hex(bytes)!==row.digest)throw new HTTPException(503,{message});
+  if(!await verifyBlob(bytes,row.bytes,row.digest))throw new HTTPException(503,{message});
   return bytes;
 }
 export async function assetRowsByIds<T>(env:Env,organisationId:string,ids:string[],columns:string,predicate:string):Promise<T[]>{
@@ -268,7 +264,7 @@ export async function readRuntimeAsset(env:Env,asset:AssetRow):Promise<Uint8Arra
     throw new Error(`Permanent job failure: Snapshotted asset failed integrity validation: ${asset.id}`);
   }
   const bytes=new Uint8Array(await object.arrayBuffer());
-  if(bytes.length!==asset.bytes||await sha256Hex(bytes)!==asset.digest)throw new Error(`Permanent job failure: Snapshotted asset failed integrity validation: ${asset.id}`);
+  if(!await verifyBlob(bytes,asset.bytes,asset.digest))throw new Error(`Permanent job failure: Snapshotted asset failed integrity validation: ${asset.id}`);
   return bytes;
 }
 export async function campaignRuntimeAssets(env:Env,assets:AssetRow[]):Promise<Array<{id:string;filename:string;kind:string;contentType:string;dataBase64:string}>>{
@@ -561,7 +557,7 @@ export async function inheritedSocialVideoNarration(env:EstateEnv,organisationId
     if(typeof object.size==='number'&&object.size!==timing.bytes){await object.body.cancel();continue;}
     try{
       const bytes=await boundedBody(new Response(object.body),20000);
-      if(bytes.length!==timing.bytes||await sha256Hex(bytes)!==timing.digest)continue;
+      if(!await verifyBlob(bytes,timing.bytes,timing.digest))continue;
       const timingText=new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(bytes);
       const parsed=socialVideoNarrationTiming.safeParse(JSON.parse(timingText));
       if(parsed.success)checkpoints.push({key:parsed.data.cacheKey,audioReceiptId:audio.id,timing:timingText});

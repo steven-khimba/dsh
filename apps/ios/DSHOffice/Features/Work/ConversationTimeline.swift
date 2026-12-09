@@ -318,8 +318,10 @@ struct ConversationAssistantContent {
     }
 
     private static func isWebURL(_ url: URL) -> Bool {
+        // Model-emitted links are only opened over HTTPS, matching
+        // PropertyPhoto.secureURL; plain HTTP and other schemes are stripped.
         guard let scheme = url.scheme?.lowercased(), let host = url.host, !host.isEmpty else { return false }
-        return scheme == "https" || scheme == "http"
+        return scheme == "https"
     }
 }
 

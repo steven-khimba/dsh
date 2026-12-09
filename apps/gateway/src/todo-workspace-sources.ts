@@ -39,7 +39,7 @@ export function todoMessagePageResponse(store: WorkspaceStore, sessionId: string
     return Response.json({ messages: messages.filter(item => !replaced.has(item.sequence)), nextBefore: page.nextBefore },
       { headers: { 'cache-control': 'private, no-store' } });
   } catch {
-    return Response.json({ error: 'Conversation is unavailable.' }, { status: 404, headers: { 'cache-control': 'private, no-store' } });
+    return Response.json({ error: { code: 'not_found', message: 'Conversation is unavailable.' } }, { status: 404, headers: { 'cache-control': 'private, no-store' } });
   }
 }
 

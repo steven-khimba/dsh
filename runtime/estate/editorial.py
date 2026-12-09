@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import copy
 from pathlib import Path
 from typing import Any
@@ -14,16 +13,11 @@ ASSET_ORIGIN = "https://brochure.invalid/"
 
 
 class EditorialBrochure:
-    def __init__(self, *, standalone: bool = False):
-        self.standalone = standalone
+    def __init__(self):
         self.assets: dict[str, tuple[bytes, str]] = {}
 
     def asset(self, data: bytes, mime_type: str) -> str:
-        if self.standalone:
-            encoded = base64.b64encode(data).decode("ascii")
-            url = f"data:{mime_type};base64,{encoded}"
-        else:
-            url = f"{ASSET_ORIGIN}{len(self.assets)}"
+        url = f"{ASSET_ORIGIN}{len(self.assets)}"
         self.assets[url] = data, mime_type
         return url
 

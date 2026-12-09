@@ -39,6 +39,7 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
     const [sharing, setSharing] = React.useState(false);
     const [attributedConfirmed, setAttributedConfirmed] = React.useState(false);
     const [attributedPreviewOpened, setAttributedPreviewOpened] = React.useState(false);
+    const [attributedPreviewTicket, setAttributedPreviewTicket] = React.useState<{ key: string; ticket: string } | null>(null);
     const [fileReviewOpen, setFileReviewOpen] = React.useState(false);
     const [privateFiles, setPrivateFiles] = React.useState<readonly PrivatePropertyFile[]>([]);
     const [privateFilesLoading, setPrivateFilesLoading] = React.useState(false);
@@ -48,10 +49,21 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
     const [privateMediaKind, setPrivateMediaKind] = React.useState<'photo' | 'floor_plan' | 'map' | 'other'>('other');
     const [unverifiedConfirmed, setUnverifiedConfirmed] = React.useState(false);
     const [privatePreviewOpened, setPrivatePreviewOpened] = React.useState(false);
+    const [privatePreviewTicket, setPrivatePreviewTicket] = React.useState<{ key: string; ticket: string } | null>(null);
     const [privateShareStatus, setPrivateShareStatus] = React.useState('');
     const [privateShareError, setPrivateShareError] = React.useState(false);
     const [privateSharing, setPrivateSharing] = React.useState(false);
     const privatePreviewIdentityRef = React.useRef('');
+    // Fetch the exact preview once to capture the server-issued ticket header;
+    // the body is discarded (the preview viewer renders it separately).
+    const capturePreviewTicket = async (url: string): Promise<string | null> => {
+      try {
+        const response = await fetch(url, { credentials: 'same-origin' });
+        const ticket = response.headers.get('x-office-preview-ticket');
+        await response.body?.cancel().catch(() => undefined);
+        return ticket;
+      } catch { return null; }
+    };
     const selectedResultRef = React.useRef(selectedResult);
     selectedResultRef.current = selectedResult;
 
@@ -179,6 +191,9 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
       : `${(chosen.bytes / (1024 * 1024)).toFixed(1)} MB` : '';
     const share = async () => {
       if (!chosen || !attributedPreviewOpened || !attributedConfirmed || sharing) return;
+      const resultTicketKey = `${chosen.referenceId}:${chosen.digest}:${chosen.artifactVersion}`;
+      const previewTicket = attributedPreviewTicket?.key === resultTicketKey ? attributedPreviewTicket.ticket : null;
+      if (!previewTicket) { setShareStatus('Open the exact preview before sharing.'); return; }
       const destinationId = ownerKind === 'instruction' ? state.binding!.instructionId : state.binding!.propertyId;
       if (!destinationId) return setShareStatus('Choose the property-wide destination.');
       setSharing(true);
@@ -190,7 +205,7 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify(propertyResultShareRequest(
             state.binding!.propertyId, ownerKind, destinationId, classification, mediaKind,
-            chosenVerifiedPresentation,
+            previewTicket, chosenVerifiedPresentation,
           )),
         });
         if (!response.ok) {
@@ -219,6 +234,7 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
           : `Saved ${chosen.filename} as an unverified shared document.`);
         setAttributedConfirmed(false);
         setAttributedPreviewOpened(false);
+        setAttributedPreviewTicket(null);
       } catch (error) {
         setShareStatus(error instanceof Error ? error.message : 'The shared copy could not be saved.');
       } finally {
@@ -250,6 +266,8 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
     };
     const sharePrivateFile = async () => {
       if (!chosenPrivateFile || !state.binding || !privatePreviewOpened || !unverifiedConfirmed || privateSharing) return;
+      const fileTicket = privatePreviewTicket?.key === privatePreviewIdentityRef.current ? privatePreviewTicket.ticket : null;
+      if (!fileTicket) { setPrivateShareStatus('Open the exact preview before sharing.'); setPrivateShareError(true); return; }
       const ownerId = privateOwnerKind === 'instruction' ? state.binding.instructionId : state.binding.propertyId;
       if (!ownerId) return;
       setPrivateSharing(true);
@@ -268,7 +286,7 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
             ownerId,
             classification: privateClassification,
             ...(privateClassification === 'property_media' ? { mediaKind: privateMediaKind } : {}),
-            confirmedExactPreview: true,
+            previewTicket: fileTicket,
             confirmedUnverifiedOrigin: true,
           }),
         });
@@ -290,6 +308,7 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
         setPrivateShareStatus(`Saved ${chosenPrivateFile.filename} as an unverified shared document.`);
         setUnverifiedConfirmed(false);
         setPrivatePreviewOpened(false);
+        setPrivatePreviewTicket(null);
       } catch (error) {
         setPrivateShareStatus(error instanceof Error ? error.message : 'The reviewed private file could not be shared.');
         setPrivateShareError(true);
@@ -326,13 +345,30 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
                   href: propertyResultPreviewPath(props.sessionId, chosen.referenceId),
                   target: '_blank', rel: 'noopener noreferrer',
                   onClick: (event: MouseEvent) => {
-                    if (!/\.(docx|xlsx|pptx|pdf)$/iu.test(chosen.filename)) { setAttributedPreviewOpened(true); setAttributedConfirmed(false); return; }
+                    if (!/\.(docx|xlsx|pptx|pdf)$/iu.test(chosen.filename)) {
+                      setAttributedPreviewOpened(true); setAttributedConfirmed(false);
+                      const resultPath = propertyResultPreviewPath(props.sessionId, chosen.referenceId);
+                      const resultKey = `${chosen.referenceId}:${chosen.digest}:${chosen.artifactVersion}`;
+                      void capturePreviewTicket(resultPath).then(ticket => {
+                        if (ticket && selectedResultRef.current === chosen.referenceId) setAttributedPreviewTicket({ key: resultKey, ticket });
+                      }).catch(() => undefined);
+                      return;
+                    }
                     event.preventDefault(); setAttributedPreviewOpened(false); setAttributedConfirmed(false); setShareStatus('');
                     window.dispatchEvent(new CustomEvent('dsh-office:document-preview', { detail: {
                       source: { owner: 'workspace-result', sessionId: props.sessionId, referenceId: chosen.referenceId },
                       filename: chosen.filename, contentType: chosen.contentType,
                       downloadUrl: propertyResultPreviewPath(props.sessionId, chosen.referenceId),
-                      onPageDisplayed: () => { if (selectedResultRef.current === chosen.referenceId) setAttributedPreviewOpened(true); },
+                      onPageDisplayed: () => {
+                        const resultPath = propertyResultPreviewPath(props.sessionId, chosen.referenceId);
+                        const resultKey = `${chosen.referenceId}:${chosen.digest}:${chosen.artifactVersion}`;
+                        void capturePreviewTicket(resultPath).then(ticket => {
+                          if (ticket && selectedResultRef.current === chosen.referenceId) {
+                            setAttributedPreviewTicket({ key: resultKey, ticket });
+                            setAttributedPreviewOpened(true);
+                          }
+                        }).catch(() => undefined);
+                      },
                     } }));
                   },
                 }, `Open exact pinned file · ${size}`),
@@ -385,7 +421,7 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
                     : 'Unverified origin/presentation: Office can verify these exact pinned bytes, but cannot prove this exact file was presented by the assistant for this property. I’ve reviewed the file preview and chosen the correct shared destination.'),
                 ),
                 h('div', { className: 'dsh-property-results__status', role: 'status' }, shareStatus),
-                h('button', { type: 'button', disabled: !chosen || !attributedPreviewOpened || !attributedConfirmed || sharing, onClick: () => share().catch(() => undefined) }, sharing ? 'Saving…' : chosenVerifiedPresentation ? 'Save shared copy' : 'Save unverified shared copy'),
+                h('button', { type: 'button', disabled: !chosen || !attributedPreviewOpened || !attributedPreviewTicket || !attributedConfirmed || sharing, onClick: () => share().catch(() => undefined) }, sharing ? 'Saving…' : chosenVerifiedPresentation ? 'Save shared copy' : 'Save unverified shared copy'),
               ),
             ),
             h('button', { type: 'button', className: 'dsh-property-results__other', onClick: openFileReview }, 'Choose another private file'),
@@ -423,13 +459,29 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
           href: privatePropertyFilePreviewPath(chosenPrivateFile),
           target: '_blank', rel: 'noopener noreferrer',
           onClick: (event: MouseEvent) => {
-            if (!/\.(docx|xlsx|pptx|pdf)$/iu.test(chosenPrivateFile.filename)) { setPrivatePreviewOpened(true); setUnverifiedConfirmed(false); return; }
+            if (!/\.(docx|xlsx|pptx|pdf)$/iu.test(chosenPrivateFile.filename)) {
+              setPrivatePreviewOpened(true); setUnverifiedConfirmed(false);
+              const filePath = privatePropertyFilePreviewPath(chosenPrivateFile);
+              const identity = `${chosenPrivateFile.artifactId}:${chosenPrivateFile.artifactVersion}:${chosenPrivateFile.digest}`;
+              void capturePreviewTicket(filePath).then(ticket => {
+                if (ticket && privatePreviewIdentityRef.current === identity) setPrivatePreviewTicket({ key: identity, ticket });
+              }).catch(() => undefined);
+              return;
+            }
             event.preventDefault(); setPrivatePreviewOpened(false); setUnverifiedConfirmed(false); setPrivateShareStatus(''); setPrivateShareError(false);
             window.dispatchEvent(new CustomEvent('dsh-office:document-preview', { detail: {
               source: { owner: 'workspace-file', artifactId: chosenPrivateFile.artifactId, artifactVersion: chosenPrivateFile.artifactVersion, digest: chosenPrivateFile.digest, bytes: chosenPrivateFile.bytes },
               filename: chosenPrivateFile.filename, contentType: chosenPrivateFile.contentType,
               downloadUrl: privatePropertyFilePreviewPath(chosenPrivateFile),
-              onPageDisplayed: () => { if (privatePreviewIdentityRef.current === `${chosenPrivateFile.artifactId}:${chosenPrivateFile.artifactVersion}:${chosenPrivateFile.digest}`) setPrivatePreviewOpened(true); },
+              onPageDisplayed: () => {
+                const identity = `${chosenPrivateFile.artifactId}:${chosenPrivateFile.artifactVersion}:${chosenPrivateFile.digest}`;
+                void capturePreviewTicket(privatePropertyFilePreviewPath(chosenPrivateFile)).then(ticket => {
+                  if (ticket && privatePreviewIdentityRef.current === identity) {
+                    setPrivatePreviewTicket({ key: identity, ticket });
+                    setPrivatePreviewOpened(true);
+                  }
+                }).catch(() => undefined);
+              },
             } }));
           },
         }, 'Open exact private file'),
@@ -486,7 +538,7 @@ export function createPropertyWorkTab({ React, Modal, contextStore }: PropertyWo
         h('div', { className: 'dsh-property-file-review__actions' },
           h('button', { type: 'button', disabled: privateSharing, onClick: closeFileReview }, 'Cancel'),
           h('button', {
-            type: 'button', disabled: !chosenPrivateFile || !privatePreviewOpened || !unverifiedConfirmed || privateSharing || privateFilesLoading,
+            type: 'button', disabled: !chosenPrivateFile || !privatePreviewOpened || !privatePreviewTicket || !unverifiedConfirmed || privateSharing || privateFilesLoading,
             onClick: () => sharePrivateFile().catch(() => undefined),
           }, privateSharing ? 'Saving…' : 'Save unverified shared copy'),
         ),

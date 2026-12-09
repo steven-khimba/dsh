@@ -1,3 +1,4 @@
+import { sha256Hex } from "../shared/crypto.js";
 import type { JsonRecord } from "./property-client.js";
 
 export const PROPERTY_REGISTER_CREATE_RECOVERY_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
@@ -86,9 +87,7 @@ function canonicalJson(value: unknown): string {
 }
 
 async function inputDigest(input: JsonRecord): Promise<string> {
-  const bytes = new TextEncoder().encode(canonicalJson(input));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  return sha256Hex(canonicalJson(input));
 }
 
 const storageFailure = (action: string, cause: unknown) => new PropertyRegisterCreateRecoveryError(

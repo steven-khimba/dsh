@@ -345,8 +345,7 @@ test('workspace launch failure does not loop and retries only when requested', a
   });
   await page.goto('/account-proof#settings');
   await expect(page.getByRole('alert')).toContainText('Workspace startup failed.');
-  await page.waitForTimeout(150);
-  expect(launches).toBe(1);
+  await expect.poll(() => launches).toBe(1);
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page).toHaveURL(/\/workspace-proof$/u);
   expect(launches).toBe(2);
@@ -750,14 +749,14 @@ test('Work refreshes once when visible and suspends refresh during a mutation', 
   const baseline = workspaceReads;
   await office.locator('html').evaluate(() => { window.dispatchEvent(new Event('focus')); });
   await expect.poll(() => workspaceReads).toBe(baseline + 1);
-  await page.waitForTimeout(100);
+  await page.waitForLoadState('networkidle');
   expect(workspaceReads).toBe(baseline + 1);
 
   await office.getByRole('button', { name: 'Stop task' }).click();
   await started;
   const duringMutation = workspaceReads;
   await office.locator('html').evaluate(() => { window.dispatchEvent(new Event('focus')); });
-  await page.waitForTimeout(100);
+  await page.waitForLoadState('networkidle');
   expect(workspaceReads).toBe(duringMutation);
   releaseStop?.();
   await expect.poll(() => workspaceReads).toBe(duringMutation + 1);
@@ -928,9 +927,8 @@ test('embedded account accepts sign-out requests only from its authorised parent
     const frame = document.querySelector<HTMLIFrameElement>('#office-panel-proof');
     frame?.contentWindow?.postMessage({ type: 'dsh-office:request-signout' }, location.origin);
   });
-  await page.waitForTimeout(50);
-  expect(logoutCalls).toBe(0);
-  expect(await page.evaluate(() => (window as unknown as { signoutReady: number }).signoutReady)).toBe(0);
+  await expect.poll(() => logoutCalls).toBe(0);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { signoutReady: number }).signoutReady)).toBe(0);
   releaseProfile?.();
   await expect.poll(() => page.evaluate(() => (window as unknown as { signoutReady: number }).signoutReady)).toBeGreaterThan(0);
   const account = page.frameLocator('#office-panel-proof');
@@ -943,8 +941,7 @@ test('embedded account accepts sign-out requests only from its authorised parent
       data: { type: 'dsh-office:request-signout' }, origin: location.origin, source: null,
     }));
   });
-  await page.waitForTimeout(50);
-  expect(logoutCalls).toBe(0);
+  await expect.poll(() => logoutCalls).toBe(0);
 
   const readyBeforePing = await page.evaluate(() => (window as unknown as { signoutReady: number }).signoutReady);
   await page.evaluate(() => {

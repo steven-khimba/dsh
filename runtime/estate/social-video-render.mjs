@@ -5,6 +5,7 @@ import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
+import { permanent } from './errors.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -29,8 +30,6 @@ export const maxCoverBytes = 1024 * 1024;
 /** Conservative caption area inside platform UI overlays. */
 export const captionMaxWidth = videoWidth - safeArea.left - safeArea.right;
 
-/** @param {string} message @param {number} [status] */
-function permanent(message, status = 422) { return Object.assign(new Error(message), { status, permanent: true }); }
 /** @param {unknown} condition @param {string} message @returns {asserts condition} */
 function assert(condition, message) { if (!condition) throw new Error(message); }
 

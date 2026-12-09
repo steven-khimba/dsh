@@ -10,6 +10,7 @@ import {
 } from '../../adapters/marketing-client.js';
 import { canCreateProperty } from '../../contracts/capabilities.js';
 import type { FeatureProps } from '../../contracts/application.js';
+import { formatDisplayDate } from '../../shared/date-time.js';
 import { ErrorNotice } from '../../shared/Status.js';
 import { GhostIconButton } from '../../shared/GhostIconButton.js';
 import { PageHeader } from '../../shared/PageHeader.js';
@@ -68,7 +69,7 @@ function PropertyCard({ property, organisationId, onNavigate }: {
   return <li><a className="mk-property-row" href={href} onClick={event => { event.preventDefault(); onNavigate(href); }}>
     {cover ? <img src={cover} alt="" loading="lazy"/> : <span className="mk-file-mark" aria-hidden="true">HOME</span>}
     <span><small>{categoryLabel(property.category)} · {listingLabel(property)}</small><strong>{property.address || 'Untitled property'}</strong><span>{price}{property.priceQualifier ? ` · ${property.priceQualifier}` : ''}</span><small>{facts.length ? facts.join(' · ') : 'Add the property details'}</small></span>
-    <span><span className="mk-badge mk-badge--neutral">{title(property.status || 'draft')}</span>{updated !== undefined ? <small>Updated {new Intl.DateTimeFormat('en-IE', { dateStyle: 'medium' }).format(estateDate(updated))}</small> : null}<strong>{action} →</strong></span>
+    <span><span className="mk-badge mk-badge--neutral">{title(property.status || 'draft')}</span>{updated !== undefined ? <small>Updated {formatDisplayDate(estateDate(updated))}</small> : null}<strong>{action} →</strong></span>
   </a></li>;
 }
 

@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { gatewayIdentifier } from './security.js';
 import type { Env } from './types.js';
 
-const identifier = z.string().min(1).max(100).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u);
+const identifier = gatewayIdentifier(100);
 const credential = z.string().min(43).max(128).regex(/^[A-Za-z0-9_-]+$/u);
 const area = z.enum(['news', 'pages', 'settings']);
 const maximumConfigurationBytes = 16 * 1024;

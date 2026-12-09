@@ -9,7 +9,7 @@ import {
 } from './native-apple.js';
 import { nativeLoginEnabled } from './native-sessions.js';
 import { loginConfig, loginConfigured, type LoginIdentity } from './oidc.js';
-import { boundedJson, hash, now, randomToken, seal, unseal } from './security.js';
+import { boundedJson, hash, now, randomToken, seal, unseal, token43Schema } from './security.js';
 import type { AppBindings, Env, NativePrincipal, Role } from './types.js';
 
 const googleStartPurpose = 'account:native:fresh:google:start';
@@ -19,7 +19,7 @@ const appleAttemptPurpose = 'account:native:fresh:apple';
 const freshProofPurpose = 'account:native:fresh:proof';
 const providerAttemptLifetime = 10 * 60;
 const freshProofLifetime = 5 * 60;
-const token43 = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+const token43 = token43Schema;
 const pkceVerifier = z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/u);
 const identityToken = z.string().min(1).max(32 * 1024);
 const authorizationCode = z.string().min(1).max(4096);

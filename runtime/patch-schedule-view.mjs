@@ -1,3 +1,4 @@
+import { harnessVersion } from './upstream-version.mjs';
 import { createHash } from 'node:crypto';
 import { Script } from 'node:vm';
 
@@ -29,13 +30,13 @@ const facade = [
 export function transformScheduleViewClient(source) {
   if (source.startsWith(marker)) return source;
   if (createHash('sha256').update(source).digest('hex') !== upstreamHash) {
-    throw new Error('Harness schedule client changed from pinned 0.2.3-alpha.4. Review the Office schedule facade before building.');
+    throw new Error(`Harness schedule client changed from pinned ${harnessVersion}. Review the Office schedule facade before building.`);
   }
   if (source.split(exportAnchor).length !== 2) {
     throw new Error('Harness schedule export anchor must occur exactly once.');
   }
   if (source.split(guidedHeaderAnchor).length !== 2 || source.split(guidedFooterAnchor).length !== 2) {
-    throw new Error('Harness schedule detail layout changed from pinned 0.2.3-alpha.4. Review the guided editor slots before building.');
+    throw new Error(`Harness schedule detail layout changed from pinned ${harnessVersion}. Review the guided editor slots before building.`);
   }
   const result = source
     .replace(guidedHeaderAnchor, `]})]}),props.guidedHeader,(0,react_jsx_runtime.jsxs)(\`div\`,{ref:scrollRef`)

@@ -462,6 +462,9 @@ async function applyPreparedLaunchIntent(
     let prompt = intent.prompt?.trim();
     if (valuation) {
       const bound = await bindValuationSession(sessionId, receipt, signal);
+      // The server must bind the exact session reserved for this receipt;
+      // a different session id means the draft belongs elsewhere.
+      if (bound.sessionId !== reserved) throw new Error('The valuation draft belongs to a different conversation.');
       sessionId = bound.sessionId;
       prompt = bound.prompt;
       if (!ctx.sessions.list.getSnapshot().byId[sessionId]) await ctx.sessions.refresh();

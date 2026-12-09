@@ -16,7 +16,7 @@ import { ReadOnlySettingsController } from './read-only-settings.js';
 import { renderAccountFooter } from './account-footer.js';
 import * as nativeDeliverables from '@deepseek-ai/dsh-client-ui-deliverables';
 import { SessionRecoveryGuard } from './session-recovery.js';
-import { RunLeaseCheckpoint, runLeaseRetryDelay, shouldEndRunLease, shouldRecheckRunLeaseAfterTreeWork, shouldRetryRunLeaseCheckpoint } from './lifecycle.js';
+import { RunLeaseCheckpoint, armRunTaskTimer, clearRunTaskTimer, runLeaseRetryDelay, shouldEndRunLease, shouldRecheckRunLeaseAfterTreeWork, shouldRetryRunLeaseCheckpoint } from './lifecycle.js';
 import { installHostedEmail } from './hosted-email.js';
 import { installExactPresent } from './present.js';
 import { TraceCorrelation } from './trace-correlation.js';
@@ -27,7 +27,7 @@ import { installSignudocTools } from './signudoc-tools.js';
 import { apply as applyVisualize } from '@nagi-ovo/dsh-visualize';
 import { installDocumentPreviewRuntime } from './document-preview-runtime.js';
 import { installLiveVoiceRuntime } from './live-voice-runtime.js';
-import { savedVoiceWorkToolAllowed } from './live-voice-tools.js';
+import { voiceWorkToolAllowed } from './live-voice-tools.js';
 import { installNativeSessionRename } from './native-session-rename.js';
 import { installNativeSessionCreate } from './native-session-create.js';
 import { installNativeSessionFork } from './native-session-fork.js';
@@ -96,8 +96,16 @@ export async function apply(ctx: Context) {
     const liveVoice = installLiveVoiceRuntime(ctx, persistence);
     ctx.effect(() => liveVoice.dispose);
     ctx.on('tools/pre-execute', (execution, next) => {
-      if (execution.agent && !savedVoiceWorkToolAllowed(execution.agent.session.id, execution.name)) {
-        return Promise.resolve({ kind: 'deny', reason: 'This voice task can research and prepare private drafts. Use the owning workflow to send, publish or change records.' });
+      if (execution.agent) {
+        const session = execution.agent.session;
+        // Walk delegation ancestry: a subagent child of a saved voice-work
+        // session carries a different id but inherits the restriction.
+        const parentOf = (id: string) => id === session.id
+          ? session.header.parentSession
+          : ctx.sessions.get(id as typeof session.id)?.header.parentSession;
+        if (!voiceWorkToolAllowed(session.id, execution.name, parentOf)) {
+          return Promise.resolve({ kind: 'deny', reason: 'This voice task can research and prepare private drafts. Use the owning workflow to send, publish or change records.' });
+        }
       }
       return next();
     });
@@ -138,14 +146,14 @@ export async function apply(ctx: Context) {
       // whole run ineligible for proactive To-Do changes.
       const scheduled = messages.some(message => (message.source as { kind: string }).kind === 'schedule');
       await queueRunOperation(agent.session.id, signal => rpc('/run/start', { sessionId: agent.session.id, scheduled }, signal));
-      if (!timers.has(agent.session.id)) timers.set(agent.session.id, setTimeout(() => {
+      armRunTaskTimer(timers, agent.session.id, () => {
         agent.cancel({ kind: 'hook', reason: 'The 15 minute task limit was reached.' });
         for (const job of liveJobs()) {
           if (job.owner !== agent.id || job.status !== 'running') continue;
           try { ctx.jobs.kill(job.id, job.owner, 'The 15 minute task limit was reached.'); }
           catch { ctx.logger.warn(`Could not stop expired background job ${job.id}.`); }
         }
-      }, 15 * 60 * 1000));
+      });
       await hydrateFiles(runtimeOperations.signal); await syncFiles(runtimeOperations.signal);
       return next();
     });
@@ -153,7 +161,13 @@ export async function apply(ctx: Context) {
       if (execution.agent && persistence.isVolatileSession(execution.agent.id)) return next();
       await hydrateFiles(runtimeOperations.signal);
       try { return await next(); }
-      finally { await syncFiles(runtimeOperations.signal); }
+      finally {
+        // A checkpoint failure must not mask an already-committed tool result
+        // (possibly non-idempotent) with an error that invites a bad retry.
+        // The idle checkpoint retries the sync; surface a warning only.
+        try { await syncFiles(runtimeOperations.signal); }
+        catch { ctx.logger.warn('Office checkpoint after a tool execution failed; the idle checkpoint will retry.'); }
+      }
     });
     ctx.on('agent/status', ({ agent, status }) => {
       if (status !== 'idle' || persistence.isVolatileSession(agent.session.id)) return;
@@ -224,7 +238,7 @@ export async function apply(ctx: Context) {
         }
         if (shouldEndRunLease(current?.status ?? 'idle', generation, runGenerations.get(sessionId) ?? 0,
           liveJobs(), sessionId)) {
-          clearTimeout(timers.get(sessionId)); timers.delete(sessionId);
+          clearRunTaskTimer(timers, sessionId);
           await rpc('/run/end', { sessionId }, runtimeSignal);
         }
         clearRunRetry(sessionId);

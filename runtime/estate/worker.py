@@ -6,12 +6,12 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import logging
 import math
 import re
 import sys
 import zipfile
 from collections import Counter
-from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,8 @@ MAX_IMAGE_PIXELS = 50_000_000
 MAX_PDF_PAGE_POINTS = 14_400
 MAX_PDF_PREVIEW_PIXELS = 4_000_000
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+
+logger = logging.getLogger(__name__)
 
 def safe_name(value: str) -> str:
     value = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip(".-")
@@ -89,19 +91,23 @@ def inspect_pdf(path: Path, preview_dir: Path) -> dict[str, Any]:
             page_texts.append({"page": page_number, "text": included, "textEvidenceAvailable": bool(page_text.strip())})
     document = pdfium.PdfDocument(str(path))
     previews: list[str] = []
-    for number in range(min(len(document), 6)):
-        page = document[number]
-        width, height = float(page.get_width()), float(page.get_height())
-        scale = min(2.0, 1400 / max(width, height, 1))
-        pixel_width, pixel_height = max(1, math.ceil(width * scale)), max(1, math.ceil(height * scale))
-        if pixel_width * pixel_height > MAX_PDF_PREVIEW_PIXELS:
-            raise ValueError("PDF preview exceeds the rendering pixel limit")
-        rendered = page.render(scale=scale).to_pil()
-        preview = preview_dir / f"{safe_name(path.stem)}-page-{number + 1}.jpg"
-        thumbnail(rendered, preview)
-        previews.append(preview.name)
-        page.close()
-    document.close()
+    try:
+        for number in range(min(len(document), 6)):
+            page = document[number]
+            try:
+                width, height = float(page.get_width()), float(page.get_height())
+                scale = min(2.0, 1400 / max(width, height, 1))
+                pixel_width, pixel_height = max(1, math.ceil(width * scale)), max(1, math.ceil(height * scale))
+                if pixel_width * pixel_height > MAX_PDF_PREVIEW_PIXELS:
+                    raise ValueError("PDF preview exceeds the rendering pixel limit")
+                rendered = page.render(scale=scale).to_pil()
+                preview = preview_dir / f"{safe_name(path.stem)}-page-{number + 1}.jpg"
+                thumbnail(rendered, preview)
+                previews.append(preview.name)
+            finally:
+                page.close()
+    finally:
+        document.close()
     text = "\n".join(text_parts)[:MAX_TEXT_CHARS]
     unavailable_pages = [item["page"] for item in page_texts if not item["textEvidenceAvailable"]]
     return {
@@ -143,14 +149,22 @@ def inspect_docx(path: Path, preview_dir: Path) -> dict[str, Any]:
             })
     media: list[dict[str, Any]] = []
     with zipfile.ZipFile(path) as archive:
-        for name in [name for name in archive.namelist() if name.startswith("word/media/")][:20]:
-            data = archive.read(name)
-            if len(data) > 25 * 1024 * 1024:
+        media_infos = [info for info in archive.infolist() if info.filename.startswith("word/media/")][:20]
+        for info in media_infos:
+            if info.file_size > 25 * 1024 * 1024:
+                logger.warning("Skipping oversized DOCX media entry %s (%s bytes)", info.filename, info.file_size)
                 continue
-            with suppress(Exception), Image.open(io.BytesIO(data)) as image:
-                preview = preview_dir / f"{safe_name(path.stem)}-{safe_name(Path(name).name)}.jpg"
-                thumbnail(image, preview)
-                media.append({"name": Path(name).name, "width": image.width, "height": image.height, "preview": preview.name})
+            data = archive.read(info.filename)
+            if len(data) > 25 * 1024 * 1024:
+                logger.warning("Skipping oversized DOCX media entry %s (%s bytes)", info.filename, len(data))
+                continue
+            try:
+                with Image.open(io.BytesIO(data)) as image:
+                    preview = preview_dir / f"{safe_name(path.stem)}-{safe_name(Path(info.filename).name)}.jpg"
+                    thumbnail(image, preview)
+                    media.append({"name": Path(info.filename).name, "width": image.width, "height": image.height, "preview": preview.name})
+            except (OSError, SyntaxError, ValueError) as error:
+                logger.warning("Skipping unreadable DOCX media entry %s: %s", info.filename, error)
     text = "\n".join(text_blocks)[:MAX_TEXT_CHARS]
     return {
         "text": text, "styles": styles[:100], "embeddedImages": media,
@@ -206,11 +220,15 @@ def inspect_font(path: Path) -> dict[str, Any]:
         raise ValueError("Font exceeds the processing limit")
     font = TTFont(str(path), lazy=True, recalcBBoxes=False, recalcTimestamp=False)
     names: dict[int, str] = {}
-    for record in font["name"].names:
-        if record.nameID in {1, 2, 4, 6} and record.nameID not in names:
-            with suppress(Exception):
-                names[record.nameID] = record.toUnicode()[:200]
-    font.close()
+    try:
+        for record in font["name"].names:
+            if record.nameID in {1, 2, 4, 6} and record.nameID not in names:
+                try:
+                    names[record.nameID] = record.toUnicode()[:200]
+                except Exception as error:
+                    logger.warning("Skipping unreadable font name record %s in %s: %s", record.nameID, path, error)
+    finally:
+        font.close()
     return {"family": names.get(1), "subfamily": names.get(2), "fullName": names.get(4), "postscriptName": names.get(6)}
 
 
@@ -291,7 +309,7 @@ def validate_outputs(output_dir: Path) -> None:
             raise ValueError("Generated output manifest contains an invalid entry")
         relative = item.get("path")
         content_type = item.get("contentType")
-        if not isinstance(relative, str) or re.fullmatch(r"[A-Za-z0-9._-]+", relative) is None:
+        if not isinstance(relative, str) or relative in {".", ".."} or re.fullmatch(r"[A-Za-z0-9._-]+", relative) is None:
             raise ValueError("Generated output manifest contains an unsafe path")
         if relative in seen:
             raise ValueError("Generated output manifest contains a duplicate path")

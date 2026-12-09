@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import { gatewayIdentifierPattern } from './security.js';
 
 /** Canonical account-launch destinations. Panel state only, never redirects. */
 export const accountLaunchSection = z.enum(['today', 'todo', 'work', 'properties', 'people', 'email', 'scheduled', 'settings', 'agency-brand', 'calendar', 'website']);
 export type AccountLaunchSection = z.infer<typeof accountLaunchSection>;
-const accountEntityId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
+const accountEntityId = gatewayIdentifierPattern(128);
 function accountEntitySegment(value: string | undefined): string | undefined {
   if (value === undefined) return;
   try {

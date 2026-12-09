@@ -5,16 +5,14 @@ import { crmBrochureArtifact, crmDocumentContent, crmDraftBrochure } from './crm
 import { crmPropertyGet } from './crm-property-store.js';
 import { membership, privateWorkspace } from './db.js';
 import { checkNativeConversationResult, exactNativeConversationResult } from './native-workspace-results.js';
-import {
-  base64url, boundedBody, boundedJson, bytesToBase64, hash, requireSameOrigin, seal, sha256Hex, unseal,
-} from './security.js';
+import { base64url, boundedBody, boundedJson, bytesToBase64, hash, now, requireSameOrigin, seal, sha256Hex, unseal, gatewayIdentifier } from './security.js';
 import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 
 const maximumBytes = 20 * 1024 * 1024;
 const previewJsonMaximumBytes = 64 * 1024;
 const tokenLifetimeSeconds = 60 * 60;
 const rendererVersion = 'document-preview-v1';
-const identifier = z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/u);
+const identifier = gatewayIdentifier(256);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const supportedContentTypes = new Set([
   'application/pdf',
@@ -345,7 +343,7 @@ async function tokenPayload(
   try { payload = await unseal<PreviewToken>(token, tokenBinding(principal, audience), env.TOKEN_ENCRYPTION_KEYS); }
   catch { throw new HTTPException(404, { message: 'Preview not found.' }); }
   if (payload.workspaceId !== workspace.id || !Number.isSafeInteger(payload.issuedAt)
-    || payload.issuedAt < Math.floor(Date.now() / 1000) - tokenLifetimeSeconds
+    || payload.issuedAt < now() - tokenLifetimeSeconds
     || !documentPreviewSource.safeParse(payload.source).success || !digest.safeParse(payload.runtimeDigest).success) {
     throw new HTTPException(404, { message: 'Preview expired.' });
   }
@@ -411,7 +409,7 @@ async function createPreview(
   const payload: PreviewToken = {
     workspaceId: workspace.id, source: input.source, filename: exact.filename, contentType: exact.contentType,
     bytes: exact.bytes.byteLength, authoritativeDigest: exact.authoritativeDigest, runtimeDigest: exact.runtimeDigest,
-    revision: exact.revision, runtimeId, issuedAt: Math.floor(Date.now() / 1000),
+    revision: exact.revision, runtimeId, issuedAt: now(),
   };
   const token = await diagnoseTypeError('create.token', () => seal(payload, tokenBinding(principal, audience), env.TOKEN_ENCRYPTION_KEYS));
   const body = await diagnoseTypeError('create.encode', () => JSON.stringify({

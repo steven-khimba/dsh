@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { sleep } from './verify-harness.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { access, mkdir, rm, writeFile } from 'node:fs/promises';
+import { fixtureEnvironment } from './fixture-environment.mjs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
@@ -82,7 +84,7 @@ async function waitFor(name, check, timeoutMs = 60_000) {
   let lastError;
   while (Date.now() < deadline) {
     try { const result = await check(); if (result) return result; } catch (error) { lastError = error; }
-    await new Promise(resolvePromise => { setTimeout(resolvePromise, 100); });
+    await sleep(100);
   }
   throw new Error(`Timed out waiting for ${name}${lastError instanceof Error ? `: ${lastError.message}` : ''}`);
 }
@@ -125,7 +127,7 @@ async function qualifyHostedSkill(python, report) {
   const child = spawn(process.execPath, ['scripts/smoke.mjs'], {
     cwd: projectRoot,
     env: {
-      ...process.env,
+      ...fixtureEnvironment(),
       OFFICE_SMOKE_DATA: runtimeDataRoot,
       OFFICE_BRIDGE_PORT: String(runtimePort),
       OFFICE_SMOKE_GATEWAY_PORT: String(fixturePort),
@@ -258,7 +260,7 @@ async function qualifyHostedSkill(python, report) {
     throw new Error(`${error instanceof Error ? error.message : String(error)}\nHosted diagnostics:\n${diagnostics}`, { cause: error });
   } finally {
     child.kill('SIGTERM');
-    await Promise.race([once(child, 'exit'), new Promise(resolvePromise => { setTimeout(resolvePromise, 8_000); })]);
+    await Promise.race([once(child, 'exit'), sleep(8_000)]);
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   }
   if (child.exitCode && child.exitCode !== 0) throw new Error(`Hosted runtime failed (${child.exitCode}): ${diagnostics}`);

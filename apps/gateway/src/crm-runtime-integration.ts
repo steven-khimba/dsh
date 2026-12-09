@@ -1,64 +1,17 @@
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmToolManifest } from '@khimba/dsh-crm-tools/manifest';
-import { forwardedCrmHeaders } from './crm-forwarding.js';
+import { crmActor as actor, crmErrorMessage, crmFetch, crmIdentifier as identifier, crmRequest, forwardedCrmHeaders } from './crm-forwarding.js';
 import {
   scopeCrmRuntimeOperation,
-  type PropertyWorkAuthorisation,
   type PropertyWorkBinding,
-} from './crm-runtime-scope.js';
-import { boundedBody, boundedJson } from './security.js';
+} from './property-work-scope.js';
+import { boundedBody, boundedJson, jsonNoStore as json, decodeJsonBytes } from './security.js';
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 
-const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
 const operationPath = /^\/crm\/v1\/operations\/([A-Za-z][A-Za-z0-9._]{1,127})$/u;
 const maximumCrmBinaryEnvelopeBytes = 28 * 1024 * 1024;
-const maximumCrmErrorResponseBytes = 64 * 1024;
 const runtimeOperations = new Set<string>(crmToolManifest.map(entry => entry.operation));
-
-function json(body: unknown, status = 200): Response {
-  return Response.json(body, { status, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
-}
-
-async function crmErrorMessage(response: Response): Promise<string> {
-  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(response, maximumCrmErrorResponseBytes)); }
-  catch { return ''; }
-}
-
-function crmRequest(request: Request, current: { agencyId: string; userId: string }, human = false,
-  targetPath?: string, workScope?: PropertyWorkAuthorisation): Request {
-  const source = new URL(request.url);
-  const headers = forwardedCrmHeaders(request);
-  headers.set('x-crm-agency-id', identifier.parse(current.agencyId));
-  headers.set('x-crm-user-id', identifier.parse(current.userId));
-  if (human) headers.set('x-crm-human-confirmation', '1');
-  if (workScope) {
-    const encoded = JSON.stringify(workScope);
-    if (encoded.length > 8_192) throw new HTTPException(400, { message: 'The property work scope is too large.' });
-    headers.set('x-crm-property-work-scope', encoded);
-  }
-  return new Request(`https://crm.internal${targetPath ?? source.pathname}`, {
-    method: request.method, headers, body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
-    redirect: 'manual', signal: request.signal, duplex: request.body ? 'half' : undefined,
-  } as RequestInit);
-}
-
-async function crmFetch(env: Env, request: Request): Promise<Response> {
-  try {
-    if (!env.CRM) throw new Error('CRM binding unavailable');
-    return await env.CRM.fetch(request);
-  } catch {
-    return json({ error: 'The CRM is not available in this Office environment.' }, 503);
-  }
-}
-
-function actor(principal: Principal, requireActiveMembership = false) {
-  if (!principal.organisationId) throw new HTTPException(409, { message: 'Choose an organisation first' });
-  if (requireActiveMembership && principal.activeCrmMembership !== 1) {
-    throw new HTTPException(403, { message: 'Organisation access is not permitted' });
-  }
-  return { agencyId: principal.organisationId, userId: principal.userId };
-}
 
 export interface CrmRuntimeConversation {
   sessionId: string;
@@ -66,14 +19,11 @@ export interface CrmRuntimeConversation {
   volatile?: boolean;
 }
 
-const liveVoiceReadOperations = new Set([
-  'property.work.get', 'property.work.list', 'record.get', 'record.list', 'party.search', 'person.search',
-  'role.badges', 'instruction.overlaps', 'match.explain', 'email.draft.get', 'email.draft.list',
-  'document.search', 'document.extraction.status', 'recovery.restore.status', 'calendar.availability',
-  'calendar.status', 'integration.connection.status', 'integration.review.list', 'integration.review.get',
-  'proposal.get', 'ledger.status', 'ledger.matter.balance', 'ledger.reconciliation.get',
-  'ledger.statement.extraction_status', 'brochure.get', 'brochure.list',
-]);
+// Derived from the CRM manifest's liveVoice flags so the gateway volatile
+// allowlist and the runtime live-voice tool restriction cannot drift apart.
+const liveVoiceReadOperations = new Set<string>(
+  crmToolManifest.filter(entry => 'liveVoice' in entry && entry.liveVoice === true).map(entry => entry.operation),
+);
 
 const currentPropertyWorkEnvelope = z.object({
   result: z.object({
@@ -171,18 +121,18 @@ export async function handleCrmRuntimeRequest(request: Request, env: Env, worksp
   if (request.method === 'GET') return crmFetch(env, crmRequest(request, actor));
   const claimedSessionId = request.headers.get('x-office-session-id');
   if (!conversation || claimedSessionId !== conversation.sessionId) {
-    return json({ error: 'CRM tools require the active private conversation.' }, 403);
+    return json({ error: { code: 'forbidden', message: 'CRM tools require the active private conversation.' } }, 403);
   }
   if (conversation.volatile && !liveVoiceReadOperations.has(operation!)) {
-    return json({ error: 'Complete this CRM action in its reviewed Reagent workflow.' }, 403);
+    return json({ error: { code: 'forbidden', message: 'Complete this CRM action in its reviewed Reagent workflow.' } }, 403);
   }
   let envelope: unknown;
   let bytes: Uint8Array;
   try {
     bytes = await boundedBody(request, 4 * 1024 * 1024);
-    envelope = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
+    envelope = decodeJsonBytes(bytes);
   } catch {
-    return json({ error: 'Invalid CRM operation request.' }, 400);
+    return json({ error: { code: 'invalid_request', message: 'Invalid CRM operation request.' } }, 400);
   }
   const input = envelope && typeof envelope === 'object' && !Array.isArray(envelope)
     ? (envelope as { input?: unknown }).input : undefined;

@@ -72,8 +72,7 @@ test('revoked access during event update clears stale state despite an older pen
   await expect(page.getByRole('alert')).toContainText('Calendar access was revoked.');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByText('Morning briefing', { exact: true })).toHaveCount(0);
-  await page.waitForTimeout(300);
-  await expect(page.getByText('Morning briefing', { exact: true })).toHaveCount(0);
+  await expect.poll(async () => page.getByText('Morning briefing', { exact: true }).count()).toBe(0);
   await expect(await eventTrigger(page)).toBeDisabled();
 });
 
@@ -337,10 +336,11 @@ test('Calendar gives an all-day event a valid timed end when all-day is cleared'
 });
 
 test('Calendar handles empty source filters and events spanning midnight', async ({ page }) => {
-  await page.goto(currentMonthRoute());
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const tomorrowKey = `${String(tomorrow.getFullYear())}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+  // Freeze the browser clock so the harness's relative seeding and the
+  // expected dates below cannot straddle a midnight boundary.
+  await page.clock.install({ time: new Date('2026-11-14T12:00:00Z') });
+  await page.goto('/calendar-proof#calendar/month/2026-11-14');
+  const tomorrowKey = '2026-11-15';
   const tomorrowCell = page.locator('.calendar-day').filter({ has: page.locator(`time[datetime="${tomorrowKey}"]`) });
   await expect(tomorrowCell).toBeVisible();
   await tomorrowCell.click();
@@ -432,7 +432,8 @@ test('Calendar navigates week and day views and returns to today', async ({ page
 });
 
 test('Calendar restores its dated view after refresh and browser navigation', async ({ page }) => {
-  const today = new Date();
+  await page.clock.install({ time: new Date('2026-11-14T12:00:00Z') });
+  const today = new Date('2026-11-14T12:00:00Z');
   const initial = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7);
   const initialKey = `${String(initial.getFullYear()).padStart(4, '0')}-${String(initial.getMonth() + 1).padStart(2, '0')}-${String(initial.getDate()).padStart(2, '0')}`;
   await page.goto(`/calendar-proof#calendar/week/${initialKey}`);

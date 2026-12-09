@@ -2,7 +2,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { getCrmAccess } from './crm-access.js';
 import { crmPropertyGet } from './crm-property-store.js';
-import { boundedJson } from './security.js';
+import { boundedJson, gatewayIdentifierPattern } from './security.js';
 import type { Env } from './types.js';
 
 export const todoSourceSchema = z.object({
@@ -12,7 +12,7 @@ export const todoSourceSchema = z.object({
 export type TodoSource = z.infer<typeof todoSourceSchema>;
 type Actor = { readonly userId: string; readonly organisationId: string };
 type WorkspaceResolver = (source: TodoSource) => Promise<boolean>;
-const identifier = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u;
+const identifier = gatewayIdentifierPattern(128);
 const unavailable = () => new HTTPException(403, { message: 'The linked item is unavailable or you no longer have access.' });
 
 async function crmRead(env: Env, actor: Actor, operation: string, input: unknown): Promise<unknown> {

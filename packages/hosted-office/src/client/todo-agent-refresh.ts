@@ -26,6 +26,9 @@ export function latestTodoMutationSequence(snapshot: unknown, knownCalls = new S
     if (event.type === 'tool/call' && event.data && typeof event.data['callId'] === 'string'
       && typeof event.data['name'] === 'string' && mutationNames.has(event.data['name'])) knownCalls.add(event.data['callId']);
   }
+  // Call ids whose terminal result is already visible can never match again;
+  // prune them so a long-lived observer does not retain every call forever.
+  const settledCalls = new Set<string>();
   let latest = -1;
   for (const event of entries) {
     // PTC records each settled subcall with its own name and outcome. The
@@ -40,8 +43,10 @@ export function latestTodoMutationSequence(snapshot: unknown, knownCalls = new S
     const message = event.data['message'];
     if (!message || typeof message !== 'object') continue;
     const value = message as { source?: { callId?: unknown }; isError?: unknown };
+    if (typeof value.source?.callId === 'string') settledCalls.add(value.source.callId);
     if (value.isError !== true && typeof value.source?.callId === 'string' && knownCalls.has(value.source.callId)) latest = Math.max(latest, event.seq);
   }
+  for (const callId of settledCalls) knownCalls.delete(callId);
   return latest;
 }
 

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { googleConsentMarker } from '../apps/gateway/src/providers.js';
 import { CrmEstateBridge, getCrmAccess, getCrmScope, handleCrmRuntimeRequest } from '../apps/gateway/src/crm-integration.js';
-import type { Principal, WorkspaceRecord } from '../apps/gateway/src/types.js';
-import { accountRequest, environment } from './helpers.js';
+import type { WorkspaceRecord } from '../apps/gateway/src/types.js';
+import { accountRequest, environment, principal as testPrincipal } from './helpers.js';
 import { app } from '../apps/gateway/src/index.js';
 
 const workspace: WorkspaceRecord = { id: 'a'.repeat(32), organisation_id: 'agency-a', user_id: 'user-a', deleted_at: null };
@@ -39,7 +39,7 @@ const legacyFetch = (handler: (request: Request) => Response | Promise<Response>
   async (request: Request) => isAccess(request) ? unsupportedAccess() : handler(request),
 );
 
-const principal = { organisationId: 'org-a', userId: 'alice' } as Principal;
+const principal = testPrincipal();
 // Access lookups go to CRM once per actor; business-operation assertions
 // count every other CRM call.
 const businessCalls = (fetch: { mock: { calls: unknown[][] } }) => fetch.mock.calls.filter(
@@ -483,7 +483,7 @@ describe('standalone CRM DSH consumer boundary', () => {
     const env = {} as never;
     const response = await handleCrmRuntimeRequest(new Request('http://office.internal/crm/v1/openapi.json'), env, workspace);
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'The CRM is not available in this Office environment.' });
+    expect(await response.json()).toEqual({ error: { code: 'unavailable', message: 'The CRM is not available in this Office environment.' } });
   });
 
   it('binds catalogue manifests to an authorised administrator and explicit human action', async () => {
@@ -696,12 +696,12 @@ describe('standalone CRM DSH consumer boundary', () => {
     ]) {
       const blocked = await app.fetch(accountRequest(`/api/crm/operations/${operation}`, 'POST', { input: {} }), env);
       expect(blocked.status).toBe(403);
-      expect(await blocked.json()).toEqual({ error: 'Use the property workflow for this operation.' });
+      expect(await blocked.json()).toEqual({ error: { code: 'forbidden', message: 'Use the property workflow for this operation.' } });
     }
     for (const operation of ['website.site.configuration.get', 'website.site.configuration.set']) {
       const blocked = await app.fetch(accountRequest(`/api/crm/operations/${operation}`, 'POST', { input: {} }), env);
       expect(blocked.status).toBe(403);
-      expect(await blocked.json()).toEqual({ error: 'Use the website details workflow for this operation.' });
+      expect(await blocked.json()).toEqual({ error: { code: 'forbidden', message: 'Use the website details workflow for this operation.' } });
     }
     expect(fetch).toHaveBeenCalledTimes(callsBeforePropertyGuard);
     for (const operation of ['property.archive', 'person.archive', 'demo.catalogue.import', 'property.catalogue.edit', 'property.catalogue.assist', 'monitoring.status', 'retention_hold.list', 'ledger.reconciliation.create', 'recovery.integration.status', 'recovery.integration.retry', 'recovery.integration.acknowledge_conflict', 'recovery.pitr.restore.propose', 'recovery.pitr.restore.confirm', 'recovery.pitr.undo.propose', 'recovery.pitr.undo.confirm', 'recovery.pitr.takeover.propose', 'recovery.pitr.takeover.confirm', 'recovery.pitr.status']) {
@@ -773,7 +773,7 @@ describe('standalone CRM DSH consumer boundary', () => {
       expectedPreviousSnapshotSha256: 'b'.repeat(64), expectedPreviousProperties: 1, maximumRemovedProperties: 0 };
     const response = await app.fetch(accountRequest('/api/crm/catalogue-manifests/replace', 'POST', { input }), env);
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'Catalogue replacement is available only in the catalogue demo workspace.' });
+    expect(await response.json()).toEqual({ error: { code: 'forbidden', message: 'Catalogue replacement is available only in the catalogue demo workspace.' } });
     expect(businessCalls(fetch)).toHaveLength(0);
   });
 

@@ -308,6 +308,14 @@ def checkpoint(work: Path, input_path: Path, report_id: str) -> dict[str, Any]:
     return {**result, "updatedSections": sorted(updates)}
 
 
+def output_fingerprint(path: Path) -> tuple[int, int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
 def build_report(work: Path, output: Path, calculation_path: Path | None) -> dict[str, Any]:
     if output.suffix.lower() != ".docx":
         raise StageError("output must use the .docx extension")
@@ -316,6 +324,7 @@ def build_report(work: Path, output: Path, calculation_path: Path | None) -> dic
         manifest = load_manifest(work)
         payload = verify_and_assemble(work, manifest)
         generation = manifest_generation(manifest)
+        initial_output = output_fingerprint(output)
     missing = sorted(CORE_SECTIONS - set(payload))
     if missing:
         raise StageError(f"checkpoint the core report sections before building: {', '.join(missing)}")
@@ -327,12 +336,20 @@ def build_report(work: Path, output: Path, calculation_path: Path | None) -> dic
     temporary.unlink(missing_ok=True)
     try:
         result = build(payload, temporary, external)
-        with report_lock(work, exclusive=False):
+        # Exclusive lock makes the generation+output verification and the
+        # replace atomic against other staged builds: a concurrent build that
+        # already replaced the output is detected instead of silently
+        # overwritten last-writer-wins.
+        with report_lock(work, exclusive=True):
             current = load_manifest(work)
             verify_and_assemble(work, current)
             if manifest_generation(current) != generation:
                 raise StageError(
                     "staged report changed while the document was being generated; retry build to use the latest checkpoints"
+                )
+            if output_fingerprint(output) != initial_output:
+                raise StageError(
+                    "output changed while the document was being generated; retry build"
                 )
             os.replace(temporary, output)
     finally:

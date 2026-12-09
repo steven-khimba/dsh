@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { describeUpgradeTarget, removeConfigOnExit, resolveUpgradeEnvironment } from './d1-upgrade.mjs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { configuration } from './config.mjs';
@@ -171,9 +172,11 @@ function firstRow(results, label) {
 }
 
 export async function websitePageSiteScopeUpgrade(argv = process.argv.slice(2)) {
-  const environment = argv.find(argument => !argument.startsWith('--')) ?? 'production';
+  const environment = resolveUpgradeEnvironment(argv);
   const apply = argv.includes('--apply');
   const { settings, path } = await configuration(environment);
+  describeUpgradeTarget(environment, settings);
+  removeConfigOnExit(path);
   const common = ['--remote', '--config', path];
   const execute = sql => wrangler(['d1', 'execute', settings.databaseName, ...common, '--json', '--command', sql]);
   const metadataResult = execute(schemaMetadataQuery);

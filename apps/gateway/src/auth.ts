@@ -5,12 +5,12 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { AppBindings, Env, Principal } from './types.js';
-import { boundedBody, boundedJson, hash, now, randomToken, seal, unbase64url, unseal, requireSameOrigin } from './security.js';
+import { boundedJson, hash, now, randomToken, seal, unbase64url, unseal, requireSameOrigin, token43Schema } from './security.js';
 import { audit, privateWorkspace } from './db.js';
 import { loginConfig, loginConfigured, verifyLoginToken, type LoginIdentity } from './oidc.js';
 import { ServerTiming } from './server-timing.js';
-import { loginRateLimited } from './login-rate-limit.js';
-import { issueNativeSession, nativeLoginEnabled, nativeOrganisationEnabled } from './native-sessions.js';
+import { loginRateLimitedForRequest } from './login-rate-limit.js';
+import { issueAuditedNativeSession, nativeLoginEnabled, nativeOrganisationEnabled } from './native-sessions.js';
 import {
   appleLinkGoogleCookie, appleLinkGooglePurpose, completeAppleLinkGoogle, nativeApple,
   type AppleLinkGoogleState,
@@ -45,8 +45,8 @@ const nativeFlowCookie = (env: Env) => `${env.ENVIRONMENT === 'local' ? '' : '__
 const loginPurpose = 'login:google';
 const nativeLoginPurpose = 'login:native:google';
 const nativeExchangePurpose = 'login:native:exchange';
-const invitationToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const nativeStateToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const invitationToken = token43Schema;
+const nativeStateToken = token43Schema;
 const pkceVerifier = z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/);
 const accountIdentifier = '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}';
 const accountRecordPage = new RegExp(`^(?:(?:properties|catalogue|legacy-properties)/(${accountIdentifier})/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history)|/marketing/(?:sources|facts|campaign|video)|/instructions/${accountIdentifier}(?:/(?:overview|work|documents|marketing|activity|details|assets|campaign|history))?)?|people/(${accountIdentifier})/${accountIdentifier})$`, 'u');
@@ -215,7 +215,7 @@ auth.get('/native/google', async c => {
   const appChallenge = nativeStateToken.parse(c.req.query('code_challenge'));
   const invite = c.req.query('invite');
   const clientKey = c.req.header('cf-connecting-ip');
-  if (clientKey && loginRateLimited(`native-login:${clientKey}`)) {
+  if (await loginRateLimitedForRequest(clientKey, c.env, 'native-login')) {
     throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
   }
   const config = loginConfig(c.env);
@@ -240,9 +240,10 @@ auth.get('/login', async c => {
   // Cloudflare always sets this in production; without it (local/tests) there
   // is no trustworthy client key to throttle on.
   const clientKey = c.req.header('cf-connecting-ip');
-  if (clientKey && loginRateLimited(`login:${clientKey}`)) throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
-  const provider = z.enum(['google', 'microsoft']).optional().parse(c.req.query('provider'));
-  if (provider === 'microsoft') throw new HTTPException(501, { message: 'Microsoft sign-in is coming soon.' });
+  if (await loginRateLimitedForRequest(clientKey, c.env, 'login')) throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
+  // Microsoft web sign-in is not offered (the account UI reports it as
+  // unavailable); Microsoft *connections* remain supported after Google sign-in.
+  z.enum(['google']).optional().parse(c.req.query('provider'));
   if (!loginConfigured(c.env)) throw new HTTPException(503, { message: 'Google sign-in is unavailable.' });
   const invite = c.req.query('invite');
   const config = loginConfig(c.env);
@@ -293,7 +294,6 @@ auth.get('/callback/google', async c => {
         : row.purpose === accountFreshGooglePurpose
           ? await unseal<AccountFreshGoogleState>(row.payload, accountFreshGooglePurpose, c.env.TOKEN_ENCRYPTION_KEYS)
         : await unseal<LoginState>(row.payload, loginPurpose, c.env.TOKEN_ENCRYPTION_KEYS);
-    if ('link' in stored) throw new HTTPException(400, { message: 'Start a new Google sign-in to continue.' });
     if (row.purpose === accountFreshGooglePurpose) {
       accountFreshState = stored as AccountFreshGoogleState;
       if (accountFreshState.browserHash !== await hash(getCookie(c, accountFreshGoogleCookie(c.env)) ?? '')) {
@@ -341,7 +341,7 @@ auth.get('/callback/google', async c => {
       grant_type: 'authorization_code', code, code_verifier: stored.verifier, redirect_uri: config.redirectUri }), redirect: 'manual', signal: AbortSignal.timeout(20000) });
     if (!response.ok) throw new HTTPException(502, { message: 'Sign-in could not be completed. Please start again.' });
     stage = 'token_response';
-    const token = z.object({ id_token: z.string().min(1).max(32768) }).parse(JSON.parse(new TextDecoder().decode(await boundedBody(response, 262144))));
+    const token = z.object({ id_token: z.string().min(1).max(32768) }).parse(await boundedJson(response, 262144));
     stage = 'verify_identity';
     const identity = await verifyLoginToken(c.env, token.id_token, stored.nonce);
     if (accountFreshState) {
@@ -457,6 +457,9 @@ auth.get('/callback/google', async c => {
 });
 
 auth.post('/native/token', async c => {
+  if (await loginRateLimitedForRequest(c.req.header('cf-connecting-ip'), c.env, 'native-token')) {
+    throw new HTTPException(429, { message: 'Too many sign-in attempts. Try again shortly.' });
+  }
   if (!loginConfigured(c.env) || !nativeLoginEnabled(c.env)) {
     throw new HTTPException(503, { message: 'Native sign-in is unavailable.' });
   }
@@ -474,25 +477,20 @@ auth.post('/native/token', async c => {
     WHERE state_hash=? AND purpose=? AND expires_at>? AND payload=? RETURNING state_hash`)
     .bind(codeHash, nativeExchangePurpose, now(), row.payload).first();
   if (!consumed) throw new HTTPException(400, { message: 'The native sign-in exchange expired. Start again.' });
-  const credentials = await issueNativeSession(c.env, exchange.userId);
-  const selected = await c.env.DB.prepare(`SELECT organisation_id FROM sessions
-    WHERE token_kind='ios' AND user_id=? AND device_id=?`).bind(exchange.userId, credentials.deviceId)
-    .first<{ organisation_id: string | null }>();
-  try {
-    await audit(c.env, 'login', 'success', { userId: exchange.userId, organisationId: selected?.organisation_id ?? null });
-  } catch (error) {
-    await c.env.DB.prepare(`DELETE FROM sessions WHERE token_kind='ios' AND user_id=? AND device_id=?`)
-      .bind(exchange.userId, credentials.deviceId).run();
-    throw error;
-  }
+  const credentials = await issueAuditedNativeSession(c.env, exchange.userId);
   return c.json(credentials);
 });
 auth.post('/logout', authenticated, async c => {
   const p = c.get('principal');
   await c.env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(p.sessionHash).run();
+  await c.env.DB.prepare("DELETE FROM oauth_states WHERE purpose='oidc:access' AND session_hash=?").bind(p.sessionHash).run();
   deleteCookie(c, sessionCookie(c.env), cookieOptions(c.env));
   const spaces = await c.env.DB.prepare('SELECT id FROM workspaces WHERE user_id=? AND deleted_at IS NULL').bind(p.userId).all<{ id: string }>();
-  await Promise.all(spaces.results.map(s => c.env.WORKSPACES.getByName(s.id).revokeBrowserSessions()));
+  const revocations = await Promise.allSettled(spaces.results.map(s => c.env.WORKSPACES.getByName(s.id).revokeBrowserSessions()));
+  const failedRevocations = revocations.filter(result => result.status === 'rejected').length;
+  if (failedRevocations) {
+    console.error(JSON.stringify({ event: 'logout_workspace_revocation_pending', failures: failedRevocations }));
+  }
   return c.json({ ok: true, url: c.env.APP_ORIGIN });
 });
 auth.route('/website-editor', websiteEditorAuthorization);

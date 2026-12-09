@@ -102,7 +102,10 @@ actor AuthenticationClient: AccessTokenProviding {
 
     let generation = lifecycleGeneration
     let api = api
-    let task = Task {
+    let store = store
+    // Persist inside the shared task so every deduped caller awaits the same
+    // saved session, and fence against sign-out before anything is stored.
+    let task = Task { [self] in
       let response: NativeTokenResponse = try await api.post(
         path: "/auth/native/refresh",
         body: NativeRefreshRequest(
@@ -112,13 +115,14 @@ actor AuthenticationClient: AccessTokenProviding {
         authentication: .none,
         organisationId: nil
       )
+      guard self.lifecycleGeneration == generation else { throw AuthenticationError.superseded }
+      try store.save(response.session)
       return response.session
     }
     refreshTask = task
     do {
       let refreshed = try await task.value
       guard lifecycleGeneration == generation else { throw AuthenticationError.superseded }
-      try store.save(refreshed)
       refreshTask = nil
       return refreshed
     } catch {

@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { normaliseEircodeInput } from './eircode-format.js';
-import { submitThroughPromptBridge } from './native-prompt.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import { hasTerminalVoiceWorkEvent, reserveVoiceWork, voiceWorkIdentity, type ReservedVoiceWork } from './live-voice-work-job.js';
 
@@ -122,26 +121,6 @@ export function valuationPrompt(intake: VoiceValuationIntake): string {
   ].join('\n');
 }
 
-export function valuationIntakeCore(intake: VoiceValuationIntake): string {
-  return JSON.stringify([intake.subject, intake.purpose, intake.inspectionScope]
-    .map(value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ')));
-}
-
-export class UnconfirmedVoiceValuationLaunch extends Error {}
-
-async function submitValuationPrompt(send: () => Promise<Response>): Promise<void> {
-  // The prompt bridge reconciles retries with the original durable request ID.
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const response = await send().catch(() => undefined);
-    await response?.body?.cancel();
-    if (response?.ok) return;
-    // Keep diagnostics free of intake text, response bodies and credentials.
-    console.warn('live_voice_valuation_launch', { phase: 'prompt_admission', attempt: attempt + 1, status: response?.status ?? null });
-    if (response && response.status < 500) break;
-  }
-  throw new UnconfirmedVoiceValuationLaunch('The valuation prompt could not be confirmed');
-}
-
 export async function reserveVoiceValuation(
   owner: Pick<VoiceValuationOwner, 'store' | 'workspaceId'>,
   voiceId: string,
@@ -155,28 +134,6 @@ export async function reserveVoiceValuation(
     prompt: valuationPrompt(intake),
     title: `Draft valuation · ${intake.subject}`.slice(0, 160),
   });
-}
-
-export async function submitReservedVoiceValuation(
-  owner: Pick<VoiceValuationOwner, 'owner' | 'workspaceId' | 'authorised' | 'forwardPrompt'>,
-  reservation: ReservedVoiceWork,
-): Promise<void> {
-  if (reservation.kind !== 'valuation') throw new Error('Voice work is not a valuation');
-  if (!await owner.authorised()) throw new Error('The valuation workspace is unavailable');
-  await submitValuationPrompt(() => submitThroughPromptBridge(owner.owner, {
-    requestId: reservation.requestId,
-    conversationId: reservation.conversationId,
-    mode: 'queue',
-    text: reservation.prompt,
-    expectedWorkspaceId: owner.workspaceId,
-  }, owner.authorised, owner.forwardPrompt));
-}
-
-/** Use ordinary saved conversations and prompt receipts, independent of voice cancellation. */
-export async function launchVoiceValuation(owner: VoiceValuationOwner, voiceId: string, intake: VoiceValuationIntake): Promise<VoiceValuationJob> {
-  const reservation = await reserveVoiceValuation(owner, voiceId, JSON.stringify(intake), intake);
-  await submitReservedVoiceValuation(owner, reservation);
-  return { conversationId: reservation.conversationId, status: 'queued' };
 }
 
 const exactPresentation = z.object({

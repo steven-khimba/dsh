@@ -12,6 +12,6 @@ export function StatusNotice({ children, error = false, className }: {
   return <p className={className ?? 'error-panel'} role={error ? 'alert' : 'status'}>{children}</p>;
 }
 
-export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'The request could not be completed. Please try again.';
+export function errorMessage(error: unknown, fallback = 'The request could not be completed. Please try again.'): string {
+  return error instanceof Error ? error.message : fallback;
 }

@@ -1,8 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
-import { gateway } from './client.js';
+import { boundedJson, gateway, type GatewayJson } from './client.js';
 
-type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+type JsonValue = GatewayJson;
 type CalendarMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 
 interface CalendarRequestOptions {
@@ -20,15 +20,15 @@ export async function mockCalendarRequest(path: string, options: CalendarRequest
     redirect: 'manual',
     signal: AbortSignal.any([options.signal, AbortSignal.timeout(30_000)]),
   });
-  const raw = await response.text();
-  let value: JsonValue;
-  try { value = raw ? JSON.parse(raw) as JsonValue : {}; }
-  catch { throw new Error('The mock calendar returned an unreadable response.'); }
+  const value = await boundedJson(response, { unreadableMessage: 'The mock calendar returned an unreadable response.' }) as JsonValue;
   if (!response.ok) {
     const envelope = typeof value === 'object' && value !== null && !Array.isArray(value) ? value : {};
     const nested = typeof envelope.error === 'object' && envelope.error !== null && !Array.isArray(envelope.error) ? envelope.error : {};
     const message = typeof nested.message === 'string' ? nested.message
-      : typeof envelope.error === 'string' ? envelope.error : `Mock calendar request failed (${response.status}).`;
+      : typeof envelope.error === 'string' ? envelope.error
+        : envelope.error && typeof envelope.error === 'object' && typeof (envelope.error as { message?: unknown }).message === 'string'
+          ? (envelope.error as { message: string }).message
+          : `Mock calendar request failed (${response.status}).`;
     throw new Error(message.slice(0, 800));
   }
   return value;

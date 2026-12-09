@@ -29,7 +29,7 @@ export interface PropertyResultShareRequest {
   ownerId: string;
   classification: 'generated_report' | 'correspondence' | 'property_media';
   mediaKind?: 'photo' | 'floor_plan' | 'map' | 'other';
-  confirmedExactPreview: true;
+  previewTicket: string;
   confirmedUnverifiedOrigin?: true;
 }
 
@@ -71,6 +71,7 @@ export function propertyResultShareRequest(
   ownerId: string,
   classification: PropertyResultShareRequest['classification'],
   mediaKind: PropertyResultShareRequest['mediaKind'],
+  previewTicket: string,
   verifiedPresentation = false,
 ): PropertyResultShareRequest {
   return {
@@ -79,7 +80,7 @@ export function propertyResultShareRequest(
     ownerId,
     classification,
     ...(classification === 'property_media' ? { mediaKind: mediaKind ?? 'other' } : {}),
-    confirmedExactPreview: true,
+    previewTicket,
     ...(verifiedPresentation ? {} : { confirmedUnverifiedOrigin: true as const }),
   };
 }

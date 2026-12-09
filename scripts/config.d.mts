@@ -19,6 +19,8 @@ export interface DeploymentSettings {
   websiteEditorPaused: boolean;
   microsoftClientId: string;
   appOrigin: string;
+  cloudflareAccountId: string;
+  databaseId: string;
   databaseName: string;
   liveVoiceOrganisations?: string[];
   liveVoiceSavedWork?: boolean;

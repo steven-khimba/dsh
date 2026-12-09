@@ -52,7 +52,7 @@ export async function bootstrap(argv = process.argv.slice(2), dependencies = {})
     const digest = createHash('sha256').update(token).digest('base64url');
     const organisation = randomUUID();
     const invitation = randomUUID();
-    const time = Math.floor(Date.now() / 1000);
+    const time = Math.floor(Date.now() / 1000); // epoch seconds; scripts have no shared now() (gateway security.ts owns the canonical helper)
     /** @param {string} value */
     const quote = value => `'${value.replaceAll("'", "''")}'`;
     const sql = `INSERT INTO organisations(id,name,created_at) VALUES(${quote(organisation)},${quote(values.name)},${time});\nINSERT INTO invitations(id,organisation_id,email,role,token_hash,created_by,expires_at) VALUES(${quote(invitation)},${quote(organisation)},${quote(values.email.toLowerCase())},'owner',${quote(digest)},'deployment-bootstrap',${time + 604800});\n`;

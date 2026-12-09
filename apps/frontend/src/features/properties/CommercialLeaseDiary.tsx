@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import {
   encodeSignedReport, registerObject, registerRecord, registerRecords, registerText, type PropertyRegisterClient, type RegisterRecord,
 } from "../../adapters/property-register-client.js";
-import { formText, Status } from "./internal.js";
+import { formText, Status, eurFormatter } from "./internal.js";
 import { humanise } from "./model.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
@@ -10,7 +10,7 @@ type Props = { readonly tenancy: RegisterRecord; readonly operation: PropertyReg
 type Row = ReturnType<typeof registerObject>;
 const prefix = "managed_tenancy.commercial_diary.";
 const declaration = "I verified the date the tenant or their representative received the Revenue stamp certificate for this lease.";
-const eur = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const eur = eurFormatter;
 
 export function CommercialLeaseDiary(props: Props) {
   const [open, setOpen] = useState(false);

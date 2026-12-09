@@ -28,7 +28,7 @@ import { modelConfigured } from './model.js';
 import { registerEstateDraftMaterial } from './estate-draft-material.js';
 import { registerEstateVoice } from './estate-voice.js';
 import { estateWorkflow, estateWorkflowFilters, estateWorkflowMatches, estateWorkflowRows, type EstateWorkflowRow } from './estate-workflow.js';
-import { boundedBody, boundedJson, decodeURIComponentHeader, hash, integerLimit, now, safeFilename, sha256Hex, privateFileResponse } from './security.js';
+import { boundedBody, boundedJson, decodeURIComponentHeader, hash, integerLimit, now, safeFilename, sha256Hex, privateFileResponse, verifyBlob } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 import {
   abortSocialVideoAdmission, allowedContentTypes, assertCampaignPropertyCurrent,
@@ -772,7 +772,7 @@ estateAgents.get('/social-video/music/:id/sample',async c=>{
   if(!object)throw new HTTPException(503,{message:'The music track could not be restored'});
   if(typeof object.size==='number'&&object.size!==track.bytes){await object.body.cancel();throw new HTTPException(503,{message:'The music track failed integrity validation'});}
   const bytes=await boundedBody(new Response(object.body),track.bytes);
-  if(bytes.length!==track.bytes||await sha256Hex(bytes)!==track.sha256)throw new HTTPException(503,{message:'The music track failed integrity validation'});
+  if(!await verifyBlob(bytes,track.bytes,track.sha256))throw new HTTPException(503,{message:'The music track failed integrity validation'});
   return privateFileResponse(new Response(bytes).body!,{filename:`${track.id}.mp3`,content_type:'audio/mpeg',bytes:track.bytes} as Pick<AssetRow,'filename'|'content_type'|'bytes'>,'inline');
 });
 estateAgents.post('/properties/:id/social-videos',async c=>{

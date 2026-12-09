@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import {
   encodeSignedReport, registerObject, registerRecord, registerRecords, registerText, type PropertyRegisterClient, type RegisterRecord,
 } from "../../adapters/property-register-client.js";
-import { errorMessage, formText, Status } from "./internal.js";
+import { errorMessage, formText, Status, eurFormatter } from "./internal.js";
 import { humanise } from "./model.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
@@ -11,7 +11,7 @@ type Row = ReturnType<typeof registerObject>;
 type Change = "lease_variation" | "renewal" | "occupant" | "ownership_shares";
 const prefix = "managed_tenancy.effective_changes.";
 const declaration = "I verified the effective date and recorded terms against the signed evidence for this tenancy.";
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 
 function hundredths(value: string) {
   if (!/^\d{1,12}(?:\.\d{1,2})?$/u.test(value)) throw new Error("Enter a number with up to two decimal places.");

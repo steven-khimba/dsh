@@ -3,8 +3,8 @@ import { Container } from '@cloudflare/containers';
 import { z } from 'zod';
 import { deletedChatDraftResponse, savePrivateDraft, type PrivateDraftInput } from './drafts.js';
 import type { Env, WorkspaceRecord } from './types.js';
-import { WorkspaceStore, type PropertyResultReference, type PropertySessionBinding, type PropertySessionBindingInput } from './workspace-store.js';
-import { boundedBody, integerLimit, now, randomToken, hash } from './security.js';
+import { WorkspaceStore, type PropertyResultReference } from './workspace-store.js';
+import { integerLimit, now, randomToken, hash, boundedJson } from './security.js';
 import { nextScheduleWakeAt, reconcileWorkspaceScheduleWake, todayScheduleItems } from './workspace-schedule.js';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
 import { nativePromptNamespace, nativeWorkspaceAccessActive, nativeWorkspaceAuthorised } from './native-prompt.js';
@@ -60,7 +60,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
   protected maintenanceOperations = 0;
   private readonly chatDraftWrites = new Map<string, Promise<void>>();
 
-  abstract listArtifacts(): Omit<ArtifactHead, 'key'>[];
+  abstract listArtifacts(): Promise<Omit<ArtifactHead, 'key'>[]>;
   abstract purgeDeleted(): Promise<void>;
   protected abstract ensureTodoReceiptMaintenance(): Promise<void>;
   protected abstract invalidateTodoRuns(): void;
@@ -232,7 +232,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
   }
   async traceStatus(id: string) {
     await this.record();
-    if (!this.store.session(id)) return Response.json({ error: 'Session not found' }, { status: 404 });
+    if (!this.store.session(id)) return Response.json({ error: { code: 'not_found', message: 'Session not found' } }, { status: 404 });
     const archive = await this.traces();
     const status = await archive.status(id, this.store.session(id)!.eventCount);
     const pendingEventBytes = status.archivedThrough === undefined ? 0 : this.ctx.storage.sql.exec<{ bytes: number }>('SELECT COALESCE(SUM(LENGTH(CAST(event AS BLOB))),0) AS bytes FROM office_events WHERE session_id=? AND seq>=?', id, status.archivedThrough).toArray()[0]!.bytes;
@@ -250,7 +250,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
         || status.attachmentsThrough !== this.store.session(id)!.eventCount) throw new Error('Archive pending');
       const stream = await archive.exportSession(id);
       return new Response(stream, { headers: { 'content-type': 'application/gzip', 'content-disposition': 'attachment; filename="session.jsonl.gz"', 'cache-control': 'private, no-store' } });
-    } catch { return Response.json({ error: 'Archive is pending or unavailable' }, { status: 409 }); }
+    } catch { return Response.json({ error: { code: 'conflict', message: 'Archive is pending or unavailable' } }, { status: 409 }); }
   }
   protected async record(): Promise<WorkspaceRecord> {
     const id = await this.ctx.storage.get<string>('workspaceId');
@@ -484,97 +484,6 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     await this.ctx.storage.delete('epoch');
     await this.ctx.storage.delete('initialising');
   }
-  hasSession(sessionId: string): boolean { return this.store.session(sessionId) !== null; }
-  async valuationDraftSession(valuationId: string, subjectKey: string): Promise<string | null> {
-    await this.record();
-    const key = `valuation-draft:${z.uuid().parse(valuationId)}`;
-    const draft = await this.ctx.storage.get<{ sessionId: string; subjectKey: string }>(key);
-    return draft?.subjectKey === subjectKey && this.hasSession(draft.sessionId) ? draft.sessionId : null;
-  }
-  async canStartValuationEnquiry(sessionId: string): Promise<boolean> {
-    await this.record();
-    return this.hasSession(sessionId) && (Boolean(await this.ctx.storage.get(`valuation-draft-session:${sessionId}`))
-      || this.store.hasValuationCommand(sessionId));
-  }
-  async startValuationEnquiryHandoff(sessionId: string): Promise<string | null> {
-    if (!await this.canStartValuationEnquiry(sessionId)) return null;
-    const token = crypto.randomUUID();
-    return this.ctx.storage.transaction(async tx => {
-      if (this.deleting || !this.hasSession(sessionId)) return null;
-      const key = 'valuation-enquiry-handoffs';
-      const current = await tx.get<Array<{ token: string; sessionId: string; expiresAt: number }>>(key) ?? [];
-      const timestamp = Date.now();
-      const pending = current.filter(value => value.expiresAt > timestamp).slice(-7);
-      await tx.put(key, [...pending, { token, sessionId, expiresAt: timestamp + 10 * 60 * 1000 }]);
-      return token;
-    });
-  }
-  async valuationEnquiryHandoff(token: string): Promise<{ valuationId: string | null; propertyId: string | null } | null> {
-    await this.record();
-    const handoffs = await this.ctx.storage.get<Array<{ token: string; sessionId: string; expiresAt: number }>>('valuation-enquiry-handoffs');
-    const handoff = handoffs?.find(value => value.token === token && value.expiresAt > Date.now());
-    if (!handoff || !this.hasSession(handoff.sessionId)) return null;
-    return {
-      valuationId: await this.ctx.storage.get<string>(`valuation-draft-session:${handoff.sessionId}`) ?? null,
-      propertyId: this.store.sessionBinding(handoff.sessionId)?.propertyId ?? null,
-    };
-  }
-  async bindValuationDraftSession(valuationId: string, subjectKey: string, sessionId: string,
-    property?: PropertySessionBindingInput): Promise<string | null> {
-    await this.record();
-    const key = `valuation-draft:${z.uuid().parse(valuationId)}`;
-    const reverseKey = `valuation-draft-session:${sessionId}`;
-    if (this.bindingSessions.has(sessionId)) return null;
-    this.bindingSessions.add(sessionId);
-    try {
-      return await this.ctx.storage.transaction(async tx => {
-        if (this.deleting) return null;
-        const previous = await tx.get<{ sessionId: string; subjectKey: string }>(key);
-        if (previous?.subjectKey === subjectKey && this.hasSession(previous.sessionId)) return previous.sessionId;
-        const active = await tx.get<{ sessionId: string }>('run');
-        if (await tx.get(reverseKey) || this.store.sessionBinding(sessionId)
-          || !this.store.isFreshValuationDraftSession(sessionId, active?.sessionId)) return null;
-        if (property) this.store.bindPropertySession(property, active?.sessionId);
-        await tx.put(key, { sessionId, subjectKey });
-        await tx.put(reverseKey, valuationId);
-        if (previous) await tx.delete(`valuation-draft-session:${previous.sessionId}`);
-        return sessionId;
-      });
-    } finally {
-      this.bindingSessions.delete(sessionId);
-    }
-  }
-  async propertySessionContext(sessionId: string): Promise<PropertySessionBinding | null> {
-    await this.record();
-    return this.store.sessionBinding(sessionId);
-  }
-  async activePropertySessionContext(claimedSessionId: string): Promise<PropertySessionBinding | null> {
-    await this.record();
-    const sessionId = z.string().min(1).max(256).parse(claimedSessionId);
-    return this.ctx.storage.transaction(async tx => {
-      const active = await tx.get<{ sessionId: string }>('run');
-      if (!active) throw new Error('There is no active workspace task');
-      return this.store.activeSessionBinding(active.sessionId, sessionId);
-    });
-  }
-  async listPropertySessions(propertyId: string, instructionId?: string) {
-    await this.record();
-    return this.store.listPropertySessions(propertyId, instructionId);
-  }
-  async bindPropertySession(input: PropertySessionBindingInput): Promise<PropertySessionBinding> {
-    await this.record();
-    const sessionId = z.string().min(1).max(256).parse(input?.sessionId);
-    if (this.bindingSessions.has(sessionId)) throw new Error('This conversation is already being linked');
-    this.bindingSessions.add(sessionId);
-    try {
-      return await this.ctx.storage.transaction(async tx => {
-        const active = await tx.get<{ sessionId: string }>('run');
-        return this.store.bindPropertySession(input, active?.sessionId);
-      });
-    } finally {
-      this.bindingSessions.delete(sessionId);
-    }
-  }
   async propertyResults(sessionId: string): Promise<Array<Omit<PropertyResultReference, 'artifactId'>>> {
     await this.record();
     return this.store.propertyResults(sessionId).filter(reference => this.ctx.storage.sql.exec(
@@ -689,7 +598,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       'x-office-private-file-version': String(version),
     } });
   }
-  async status() { return { runtime: (await this.getState()).status, run: await this.ctx.storage.get('run') ?? null, artifacts: this.listArtifacts(), conversations: this.store.listSessions(), limits: { maxFileBytes: integerLimit(this.env.MAX_FILE_BYTES, 52428800, 52428800), maxStorageBytes: integerLimit(this.env.MAX_STORAGE_BYTES, 1073741824, 1073741824) } }; }
+  async status() { await this.record(); return { runtime: (await this.getState()).status, run: await this.ctx.storage.get('run') ?? null, artifacts: await this.listArtifacts(), conversations: this.store.listSessions(), limits: { maxFileBytes: integerLimit(this.env.MAX_FILE_BYTES, 52428800, 52428800), maxStorageBytes: integerLimit(this.env.MAX_STORAGE_BYTES, 1073741824, 1073741824) } }; }
   async todayWork() {
     await this.record();
     return this.ctx.storage.sql.exec<{ id: string; title: string | null; updatedAt: number; presented: number | null }>(`
@@ -876,7 +785,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     try {
       if (!await sessionLive()) return new Response('Session expired', { status: 401 });
       if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
-      await this.record();
+      const workspace = await this.record();
       if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
       await this.launch();
       if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
@@ -884,7 +793,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is stopping', { status: 409 });
       if (request.method === 'POST' && new URL(request.url).pathname === '/api/session/prompt') {
         let parsed: unknown;
-        try { parsed = JSON.parse(new TextDecoder().decode(await boundedBody(request.clone(), 72 * 1024 * 1024))) as unknown; }
+        try { parsed = await boundedJson(request.clone(), 72 * 1024 * 1024) as unknown; }
         catch { return new Response('Invalid prompt request', { status: 400 }); }
         const prompt = z.object({ payload: z.object({ args: z.object({ request: z.object({ sessionId: z.string().min(1).max(256), requestId: z.string().min(1).max(256) }).loose() }).loose() }).loose() }).loose().safeParse(parsed);
         if (!prompt.success) return new Response('Invalid prompt request', { status: 400 });
@@ -913,6 +822,9 @@ export abstract class WorkspaceRuntime extends Container<Env> {
         if (!accepted) return new Response('Prompt authority could not be bound', { status: 409 });
       }
       const response = await this.containerFetch(request, 8080);
+      const requestPath = new URL(request.url).pathname;
+      const emailProxyResponse = requestPath.startsWith('/api/dsh-email/') || requestPath.startsWith('/api/email/');
+      const stampedHeaders = () => { const headers = new Headers(response.headers); if (emailProxyResponse) headers.set('x-office-organisation', workspace.organisation_id); return headers; };
       if (!await sessionLive()) {
         if (response.webSocket) { response.webSocket.accept(); response.webSocket.close(1008, 'Session expired'); }
         else await response.body?.cancel();
@@ -951,17 +863,17 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       const timer = setInterval(() => { void sessionLive().then(live => { if (!live) finish(); }).catch(finish); }, 30000);
       const stream = new ReadableStream<Uint8Array>({ start(c) { controller = c; }, pull: async c => { try { const next = await reader.read(); if (next.done) finish(); else if (!closed) c.enqueue(next.value); } catch { finish(); } }, cancel: finish });
       this.browserStreams.add(finish);
-        return new Response(stream, { status: response.status, headers: response.headers });
+        return new Response(stream, { status: response.status, headers: stampedHeaders() });
       }
       if (response.body) {
         const reader = byteStream(response.body).getReader();
         let settled = false;
-        const settle = () => {
-          if (settled) return;
-          settled = true;
-          this.releaseProxyRequest();
-        };
+        let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+        const settle = () => { if (settled) return; settled = true; clearInterval(streamTimer); this.releaseProxyRequest(); };
+        const expireStream = () => { settle(); void reader.cancel().catch(() => undefined); try { streamController?.error(new Error('Session expired')); } catch { /* may already be closed */ } };
+        const streamTimer = setInterval(() => { void sessionLive().then(live => { if (!live) expireStream(); }).catch(expireStream); }, 30000);
         const stream = new ReadableStream<Uint8Array>({
+          start(controller) { streamController = controller; },
           pull: async controller => {
             try {
               const next = await reader.read();
@@ -974,9 +886,9 @@ export abstract class WorkspaceRuntime extends Container<Env> {
           cancel: async reason => { settle(); await reader.cancel(reason); },
         });
         bodyOwnsRequest = true;
-        return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
+        return new Response(stream, { status: response.status, statusText: response.statusText, headers: stampedHeaders() });
       }
-      return response;
+      return emailProxyResponse ? new Response(response.body, { status: response.status, statusText: response.statusText, headers: stampedHeaders() }) : response;
     } finally {
       if (!bodyOwnsRequest) this.releaseProxyRequest();
     }

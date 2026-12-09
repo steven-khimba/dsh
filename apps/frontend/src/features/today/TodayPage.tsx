@@ -245,5 +245,3 @@ export function TodayPage(props: FeatureProps) {
     </div>
   </div>;
 }
-
-export function ScheduleSummary(props: FeatureProps) { return <Section {...props} id="schedule" compact={false} />; }

@@ -1,3 +1,4 @@
+import { asRecord as record, isString as string } from '../shared/unknown.js';
 export type EmailUid = number | string;
 export interface EmailAddress { readonly name?: string; readonly address?: string }
 export interface EmailAccount { readonly name: string; readonly user: string; readonly api: boolean; readonly incoming: 'imap' | 'pop3' | 'agentmail'; readonly trashSupported: boolean }
@@ -132,9 +133,6 @@ export interface EmailClient {
   dispose(): void;
 }
 
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-const string = (value: unknown): value is string => typeof value === 'string';
 const address = (value: unknown): value is EmailAddress => {
   const item = record(value);
   return item !== undefined && (item['name'] === undefined || string(item['name'])) && (item['address'] === undefined || string(item['address']));
@@ -257,7 +255,7 @@ function isRichNode(value: unknown, budget: { count: number }, depth = 0): value
   if (node['children'] !== undefined && (!Array.isArray(node['children']) || !node['children'].every(child => isRichNode(child, budget, depth + 1)))) return false;
   if (node['href'] !== undefined && (!string(node['href']) || !safeHref(node['href']))) return false;
   if (node['image'] !== undefined && (!Number.isInteger(node['image']) || Number(node['image']) < 0 || Number(node['image']) >= 40)) return false;
-  if (node['span'] !== undefined && (!Number.isInteger(node['span']) || Number(node['span']) < 2 || Number(node['span']) > 20)) return false;
+  if (node['span'] !== undefined && (!Number.isInteger(node['span']) || Number(node['span']) < 1 || Number(node['span']) > 20)) return false;
   return node['style'] === undefined || safeRichStyle(node['style']);
 }
 function isRichBody(value: unknown): value is EmailRichBody {
@@ -328,7 +326,12 @@ export function createEmailClient(options: { readonly organisationId: string; re
     for (const controller of active) controller.abort('email-context-changed');
     active.clear();
   };
-  const action = async (route: 'mailbox' | 'drafts', body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> => {
+  // The email endpoints are proxied by the gateway with the organisation and
+  // workspace headers validated server-side; their responses do not echo an
+  // organisation header, so OfficeClient's strict response validation cannot
+  // be used here. Raw fetch stays, with the same generation fencing plus
+  // echoed-header validation whenever the gateway does send one.
+  const send = async (path: string, init: RequestInit, signal?: AbortSignal, includeWorkspace = true): Promise<Response> => {
     if (disposed) throw new EmailClientError('The email client has been closed.', 0, 'client_closed');
     const requestGeneration = generation;
     const controller = new AbortController();
@@ -336,46 +339,42 @@ export function createEmailClient(options: { readonly organisationId: string; re
     if (signal?.aborted) relay(); else signal?.addEventListener('abort', relay, { once: true });
     active.add(controller);
     try {
-      const response = await fetchImpl(`/api/dsh-email/${route}`, {
-        method: 'POST', credentials: 'same-origin', signal: controller.signal,
-        headers: { 'content-type': 'application/json', 'x-office-organisation': organisationId, 'x-office-workspace-id': workspaceId, [route === 'mailbox' ? 'x-dsh-email-mailbox' : 'x-dsh-email-draft']: '1' },
-        body: JSON.stringify(body),
-      });
-      const result = record(await response.json().catch(() => ({})));
-      if (!response.ok || result?.['ok'] !== true) {
-        const error = record(result?.['error']);
-        throw new EmailClientError(string(error?.['message']) ? error['message'] : 'Email action failed.', response.status, string(error?.['code']) ? error['code'] : undefined);
-      }
+      const headers = new Headers(init.headers);
+      headers.set('x-office-organisation', organisationId);
+      if (includeWorkspace) headers.set('x-office-workspace-id', workspaceId);
+      const response = await fetchImpl(path, { ...init, credentials: 'same-origin', signal: controller.signal, headers });
       if (generation !== requestGeneration) throw new EmailClientError('The organisation changed while email was loading.', 409, 'organisation_changed');
-      return result['value'];
-    } finally {
-      active.delete(controller);
-      signal?.removeEventListener('abort', relay);
-    }
-  };
-  const binary = async (path: string, headers: HeadersInit, body: BodyInit, signal?: AbortSignal): Promise<Response> => {
-    if (disposed) throw new EmailClientError('The email client has been closed.', 0, 'client_closed');
-    const requestGeneration = generation;
-    const controller = new AbortController();
-    const relay = () => { controller.abort(signal?.reason); };
-    if (signal?.aborted) relay(); else signal?.addEventListener('abort', relay, { once: true });
-    active.add(controller);
-    try {
-      const requestHeaders = new Headers(headers);
-      requestHeaders.set('x-office-organisation', organisationId);
-      requestHeaders.set('x-office-workspace-id', workspaceId);
-      const response = await fetchImpl(path, { method: 'POST', credentials: 'same-origin', signal: controller.signal, headers: requestHeaders, body });
-      if (!response.ok) {
-        const result = record(await response.clone().json().catch(() => ({})));
-        const error = record(result?.['error']);
-        throw new EmailClientError(string(error?.['message']) ? error['message'] : 'Email attachment action failed.', response.status, string(error?.['code']) ? error['code'] : undefined);
+      const echoedOrganisation = response.headers.get('x-office-organisation');
+      if (echoedOrganisation !== null && echoedOrganisation !== organisationId) {
+        throw new EmailClientError('The organisation changed while email was loading.', 409, 'organisation_changed');
       }
-      if (generation !== requestGeneration) throw new EmailClientError('The organisation changed while email was loading.', 409, 'organisation_changed');
       return response;
     } finally {
       active.delete(controller);
       signal?.removeEventListener('abort', relay);
     }
+  };
+  const action = async (route: 'mailbox' | 'drafts', body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> => {
+    const response = await send(`/api/dsh-email/${route}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', [route === 'mailbox' ? 'x-dsh-email-mailbox' : 'x-dsh-email-draft']: '1' },
+      body: JSON.stringify(body),
+    }, signal);
+    const result = record(await response.json().catch(() => ({})));
+    if (!response.ok || result?.['ok'] !== true) {
+      const error = record(result?.['error']);
+      throw new EmailClientError(string(error?.['message']) ? error['message'] : 'Email action failed.', response.status, string(error?.['code']) ? error['code'] : undefined);
+    }
+    return result['value'];
+  };
+  const binary = async (path: string, headers: HeadersInit, body: BodyInit, signal?: AbortSignal): Promise<Response> => {
+    const response = await send(path, { method: 'POST', headers, body }, signal);
+    if (!response.ok) {
+      const result = record(await response.clone().json().catch(() => ({})));
+      const error = record(result?.['error']);
+      throw new EmailClientError(string(error?.['message']) ? error['message'] : 'Email attachment action failed.', response.status, string(error?.['code']) ? error['code'] : undefined);
+    }
+    return response;
   };
   const checked = async <T>(promise: Promise<unknown>, guard: (value: unknown) => value is T): Promise<T> => {
     const value = await promise;
@@ -383,31 +382,19 @@ export function createEmailClient(options: { readonly organisationId: string; re
     return value;
   };
   const proposeReply = async (input: EmailReplySource, signal?: AbortSignal): Promise<string> => {
-    if (disposed) throw new EmailClientError('The email client has been closed.', 0, 'client_closed');
-    const requestGeneration = generation;
-    const controller = new AbortController();
-    const relay = () => { controller.abort(signal?.reason); };
-    if (signal?.aborted) relay(); else signal?.addEventListener('abort', relay, { once: true });
-    active.add(controller);
-    try {
-      const response = await fetchImpl('/api/email/ai-reply', {
-        method: 'POST', credentials: 'same-origin', signal: controller.signal,
-        headers: { 'content-type': 'application/json', 'x-office-organisation': organisationId },
-        body: JSON.stringify(input),
-      });
-      const result = record(await response.json().catch(() => ({})));
-      if (!response.ok) {
-        throw new EmailClientError(string(result?.['error']) ? result['error'] : 'AI reply drafting failed.', response.status, 'ai_reply_failed');
-      }
-      if (generation !== requestGeneration) throw new EmailClientError('The organisation changed while email was loading.', 409, 'organisation_changed');
-      if (!string(result?.['text']) || !result['text'].trim()) {
-        throw new EmailClientError('The email service returned an invalid AI draft.', 502, 'invalid_response');
-      }
-      return result['text'];
-    } finally {
-      active.delete(controller);
-      signal?.removeEventListener('abort', relay);
+    const response = await send('/api/email/ai-reply', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    }, signal, false);
+    const result = record(await response.json().catch(() => ({})));
+    if (!response.ok) {
+      throw new EmailClientError(string(result?.['error']) ? result['error'] : 'AI reply drafting failed.', response.status, 'ai_reply_failed');
     }
+    if (!string(result?.['text']) || !result['text'].trim()) {
+      throw new EmailClientError('The email service returned an invalid AI draft.', 502, 'invalid_response');
+    }
+    return result['text'];
   };
   return {
     accounts: signal => checked(action('mailbox', { action: 'accounts' }, signal), isAccounts),

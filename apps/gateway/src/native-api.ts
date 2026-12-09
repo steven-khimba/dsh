@@ -20,14 +20,14 @@ import {
   refreshNativeSession, selectNativeOrganisation,
 } from './native-sessions.js';
 import { nativeWorkspace } from './native-workspace.js';
-import { boundedJson, now } from './security.js';
+import { boundedJson, now, bearerToken43Pattern } from './security.js';
 import { setUserTheme } from './theme.js';
 import { today } from './today.js';
 import { nativeTodo } from './todo.js';
 import type { AppBindings, Env, NativePrincipal } from './types.js';
 
 const organisationHeader = 'X-Office-Organisation';
-const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/iu;
+const bearer = bearerToken43Pattern;
 const uuid = z.uuid().transform(value => value.toLowerCase());
 
 export const nativeAuthenticated: MiddlewareHandler<AppBindings> = async (c, next) => {

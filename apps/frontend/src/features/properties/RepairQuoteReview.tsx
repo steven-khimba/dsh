@@ -3,7 +3,7 @@ import {
   downloadSignedReport, encodeSignedReport, registerObject, registerRecord, registerRecords, registerText,
   type PropertyRegisterClient, type RegisterRecord,
 } from "../../adapters/property-register-client.js";
-import { errorMessage, formText, Status } from "./internal.js";
+import { cents as parseCents, errorMessage, formText, Status, eurFormatter } from "./internal.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 type Props = { readonly repair: RegisterRecord; readonly tenancyRevision: number; readonly operation: PropertyRegisterClient };
@@ -16,13 +16,12 @@ const purposeBySource = {
   repair_contractor_quote: "contractor_quote", repair_landlord_authorisation: "landlord_authorisation",
   repair_contractor_invoice: "contractor_invoice",
 } as const;
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 const displayAmount = (value: unknown) => typeof value === "number" ? euro.format(value / 100) : "—";
 
 function price(value: string) {
-  if (!/^\d{1,12}(?:\.\d{1,2})?$/u.test(value)) throw new Error("Enter an amount in euro and cents.");
-  const [whole = "", fragment = ""] = value.split(".");
-  return Number(whole) * 100 + Number(fragment.padEnd(2, "0"));
+  try { return parseCents(value); }
+  catch { throw new Error("Enter an amount in euro and cents."); }
 }
 
 function evidenceReference(document: Row) {

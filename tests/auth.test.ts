@@ -331,11 +331,11 @@ describe('Reagent Google sign-in',()=>{
     const f=await fixture();expect((await f.finish(await f.start(),{email:'alice@example.com'})).response.status).toBe(403);
     expect(f.db.raw.prepare('SELECT COUNT(*) AS n FROM users').get()?.n).toBe(2);
   });
-  it('keeps Microsoft as a stub and removes the legacy sign-in endpoints', async () => {
+  it('does not offer Microsoft web sign-in and removes the legacy sign-in endpoints', async () => {
     const f = await fixture();
     const request = (path: string) => app.fetch(new Request(`${f.env.APP_ORIGIN}${path}`), f.env);
     expect(await (await request('/api/me')).json()).toMatchObject({ loginProviders: { google: true, microsoft: false } });
-    expect((await request('/auth/login?provider=microsoft')).status).toBe(501);
+    expect((await request('/auth/login?provider=microsoft')).status).toBe(400);
     expect((await request('/auth/login?provider=auth0')).status).toBe(400);
     expect((await request('/auth/callback')).status).toBe(404);
     expect(f.db.raw.prepare('SELECT state_hash FROM oauth_states').all()).toEqual([]);

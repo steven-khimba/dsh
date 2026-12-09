@@ -1,11 +1,11 @@
 import { useCallback, useMemo, useState } from "react";
 import { encodeSignedReport, registerObject, registerRecords, registerText, type PropertyRegisterClient, type RegisterRecord } from "../../adapters/property-register-client.js";
-import { formText, Status } from "./internal.js";
+import { formText, Status, eurFormatter } from "./internal.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 type Row = ReturnType<typeof registerObject>;
 type Props = { readonly operation: PropertyRegisterClient; readonly tenancy: RegisterRecord };
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 const amount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) ? euro.format(value / 100) : "Unavailable";
 const evidenceInput = (proof: Row) => ({ source: "reviewed landlord tax evidence", sourceRef: proof["filename"],
   digest: proof["digest"], verified: true, documentId: proof["documentId"], documentVersion: proof["documentVersion"] });

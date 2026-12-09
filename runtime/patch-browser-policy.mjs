@@ -1,3 +1,4 @@
+import { harnessVersion } from './upstream-version.mjs';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { browserPolicySource } from './browser-policy.mjs';
@@ -98,7 +99,7 @@ export function patchGatewaySource(source) {
   const refreshed = refreshInstalledPolicy(source, 'gateway', 'dsh-api-gateway');
   if (refreshed !== undefined) return refreshed;
   if (digest(source) !== EXPECTED.gateway) {
-    throw new Error('dsh-api-gateway changed from pinned 0.2.3-alpha.4; review the browser product policy before building.');
+    throw new Error(`dsh-api-gateway changed from pinned ${harnessVersion}; review the browser product policy before building.`);
   }
   let next = replaceOnce(source, 'import WebSocket, { WebSocketServer } from "ws";\n',
     `import WebSocket, { WebSocketServer } from "ws";\n${MARKER}\n${POLICY_SOURCE}\n`, 'api-gateway policy prelude');
@@ -124,7 +125,7 @@ export function patchConnectionSource(source) {
   const refreshed = refreshInstalledPolicy(source, 'connection', 'dsh-client-connection');
   if (refreshed !== undefined) return refreshed;
   if (digest(source) !== EXPECTED.connection) {
-    throw new Error('dsh-client-connection changed from pinned 0.2.3-alpha.4; review the browser product policy before building.');
+    throw new Error(`dsh-client-connection changed from pinned ${harnessVersion}; review the browser product policy before building.`);
   }
   let next = replaceOnce(source, 'import { createScope } from "@deepseek-ai/dsh-scope";\n',
     `import { createScope } from "@deepseek-ai/dsh-scope";\n${MARKER}\n${POLICY_SOURCE}\n`, 'client-connection policy prelude');
@@ -144,7 +145,7 @@ export function patchAuthenticationSource(source) {
   const refreshed = refreshInstalledPolicy(source, 'authentication', 'dsh-host-authentication-token');
   if (refreshed !== undefined) return refreshed;
   if (digest(source) !== EXPECTED.authentication) {
-    throw new Error('dsh-host-authentication-token changed from pinned 0.2.3-alpha.4; review the browser product policy before building.');
+    throw new Error(`dsh-host-authentication-token changed from pinned ${harnessVersion}; review the browser product policy before building.`);
   }
   let next = replaceOnce(source, 'import { Context } from "@deepseek-ai/cordis";\n',
     `import { Context } from "@deepseek-ai/cordis";\n${MARKER}\n${POLICY_SOURCE}\n`, 'authentication-token policy prelude');

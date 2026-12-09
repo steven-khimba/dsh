@@ -1,4 +1,6 @@
+import { sha256Hex } from '../shared/crypto.js';
 import type { TodoSource } from './todo-client.js';
+import { asRecord as record } from '../shared/unknown.js';
 
 // The owner retains receipts for 30 days. Stop two days earlier so modest
 // client-clock rollback cannot carry a retry beyond the authoritative TTL.
@@ -14,11 +16,16 @@ export interface TodoCreateIdentity {
   readonly workspaceId: string;
 }
 export interface TodoCreatePayload { readonly title: string; readonly sources?: readonly TodoSource[] }
+/**
+ * Persisted receipt carries only a SHA-256 digest of the payload, the request
+ * identity and timestamps. Titles and sources stay in memory in the creating
+ * surface; v1 receipts that stored the payload fail closed to review.
+ */
 export interface TodoCreateReceipt {
-  readonly version: 1;
+  readonly version: 2;
   readonly identity: TodoCreateIdentity;
   readonly requestId: string;
-  readonly payload: TodoCreatePayload;
+  readonly payloadDigest: string;
   readonly firstSentAt: number;
   readonly observedAt: number;
   readonly expired?: true;
@@ -44,8 +51,6 @@ export class TodoCreateRecoveryError extends Error {
   }
 }
 
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
 function validIdentity(value: unknown): TodoCreateIdentity | undefined {
   const item = record(value);
@@ -75,24 +80,28 @@ function validPayload(value: unknown): TodoCreatePayload | undefined {
   return { title: item['title'], sources: sources as TodoSource[] };
 }
 
+const payloadDigestPattern = /^[a-f0-9]{64}$/u;
+
 function validReceipt(value: unknown): TodoCreateReceipt | undefined {
   const item = record(value);
   const identity = validIdentity(item?.['identity']);
-  const payload = validPayload(item?.['payload']);
-  if (!item || item['version'] !== 1 || !identity || !payload
+  if (!item || item['version'] !== 2 || !identity
     || typeof item['requestId'] !== 'string' || !uuid.test(item['requestId'])
+    || typeof item['payloadDigest'] !== 'string' || !payloadDigestPattern.test(item['payloadDigest'])
     || typeof item['firstSentAt'] !== 'number' || !Number.isFinite(item['firstSentAt']) || item['firstSentAt'] < 0
     || typeof item['observedAt'] !== 'number' || !Number.isFinite(item['observedAt']) || item['observedAt'] < item['firstSentAt']
     || item['expired'] !== undefined && item['expired'] !== true
     || item['leaseUntil'] !== undefined && (typeof item['leaseUntil'] !== 'number' || !Number.isFinite(item['leaseUntil']) || item['leaseUntil'] < item['firstSentAt'])
     || item['leaseId'] !== undefined && (typeof item['leaseId'] !== 'string' || !uuid.test(item['leaseId']))
     || (item['leaseUntil'] === undefined) !== (item['leaseId'] === undefined)) return undefined;
-  return { version: 1, identity, requestId: item['requestId'], payload, firstSentAt: item['firstSentAt'], observedAt: item['observedAt'], ...(item['expired'] === true ? { expired: true as const } : {}), ...(typeof item['leaseUntil'] === 'number' && typeof item['leaseId'] === 'string' ? { leaseUntil: item['leaseUntil'], leaseId: item['leaseId'] } : {}) };
+  return { version: 2, identity, requestId: item['requestId'], payloadDigest: item['payloadDigest'], firstSentAt: item['firstSentAt'], observedAt: item['observedAt'], ...(item['expired'] === true ? { expired: true as const } : {}), ...(typeof item['leaseUntil'] === 'number' && typeof item['leaseId'] === 'string' ? { leaseUntil: item['leaseUntil'], leaseId: item['leaseId'] } : {}) };
 }
+
+const payloadDigestOf = (payload: TodoCreatePayload): Promise<string> => sha256Hex(JSON.stringify(payload));
 
 const sameIdentity = (left: TodoCreateIdentity, right: TodoCreateIdentity) =>
   left.userId === right.userId && left.organisationId === right.organisationId && left.workspaceId === right.workspaceId;
-const samePayload = (left: TodoCreatePayload, right: TodoCreatePayload) => JSON.stringify(left) === JSON.stringify(right);
+const samePayloadDigest = (left: string, right: string) => left === right;
 const storageKey = (identity: TodoCreateIdentity) =>
   `${prefix}${encodeURIComponent(identity.userId)}.${encodeURIComponent(identity.organisationId)}.${encodeURIComponent(identity.workspaceId)}`;
 const storageFailure = (action: 'read' | 'save' | 'clear', cause: unknown) =>
@@ -151,16 +160,17 @@ export function createTodoCreateRecovery(identity: TodoCreateIdentity, options: 
 
   return {
     inspect,
-    reserve(payload: TodoCreatePayload, expectedRequestId: string | null): TodoCreateReceipt {
+    async reserve(payload: TodoCreatePayload, expectedRequestId: string | null): Promise<TodoCreateReceipt> {
       const checked = validPayload(payload);
       if (!checked) throw new Error('The to-do create payload is invalid.');
+      const digest = await payloadDigestOf(checked);
       const current = inspect();
       if (current.state === 'review') throw new TodoCreateRecoveryError('review', 'An earlier to-do request needs review before another request can be sent.', current);
       if (current.state === 'retryable') {
         if (expectedRequestId === null || current.receipt.requestId !== expectedRequestId) {
           throw new TodoCreateRecoveryError('review', 'This to-do request changed in another view. Check your to-dos before sending anything else.', current);
         }
-        if (!samePayload(current.receipt.payload, checked)) throw new TodoCreateRecoveryError('different_payload', 'An earlier to-do may already have been saved. Review or discard that exact request before starting another.', current);
+        if (!samePayloadDigest(current.receipt.payloadDigest, digest)) throw new TodoCreateRecoveryError('different_payload', 'An earlier to-do may already have been saved. Review or discard that exact request before starting another.', current);
         return current.receipt;
       }
       if (expectedRequestId !== null) {
@@ -168,7 +178,7 @@ export function createTodoCreateRecovery(identity: TodoCreateIdentity, options: 
       }
       const timestamp = now();
       if (!Number.isFinite(timestamp) || timestamp < 0) throw new TodoCreateRecoveryError('review', 'The browser clock cannot safely start this request.', { state: 'review', reason: 'clock' });
-      const receipt: TodoCreateReceipt = { version: 1, identity: { ...identity }, requestId: randomUUID(), payload: checked, firstSentAt: timestamp, observedAt: timestamp };
+      const receipt: TodoCreateReceipt = { version: 2, identity: { ...identity }, requestId: randomUUID(), payloadDigest: digest, firstSentAt: timestamp, observedAt: timestamp };
       if (!uuid.test(receipt.requestId)) throw new Error('The browser could not create a valid request identifier.');
       write(receipt);
       return receipt;

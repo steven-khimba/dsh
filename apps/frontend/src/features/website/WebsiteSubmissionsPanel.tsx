@@ -12,7 +12,9 @@ import {
   type WebsiteIntakeStatus,
 } from "../../adapters/website-intake-client.js";
 import type { FeatureProps } from "../../contracts/application.js";
+import { formatDisplayDateTime } from "../../shared/date-time.js";
 import { errorMessage, StatusNotice } from "../../shared/Status.js";
+import { downloadBlob } from "../../shared/download.js";
 import { encodeEntityRouteSegment } from "../../contracts/entity-route.js";
 import { registerRecordHash } from "../../contracts/property-register-route.js";
 import "./website-enquiries.css";
@@ -41,7 +43,7 @@ const statusLabels: Readonly<Record<WebsiteIntakeStatus, string>> = {
 };
 
 function receivedAt(value: string): string {
-  return new Intl.DateTimeFormat("en-IE", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  return formatDisplayDateTime(value);
 }
 
 function contactName(item: WebsiteIntakeItem): string {
@@ -51,12 +53,7 @@ function contactName(item: WebsiteIntakeItem): string {
 function downloadPrivacyFile(file: { readonly filename: string; readonly contentType: string; readonly contentBase64: string }) {
   const binary = atob(file.contentBase64);
   const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  const url = URL.createObjectURL(new Blob([bytes], { type: file.contentType }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = file.filename;
-  link.click();
-  URL.revokeObjectURL(url);
+  downloadBlob(file.filename, new Blob([bytes], { type: file.contentType }));
 }
 
 function WebsiteSubmissionPrivacy({ client, item, onChanged }: {

@@ -1,7 +1,7 @@
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import type { Env } from './types.js';
-import { boundedBody, hash } from './security.js';
+import { hash, boundedJson } from './security.js';
 
 export const valuationIdSchema = z.uuid();
 
@@ -58,7 +58,7 @@ export async function readValuationDraftContext(
   }
   let body: unknown;
   try {
-    body = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(response, 128 * 1024)));
+    body = await boundedJson(response, 128 * 1024);
   } catch {
     signal?.throwIfAborted();
     throw new HTTPException(502, { message: 'CRM returned an unreadable valuation case.' });

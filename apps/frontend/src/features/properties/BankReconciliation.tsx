@@ -1,12 +1,12 @@
 import { useCallback, useState, type Dispatch, type SetStateAction } from "react";
 import { downloadRegisterFile, encodeSignedReport, registerObject, registerRecords, registerText, type PropertyRegisterClient } from "../../adapters/property-register-client.js";
-import { formText, Status } from "./internal.js";
+import { formText, Status, eurFormatter } from "./internal.js";
 import { RegisterEvidenceDocumentPages, useRegisterEvidenceDocuments } from "./register-evidence-documents.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 type Row = ReturnType<typeof registerObject>;
 type TimingItem = { readonly id: string; readonly description: string; readonly amountCents: number; readonly evidence: readonly Row[] };
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 
 function amount(value: unknown): string {
   return typeof value === "number" && Number.isSafeInteger(value) ? euro.format(value / 100) : "Unavailable";

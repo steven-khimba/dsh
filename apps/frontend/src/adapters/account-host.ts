@@ -29,6 +29,14 @@ export function accountHost() {
   const redirect = (value: string, replace = false) => {
     const url = new URL(value, location.origin);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('The workspace returned an invalid destination.');
+    // Launch/logout destinations are server-generated for this deployment:
+    // the account origin itself, or (in dedicated-subdomain routing) a
+    // w-<workspace> host's single-use entry path. Anything else is refused.
+    const sameOrigin = url.origin === location.origin;
+    const workspaceEntry = /^w-[a-z0-9-]+(?=\.)/iu.test(url.host)
+      && (url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname.endsWith('.localhost')))
+      && url.pathname === '/__office/enter';
+    if (!sameOrigin && !workspaceEntry) throw new Error('The workspace returned an invalid destination.');
     if (embedded && window.top) window.top.location.href = url.href;
     else if (replace) location.replace(url.href);
     else location.assign(url.href);

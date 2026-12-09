@@ -182,7 +182,7 @@ export function PartyEditor({ client, kind, record, linkedParties, onSave, onCan
     if (kind !== 'person') return;
     const controller = new AbortController();
     client.staff(controller.signal).then(setStaff).catch((error: unknown) => { if (!controller.signal.aborted) setFailure(errorMessage(error)); });
-    if (record) client.consentDocuments(record.id, controller.signal).then(setDocuments).catch(() => undefined);
+    if (record) client.consentDocuments(record.id, controller.signal).then(documents => { if (!controller.signal.aborted) setDocuments(documents); }).catch(() => undefined);
     return () => { controller.abort(); };
   }, [client, kind, record]);
   const submit = async () => { setBusy(true); setFailure(undefined); try { const saved = kind === 'person' ? { ...(data as PersonData), externalSourceIds: serialiseExternalSourceRows(external) } : data; await onSave(saved); } catch (error) { setFailure(errorMessage(error)); } finally { setBusy(false); } };

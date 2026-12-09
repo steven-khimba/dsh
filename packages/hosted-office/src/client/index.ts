@@ -100,6 +100,27 @@ const EMPTY_ACCOUNT_SESSION_LIST: ReturnType<ClientContext['sessions']['list']['
 const subscribeEmptyAccountSessions = (_listener: () => void): (() => void) => () => undefined;
 const getEmptyAccountSessions = (): typeof EMPTY_ACCOUNT_SESSION_LIST => EMPTY_ACCOUNT_SESSION_LIST;
 
+const CONTEXT_RELOAD_STORAGE_KEY = 'dsh-office-context-reload-at';
+const CONTEXT_RELOAD_WINDOW_MS = 60_000;
+
+/**
+ * Reload at most once per window: a persistent server-side context mismatch
+ * (401/403/409 on every refresh) must not loop reloads indefinitely. When
+ * the guard trips, the existing page stays put and the failure is logged
+ * instead of reloading.
+ */
+function reloadContextOnce(): void {
+  try {
+    const last = Number(sessionStorage.getItem(CONTEXT_RELOAD_STORAGE_KEY) ?? 0);
+    if (Number.isFinite(last) && Date.now() - last < CONTEXT_RELOAD_WINDOW_MS) {
+      console.warn('[hosted-office] Office context still mismatched; not reloading again.');
+      return;
+    }
+    sessionStorage.setItem(CONTEXT_RELOAD_STORAGE_KEY, String(Date.now()));
+  } catch { /* storage unavailable: fall through to a single reload attempt */ }
+  location.reload();
+}
+
 function canAccessPeople(context: OfficeContext | null): boolean {
   return context?.crmPeopleEnabled === true || context?.crmScope === 'full';
 }
@@ -544,7 +565,7 @@ moduleWindow.__ModuleLoader__.load({
                 signal: request.signal,
               });
               if (!response.ok) {
-                if ([401, 403, 409].includes(response.status)) location.reload();
+                if ([401, 403, 409].includes(response.status)) reloadContextOnce();
                 return;
               }
               const value = await response.json() as Partial<OfficeContext>;
@@ -553,7 +574,7 @@ moduleWindow.__ModuleLoader__.load({
               if (officeContext && (officeContext.workspaceId !== value.workspaceId
                 || officeContext.userId !== value.userId
                 || officeContext.organisationId !== value.organisationId)) {
-                location.reload();
+                reloadContextOnce();
                 return;
               }
               publishContext(value as OfficeContext);

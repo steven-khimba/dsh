@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { registerObject, registerRecords, registerText, type PropertyRegisterClient, type RegisterRecord } from "../../adapters/property-register-client.js";
+import { sha256Hex } from "../../shared/crypto.js";
 import { formText, Status } from "./internal.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
@@ -50,7 +51,7 @@ function TenantInvitations({ tenancy, operation }: Props) {
       draft.current = identity;
       mutation.run("tenant_portal.invite", async () => ({
         tenancyId: tenancy.id, tenancyRevision: tenancy.revision, tenantPartyId, siteId, recipientEmail, invitationId: identity.invitationId,
-        invitationDigest: hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity.token)))),
+        invitationDigest: await sha256Hex(identity.token),
       }), () => {
         draft.current = null;
         setIssued({ siteId, invitationId: identity.invitationId, code: `${identity.invitationId}.${identity.token}` });

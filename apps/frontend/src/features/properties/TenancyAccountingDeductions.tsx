@@ -1,13 +1,13 @@
 import { useCallback, useState, type SubmitEvent } from "react";
 import { encodeSignedReport, registerObject, registerRecords, registerText,
   type PropertyRegisterClient, type RegisterRecord } from "../../adapters/property-register-client.js";
-import { Status, formText } from "./internal.js";
+import { Status, formText, eurFormatter } from "./internal.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 import { dublinDateTimeIso } from "./viewing-workflow.js";
 
 const statementReview = "I verified that this exact statement was furnished to the mandate clients after the recorded service, and that its fixed fee, net amount, VAT and gross amount match the signed mandate.";
 const transferReview = "I verified that this exact evidence records an external client-to-office transfer for the furnished fee statement; this CRM action does not move or post money.";
-const eur = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const eur = eurFormatter;
 const amountFor = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) ? eur.format(value / 100) : "unavailable";
 
 function exactPdf(data: FormData): Promise<{ filename: string; contentBase64: string }> {

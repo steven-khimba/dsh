@@ -785,8 +785,15 @@ export function createAccountPanel(runtime: AccountPanelRuntime) {
           });
           if (!binding.ok) throw new Error('That private chat is no longer available.');
           const value = await binding.json().catch(() => null) as Partial<PropertySessionBinding> | null;
+          // Same revision/boundary verification as the link and start flows:
+          // the resumed binding must match the listed chat exactly.
           if (value?.sessionId !== chat.sessionId || value.propertyId !== assistantRequest.propertyId
-            || assistantRequest.instructionId && value.instructionId !== assistantRequest.instructionId) {
+            || value.instructionId !== chat.instructionId
+            || assistantRequest.instructionId && value.instructionId !== assistantRequest.instructionId
+            || !Number.isSafeInteger(value.propertyRevision) || value.propertyRevision !== chat.propertyRevision
+            || value.instructionRevision !== chat.instructionRevision
+            || value.bindingMode !== chat.bindingMode
+            || !Number.isSafeInteger(value.boundEventSeq) || value.boundEventSeq !== chat.boundEventSeq) {
             throw new Error('That private chat no longer belongs to this property context.');
           }
           await ctx.sessions.refresh();

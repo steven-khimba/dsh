@@ -1,3 +1,4 @@
+import { sha256Hex } from '../shared/crypto.js';
 import type { TodoSource, TodoTask } from './todo-client.js';
 import { OfficeRequestError } from './office-client.js';
 
@@ -71,8 +72,7 @@ export function todoConversationPrompt(task: TodoTask, sources: readonly TodoSou
 }
 
 export async function todoPromptFingerprint(prompt: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(prompt));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  return sha256Hex(prompt);
 }
 
 export function clearTodoLaunchReceipts(userId: string): void {

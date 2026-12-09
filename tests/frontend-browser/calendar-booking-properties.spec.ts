@@ -212,8 +212,7 @@ test("creates a proposed open viewing and schedules it only after real calendar 
   ]);
   expect(connectionStatusRequests).toBe(1);
   await expect(composer.getByText("Calendar proposal temporarily unavailable.")).toBeVisible();
-  await page.waitForTimeout(250);
-  expect(proposalRequests).toBe(1);
+  await expect.poll(() => proposalRequests).toBe(1);
   await composer.getByRole("button", { name: "Try calendar booking again" }).click();
   await expect.poll(() => proposalInput).toMatchObject({
     action: "create",

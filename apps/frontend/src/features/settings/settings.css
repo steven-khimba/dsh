@@ -59,11 +59,6 @@ label.settings-button:has(> input:disabled) { cursor:not-allowed; opacity:.55 }
 .settings-details[open] summary::after { margin-bottom:0; transform:rotate(225deg) }
 .settings-details summary:hover { color:var(--blue) }
 .settings-details>p { font-size:.875rem }
-.settings-setup { min-width:0 }
-.settings-setup summary { min-height:44px; display:list-item; align-content:center; cursor:pointer }
-.settings-setup ol { margin:4px 0 14px; padding-left:26px; line-height:1.5 }
-.settings-setup code { overflow-wrap:anywhere }
-.settings-callback-uri { display:block; width:100%; max-width:100%; margin-top:8px; padding:9px 10px; border:1px solid var(--line); border-radius:6px; background:var(--paper); color:var(--ink); line-height:1.4; overflow-wrap:anywhere; user-select:all }
 .settings-consent fieldset { display:grid; gap:8px; margin:18px 0 0; padding:0; border:0 }
 .settings-choice { min-height:56px; display:grid; grid-template-columns:22px 1fr; align-items:start; gap:10px; padding:10px; border:1px solid var(--line); border-radius:6px }
 .settings-choice input { width:18px; height:18px }
@@ -79,10 +74,8 @@ label.settings-button:has(> input:disabled) { cursor:not-allowed; opacity:.55 }
 .settings-fields label:first-child,.settings-fields .wide { grid-column:1/-1 }
 .settings-fields input { width:100%; min-width:0 }
 .settings-fields input[type=color] { padding:4px }
-.settings-logo-preview,.settings-logo-control { display:flex; align-items:center; flex-wrap:wrap; gap:12px }
-.settings-logo-preview img,.settings-logo-control img { max-width:min(100%,180px); max-height:72px; object-fit:contain }
-.settings-logo-preview>div { display:grid; gap:3px; min-width:0 }
-.settings-logo-preview>div p { max-width:360px; margin:0; font-size:.78rem }
+.settings-logo-control { display:flex; align-items:center; flex-wrap:wrap; gap:12px }
+.settings-logo-control img { max-width:min(100%,180px); max-height:72px; object-fit:contain }
 .settings-logo-control p { margin:0 }
 .settings-brochure-logo { display:grid; grid-template-columns:minmax(160px,.75fr) minmax(120px,1fr) auto; align-items:center; gap:14px; padding-top:16px; border-top:1px solid var(--line) }
 .settings-brochure-logo>div:first-child { display:grid; gap:4px }
@@ -153,8 +146,6 @@ label.settings-button:has(> input:disabled) { cursor:not-allowed; opacity:.55 }
   .settings-valuation-review .settings-member-list li { display:grid }
   .settings-toast { right:max(20px,env(safe-area-inset-right,0px)); bottom:max(86px,calc(12px + env(safe-area-inset-bottom,0px))); left:max(20px,env(safe-area-inset-left,0px)); max-width:none }
   .settings-audit-list dl>div { grid-template-columns:1fr; gap:3px }
-  .settings-logo-preview { align-items:flex-start }
-  .settings-logo-preview>div { flex:1 1 160px }
   .settings-brochure-logo { grid-template-columns:1fr; align-items:start }
   .settings-logo-actions { justify-content:flex-start }
   .settings-logo-actions .settings-button { width:100% }

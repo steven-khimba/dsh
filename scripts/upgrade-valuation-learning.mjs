@@ -1,4 +1,5 @@
-import { configuration, command } from './config.mjs';
+import { configuration } from './config.mjs';
+import { describeUpgradeTarget, removeConfigOnExit, resolveUpgradeEnvironment, upgradeWranglerText } from './d1-upgrade.mjs';
 import { verifyDatabaseSchema } from './database-schema.mjs';
 import { isDirectExecution } from './guard-filesystem.mjs';
 
@@ -23,15 +24,14 @@ export function missingValuationLearningColumns(rows) {
 }
 
 function wrangler(args) {
-  const result = /** @type {{ stdout: string | Buffer }} */ (command(
-    ['node_modules/wrangler/bin/wrangler.js', ...args], { encoding: 'utf8', stdio: 'pipe' },
-  ));
-  return JSON.parse(String(result.stdout));
+  return JSON.parse(String(upgradeWranglerText(args)));
 }
 
 export async function valuationLearningSchemaUpgrade(argv = process.argv.slice(2)) {
-  const environment = argv.find(argument => !argument.startsWith('--')) ?? 'production';
+  const environment = resolveUpgradeEnvironment(argv);
   const { settings, path } = await configuration(environment);
+  describeUpgradeTarget(environment, settings);
+  removeConfigOnExit(path);
   const common = ['--remote', '--config', path];
   const inspect = () => {
     const result = wrangler(['d1', 'execute', settings.databaseName, ...common, '--json', '--command',

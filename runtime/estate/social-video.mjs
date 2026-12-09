@@ -11,6 +11,7 @@ import {
   sha256Hex,
   validateRenderedVideo,
 } from './social-video-render.mjs';
+import { permanent } from './errors.mjs';
 
 /**
  * Social video generation pipeline. Sources stream from the gateway broker one
@@ -34,9 +35,6 @@ function narrationCacheKey(text, voiceId) {
   })));
 }
 
-/** @param {string} message @param {number} [status] */
-function permanent(message, status = 422) { return Object.assign(new Error(message), { status, permanent: true }); }
-
 /**
  * @typedef {object} SocialVideoBroker
  * @property {(id: string) => Promise<{bytes: Buffer, filename: string, contentType: string}>} source
@@ -57,6 +55,8 @@ function permanent(message, status = 422) { return Object.assign(new Error(messa
  * @returns {SocialVideoBroker} */
 export function createEstateBroker(signal) {
   const base = process.env.ESTATE_BROKER_URL ?? 'http://office.internal';
+  /** @param {number} [ms] */
+  const timed = (ms = 120_000) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
   /** @param {Response} response @param {string} fallback */
   async function failure(response, fallback) {
     const detail = await response.json().catch(() => ({}));
@@ -65,14 +65,14 @@ export function createEstateBroker(signal) {
   return {
     /** @param {string} assetId @returns {Promise<{bytes: Buffer, filename: string, contentType: string}>} */
     async source(assetId) {
-      const response = await fetch(`${base}/estate/source/${encodeURIComponent(assetId)}`, { signal });
+      const response = await fetch(`${base}/estate/source/${encodeURIComponent(assetId)}`, { signal: timed(), redirect: 'error' });
       if (!response.ok) throw await failure(response, 'A source photograph could not be downloaded.');
       const bytes = Buffer.from(await response.arrayBuffer());
       return { bytes, filename: String(response.headers.get('x-asset-filename') ?? assetId), contentType: String(response.headers.get('content-type') ?? 'application/octet-stream') };
     },
     /** @param {string} trackId @returns {Promise<Buffer>} */
     async music(trackId) {
-      const response = await fetch(`${base}/estate/music/${encodeURIComponent(trackId)}`, { signal });
+      const response = await fetch(`${base}/estate/music/${encodeURIComponent(trackId)}`, { signal: timed(), redirect: 'error' });
       if (!response.ok) throw await failure(response, 'The music track could not be downloaded.');
       return Buffer.from(await response.arrayBuffer());
     },
@@ -81,7 +81,7 @@ export function createEstateBroker(signal) {
      * @returns {Promise<{audio: Buffer, alignment: {characters: string[], starts: number[], ends: number[]}}>}
      */
     async narration(input) {
-      const response = await fetch(`${base}/estate/narration`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...input, modelId: narrationModel }), signal });
+      const response = await fetch(`${base}/estate/narration`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...input, modelId: narrationModel }), signal: timed(240_000), redirect: 'error' });
       if (!response.ok) throw await failure(response, 'Narration could not be synthesised.');
       const value = await response.json();
       const audio = Buffer.from(String(value.audioBase64 ?? ''), 'base64');
@@ -94,7 +94,7 @@ export function createEstateBroker(signal) {
     },
     /** @param {string} receiptId @returns {Promise<Buffer>} */
     async artifact(receiptId) {
-      const response = await fetch(`${base}/estate/artifact/${encodeURIComponent(receiptId)}`, { signal });
+      const response = await fetch(`${base}/estate/artifact/${encodeURIComponent(receiptId)}`, { signal: timed(), redirect: 'error' });
       if (!response.ok) throw await failure(response, 'A retained artefact could not be downloaded.');
       return Buffer.from(await response.arrayBuffer());
     },
@@ -105,7 +105,7 @@ export function createEstateBroker(signal) {
     async upload(output) {
       const digest = output.digest ?? sha256Hex(output.bytes);
       const response = await fetch(`${base}/estate/upload`, {
-        method: 'POST', signal,
+        method: 'POST', signal: timed(300_000), redirect: 'error',
         headers: {
           'content-type': output.contentType,
           'x-filename': output.filename, 'x-kind': output.kind, 'x-content-type': output.contentType,
@@ -119,7 +119,7 @@ export function createEstateBroker(signal) {
     /** @param {string} stage @param {number | null} [duration] */
     async progress(stage, duration = null) {
       try {
-        await fetch(`${base}/estate/progress`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ stage, duration }), signal });
+        await fetch(`${base}/estate/progress`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ stage, duration }), signal: timed(), redirect: 'error' });
       } catch (error) {
         if (signal.aborted) throw error;
         // Progress reporting must never fail a healthy render.
@@ -128,7 +128,7 @@ export function createEstateBroker(signal) {
     /** @param {{key: string, audioReceiptId: string, timing: string}} checkpoint */
     async checkpoint(checkpoint) {
       try {
-        await fetch(`${base}/estate/checkpoint`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(checkpoint), signal });
+        await fetch(`${base}/estate/checkpoint`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(checkpoint), signal: timed(), redirect: 'error' });
       } catch (error) {
         if (signal.aborted) throw error;
         // A lost checkpoint only costs a repeated synthesis on retry.
@@ -137,7 +137,7 @@ export function createEstateBroker(signal) {
     /** @returns {Promise<Array<{key: string, audioReceiptId: string, timing: string}>>} */
     async checkpoints() {
       try {
-        const response = await fetch(`${base}/estate/checkpoints`, { signal });
+        const response = await fetch(`${base}/estate/checkpoints`, { signal: timed(), redirect: 'error' });
         if (!response.ok) return [];
         return z.array(z.object({ key: z.string().length(64), audioReceiptId: z.string().min(8), timing: z.string().max(20000) }).strict()).max(50).parse(await response.json());
       } catch { return []; }
@@ -227,7 +227,9 @@ function confirmedFactsOf(payloadProperty) {
       if (annotated ? value.status === 'confirmed' : true) result[key] = annotated ? value.value : value;
     }
   }
-  for (const key of ['address', 'marketingType', 'price', 'priceQualifier', 'bedrooms', 'bathrooms']) {
+  const topLevelFields = ['address', 'marketingType'];
+  if (property.factsStatus === 'confirmed') topLevelFields.push('price', 'priceQualifier', 'bedrooms', 'bathrooms');
+  for (const key of topLevelFields) {
     if (key in property && property[key] !== null && property[key] !== undefined && !(key in result)) result[key] = property[key];
   }
   return result;

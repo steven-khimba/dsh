@@ -1,9 +1,9 @@
 import { useCallback, useState } from "react";
 import { downloadRegisterFile, registerObject, registerRecords, registerText, type PropertyRegisterClient } from "../../adapters/property-register-client.js";
-import { formText, Status } from "./internal.js";
+import { formText, Status, eurFormatter } from "./internal.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 type Row = ReturnType<typeof registerObject>;
 
 export function OpeningBalanceReview(props: { readonly operation: PropertyRegisterClient; readonly userId: string }) {

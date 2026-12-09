@@ -1,8 +1,8 @@
 import { Container } from '@cloudflare/containers';
 import { z } from 'zod';
 import type { Env } from './types.js';
-import { boundedBody, integerLimit, randomToken, sha256Hex } from './security.js';
-import { consumeModelRequest } from './db.js';
+import { boundedBody, canonicalJsonString, integerLimit, randomToken, sha256Hex, verifyBlob, boundedJson, decodeJsonBytes } from './security.js';
+import { consumeModelRequest, privateWorkspace } from './db.js';
 import { mergeProviderUsage, recordUserModelUsage, utcDay } from './model-usage.js';
 import { modelConnection } from './model.js';
 import { estateVoiceBroker } from './estate-voice.js';
@@ -46,7 +46,7 @@ const maximumProviderResponseBytes = 4 * 1024 * 1024;
 
 async function boundedProviderJson(response: Response): Promise<unknown> {
   const bytes = await boundedBody(response, maximumProviderResponseBytes);
-  return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
+  return decodeJsonBytes(bytes);
 }
 
 interface UploadReceipt { id: string; key: string; filename: string; kind: string; contentType: string; bytes: number; digest: string; epoch: string; verified: boolean }
@@ -103,13 +103,35 @@ export class EstateContainer extends Container<Env> {
     const previous = await this.ctx.storage.get<string>('jobId');
     if (previous && previous !== jobId) throw new Error('Job identity mismatch');
     await this.ctx.storage.put('jobId', jobId);
-    await this.activeJob(jobId);
+    const job = await this.activeJob(jobId);
     const epoch = randomToken(); await this.ctx.storage.put('epoch', epoch);
     await this.setOutboundByHost('office.internal', 'estate', { jobId, epoch });
-    await beforeDeadline(this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: { OFFICE_RUNTIME_MODE: 'estate', OFFICE_GATEWAY: 'http://office.internal' } } }), deadlineAt);
+    await beforeDeadline(this.startAndWaitForPorts({ ports: [8080], startOptions: { envVars: { OFFICE_RUNTIME_MODE: 'estate', OFFICE_GATEWAY: 'http://office.internal',
+      ...(this.env.ESTATE_BRIDGE_SECRET ? { ESTATE_BRIDGE_SECRET: this.env.ESTATE_BRIDGE_SECRET } : {}) } } }), deadlineAt);
     const remaining = deadlineAt - Date.now();
     if (remaining <= 0) throw new Error('CRM property rendering exceeded its durable alarm budget');
-    const response = await this.containerFetch('http://container/job', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(input as object), jobId }), signal: AbortSignal.timeout(remaining) }, 8080);
+    const jobInput = { ...(input as object) } as Record<string, unknown>;
+    const review = jobInput.professional_review as Record<string, unknown> | undefined;
+    const receipt = review?.confirmation_receipt as Record<string, unknown> | undefined;
+    if (review && typeof receipt?.receipt_id === 'string') {
+      // A final report needs a gateway-recorded confirmation bound to this
+      // exact review payload. Unverifiable receipts are stripped, which makes
+      // the renderer produce a draft instead of a final report.
+      const { confirmation_receipt: _stripped, ...reviewWithoutReceipt } = review;
+      const expectedDigest = await sha256Hex(new TextEncoder().encode(canonicalJsonString(reviewWithoutReceipt)));
+      let receiptValid: boolean;
+      try {
+        const workspace = await privateWorkspace(this.env, { organisationId: job.organisation_id, userId: job.actor_user_id });
+        const stub = this.env.WORKSPACES.getByName(workspace.id);
+        await stub.initialise(workspace.id);
+        const stored = await stub.valuationConfirmation(receipt.receipt_id);
+        receiptValid = Boolean(stored && stored.payloadDigest === expectedDigest
+          && stored.conversationId === receipt.conversation_id && stored.userId === job.actor_user_id);
+      } catch { receiptValid = false; }
+      if (!receiptValid) jobInput.professional_review = reviewWithoutReceipt;
+    }
+    const response = await this.containerFetch('http://container/job', { method: 'POST', headers: { 'content-type': 'application/json',
+      ...(this.env.ESTATE_BRIDGE_SECRET ? { 'x-dsh-estate-secret': this.env.ESTATE_BRIDGE_SECRET } : {}) }, body: JSON.stringify({ ...jobInput, jobId }), signal: AbortSignal.timeout(remaining) }, 8080);
     console.log(JSON.stringify({ event, jobId, status: response.status }));
     if (!response.ok) {
       const detail = await response.json().catch(() => ({})) as { error?: string; retryable?: boolean };
@@ -172,18 +194,22 @@ export class EstateContainer extends Container<Env> {
     }
     if (request.method !== 'POST' || new URL(request.url).pathname !== '/model') return new Response('Not permitted', { status: 403 });
     let raw: unknown;
-    try { raw = JSON.parse(new TextDecoder().decode(await boundedBody(request, 32 * 1024 * 1024))); }
-    catch { return Response.json({ error: 'The selected sources exceed the model processing limit or contain an invalid request' }, { status: 422 }); }
+    try { raw = await boundedJson(request, 32 * 1024 * 1024); }
+    catch { return Response.json({ error: { code: 'unprocessable', message: 'The selected sources exceed the model processing limit or contain an invalid request' } }, { status: 422 }); }
     const parsed = modelInput.safeParse(raw);
-    if (!parsed.success) return Response.json({ error: 'The selected sources exceed the model processing limit; select fewer source files' }, { status: 422 });
+    if (!parsed.success) return Response.json({ error: { code: 'unprocessable', message: 'The selected sources exceed the model processing limit; select fewer source files' } }, { status: 422 });
     const input = parsed.data;
     const providerRequest = new AbortController();
     this.providerRequests.add(providerRequest);
     try {
       if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
+      // Configuration must be proven before quota is consumed, otherwise a
+      // misconfigured deploy burns the agency's daily model allowance on retries.
+      if (input.kind === 'vision' && !this.env.OPENROUTER_API_KEY) return new Response('Visual analysis is not configured', { status: 503 });
+      if (input.kind !== 'vision' && !modelConnection(this.env)) return new Response('Copy model is not configured', { status: 503 });
       const quotaAvailable = await consumeModelRequest(this.env, job.organisation_id);
       if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
-      if (!quotaAvailable) return Response.json({ error: 'Your agency has reached its daily model request limit. Retry after midnight UTC.' }, { status: 422 });
+      if (!quotaAvailable) return Response.json({ error: { code: 'unprocessable', message: 'Your agency has reached its daily model request limit. Retry after midnight UTC.' } }, { status: 422 });
       const track = (promise: Promise<unknown>) => { if (typeof this.ctx.waitUntil === 'function') this.ctx.waitUntil(promise); };
       const usageDay = utcDay();
       track(recordUserModelUsage(this.env, {
@@ -208,7 +234,7 @@ export class EstateContainer extends Container<Env> {
       console.log(JSON.stringify({ event: 'estate_provider_status', jobId, status: response.status }));
       if (response.status >= 300 && response.status < 400) {
         await response.body?.cancel();
-        return Response.json({ error: 'The model provider returned an unexpected redirect' }, { status: 422 });
+        return Response.json({ error: { code: 'unprocessable', message: 'The model provider returned an unexpected redirect' } }, { status: 422 });
       }
       if (!response.ok) {
         const permanent = [400, 401, 402, 403, 404, 422].includes(response.status);
@@ -222,9 +248,9 @@ export class EstateContainer extends Container<Env> {
       if (tokens) track(recordUserModelUsage(this.env, {
         organisationId: job.organisation_id, userId: job.actor_user_id, day: usageDay, usage: tokens,
       }));
-      if (result.stop_reason === 'max_tokens' || result.choices?.[0]?.finish_reason === 'length') return Response.json({ error: 'Model output exceeded its budget; reduce the input or increase the configured budget' }, { status: 422 });
+      if (result.stop_reason === 'max_tokens' || result.choices?.[0]?.finish_reason === 'length') return Response.json({ error: { code: 'unprocessable', message: 'Model output exceeded its budget; reduce the input or increase the configured budget' } }, { status: 422 });
       const text = input.kind === 'vision' ? result.choices?.[0]?.message?.content : result.content?.filter(item => item.type === 'text').map(item => item.text ?? '').join('');
-      if (!text) return Response.json({ error: 'Model returned no usable content' }, { status: 502 });
+      if (!text) return Response.json({ error: { code: 'bad_gateway', message: 'Model returned no usable content' } }, { status: 502 });
       await this.activeJob(jobId);
       if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
       return Response.json({ text }, { headers: { 'cache-control': 'no-store' } });
@@ -247,7 +273,7 @@ export class EstateContainer extends Container<Env> {
     const row = await this.env.DB.prepare("SELECT status,attempts,target_id,snapshot_json FROM estate_jobs WHERE id=? AND organisation_id=? AND type='campaign_render'").bind(jobId, job.organisation_id).first<{ status: string; attempts: number; target_id: string; snapshot_json: string }>();
     if (!row || row.status !== 'running') return new Response('Job is not running', { status: 403 });
     const snapshot = brokerSnapshotSchema.safeParse(JSON.parse(row.snapshot_json));
-    if (!snapshot.success) return Response.json({ error: 'This job is not a social video generation.' }, { status: 403 });
+    if (!snapshot.success) return Response.json({ error: { code: 'forbidden', message: 'This job is not a social video generation.' } }, { status: 403 });
     const social = snapshot.data.socialVideo;
     const coordinator = this.env.ESTATE_JOBS.getByName(socialVideoCoordinatorName(job.organisation_id)) as unknown as {
       svReserveNarration(input: { organisationId: string; characters: number; limit: number }): Promise<{ ok: boolean; used: number }>;
@@ -266,7 +292,7 @@ export class EstateContainer extends Container<Env> {
       if (!object) return new Response('Source asset could not be restored', { status: 503 });
       if (typeof object.size === 'number' && object.size !== source.bytes) { await object.body.cancel(); return new Response('Source failed integrity validation', { status: 503 }); }
       const bytes = await boundedBody(new Response(object.body), socialVideoLimits.perImageBytes);
-      if (bytes.length !== source.bytes || await sha256Hex(bytes) !== source.digest) return new Response('Source failed integrity validation', { status: 503 });
+      if (!await verifyBlob(bytes, source.bytes, source.digest)) return new Response('Source failed integrity validation', { status: 503 });
       return new Response(bytes, { headers: { 'content-type': source.contentType, 'x-asset-filename': source.filename, 'cache-control': 'no-store' } });
     }
 
@@ -279,7 +305,7 @@ export class EstateContainer extends Container<Env> {
       if (!object) return new Response('Track could not be restored', { status: 503 });
       if (typeof object.size === 'number' && object.size !== track.bytes) { await object.body.cancel(); return new Response('Track failed integrity validation', { status: 503 }); }
       const bytes = await boundedBody(new Response(object.body), track.bytes);
-      if (bytes.length !== track.bytes || await sha256Hex(bytes) !== track.sha256) return new Response('Track failed integrity validation', { status: 503 });
+      if (!await verifyBlob(bytes, track.bytes, track.sha256)) return new Response('Track failed integrity validation', { status: 503 });
       return new Response(bytes, { headers: { 'content-type': 'audio/mpeg', 'cache-control': 'no-store' } });
     }
 
@@ -301,7 +327,7 @@ export class EstateContainer extends Container<Env> {
         if (!object) return new Response('Artefact could not be restored', { status: 503 });
         if(typeof object.size==='number'&&object.size!==receipt.bytes){await object.body.cancel();return new Response('Artefact failed integrity validation',{status:503});}
         const bytes=await boundedBody(new Response(object.body),2*1024*1024);
-        if(bytes.length!==receipt.bytes||await sha256Hex(bytes)!==receipt.digest)return new Response('Artefact failed integrity validation',{status:503});
+        if(!await verifyBlob(bytes,receipt.bytes,receipt.digest))return new Response('Artefact failed integrity validation',{status:503});
         return new Response(bytes, { headers: { 'content-type': receipt.contentType, 'cache-control': 'no-store' } });
       }
       // A regenerated campaign may reuse narration from its explicit source
@@ -323,18 +349,18 @@ export class EstateContainer extends Container<Env> {
       if (!object) return new Response('Artefact could not be restored', { status: 503 });
       if(typeof object.size==='number'&&object.size!==inherited.bytes){await object.body.cancel();return new Response('Artefact failed integrity validation',{status:503});}
       const bytes=await boundedBody(new Response(object.body),2*1024*1024);
-      if(bytes.length!==inherited.bytes||await sha256Hex(bytes)!==inherited.digest)return new Response('Artefact failed integrity validation',{status:503});
+      if(!await verifyBlob(bytes,inherited.bytes,inherited.digest))return new Response('Artefact failed integrity validation',{status:503});
       return new Response(bytes, { headers: { 'content-type': inherited.content_type, 'cache-control': 'no-store' } });
     }
 
     if (request.method === 'POST' && path === '/estate/narration') {
       if (!this.env.ELEVENLABS_API_KEY) return new Response('Narration is not configured', { status: 503 });
-      const input = narrationRequestSchema.safeParse(await request.json().catch(() => null));
-      if (!input.success) return Response.json({ error: 'Invalid narration request' }, { status: 422 });
+      const input = narrationRequestSchema.safeParse(await boundedBody(request, 1024 * 1024).then(bytes => decodeJsonBytes(bytes) as unknown).catch(() => null));
+      if (!input.success) return Response.json({ error: { code: 'unprocessable', message: 'Invalid narration request' } }, { status: 422 });
       if (!social.narration.enabled || input.data.voiceId !== social.narration.voiceId) return new Response('Voice not part of this job snapshot', { status: 403 });
       if (!socialVideoVoices().voices.some(voice => voice.id === input.data.voiceId)) return new Response('Voice not approved', { status: 403 });
       const reservation = await coordinator.svReserveNarration({ organisationId: job.organisation_id, characters: input.data.text.length, limit: socialVideoDailyNarrationCharacterLimit(this.env) });
-      if (!reservation.ok) return Response.json({ error: 'The daily narration limit was reached for this agency. Try again tomorrow.' }, { status: 429 });
+      if (!reservation.ok) return Response.json({ error: { code: 'rate_limited', message: 'The daily narration limit was reached for this agency. Try again tomorrow.' } }, { status: 429 });
       const providerRequest = new AbortController();
       this.providerRequests.add(providerRequest);
       try {
@@ -357,10 +383,10 @@ export class EstateContainer extends Container<Env> {
             character_start_times_seconds: z.array(z.number().nonnegative()).max(20000),
             character_end_times_seconds: z.array(z.number().nonnegative()).max(20000),
           }),
-        }).loose().safeParse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(value)));
+        }).loose().safeParse(decodeJsonBytes(value));
         if (!parsed.success || parsed.data.alignment.characters.length !== parsed.data.alignment.character_start_times_seconds.length
           || parsed.data.alignment.characters.length !== parsed.data.alignment.character_end_times_seconds.length) {
-          return Response.json({ error: 'Narration synthesis returned unusable timing' }, { status: 502 });
+          return Response.json({ error: { code: 'bad_gateway', message: 'Narration synthesis returned unusable timing' } }, { status: 502 });
         }
         await this.activeJob(jobId);
         if (epoch !== await this.ctx.storage.get('epoch') || providerRequest.signal.aborted) return new Response('Stale job', { status: 403 });
@@ -377,15 +403,15 @@ export class EstateContainer extends Container<Env> {
     }
 
     if (request.method === 'POST' && path === '/estate/progress') {
-      const input = progressRequestSchema.safeParse(await request.json().catch(() => null));
-      if (!input.success) return Response.json({ error: 'Invalid progress update' }, { status: 422 });
+      const input = progressRequestSchema.safeParse(await boundedBody(request, 256 * 1024).then(bytes => decodeJsonBytes(bytes) as unknown).catch(() => null));
+      if (!input.success) return Response.json({ error: { code: 'unprocessable', message: 'Invalid progress update' } }, { status: 422 });
       await coordinator.svProgress({ organisationId: job.organisation_id, jobId, attempt: row.attempts, stage: input.data.stage, duration: input.data.duration ?? null }).catch(() => undefined);
       return Response.json({ ok: true });
     }
 
     if (request.method === 'POST' && path === '/estate/checkpoint') {
-      const input = checkpointRequestSchema.safeParse(await request.json().catch(() => null));
-      if (!input.success) return Response.json({ error: 'Invalid checkpoint' }, { status: 422 });
+      const input = checkpointRequestSchema.safeParse(await boundedBody(request, 256 * 1024).then(bytes => decodeJsonBytes(bytes) as unknown).catch(() => null));
+      if (!input.success) return Response.json({ error: { code: 'unprocessable', message: 'Invalid checkpoint' } }, { status: 422 });
       await coordinator.svRecordCheckpoint({ organisationId: job.organisation_id, jobId, ...input.data }).catch(() => undefined);
       return Response.json({ ok: true });
     }
@@ -394,12 +420,12 @@ export class EstateContainer extends Container<Env> {
       const filename = request.headers.get('x-filename') ?? '', kind = request.headers.get('x-kind') ?? '', contentType = (request.headers.get('x-content-type') ?? '').toLowerCase();
       const declaredBytes = Number(request.headers.get('x-bytes') ?? ''), digest = request.headers.get('x-digest') ?? '';
       const format = videoOutputFormat(filename);
-      if (!format || format[0] !== kind || format[1] !== contentType) return Response.json({ error: 'Unexpected output identity' }, { status: 422 });
+      if (!format || format[0] !== kind || format[1] !== contentType) return Response.json({ error: { code: 'unprocessable', message: 'Unexpected output identity' } }, { status: 422 });
       const durationMatch = /^social-video-(30|60)(?:-cover)?\.(?:mp4|jpg)$/.exec(filename);
-      if (durationMatch && !social.durations.includes(Number(durationMatch[1]) as 30 | 60)) return Response.json({ error: 'Output for an unrequested duration' }, { status: 422 });
+      if (durationMatch && !social.durations.includes(Number(durationMatch[1]) as 30 | 60)) return Response.json({ error: { code: 'unprocessable', message: 'Output for an unrequested duration' } }, { status: 422 });
       const cap = kind === 'video' ? socialVideoLimits.maxMp4Bytes : kind === 'video-cover' ? socialVideoLimits.maxCoverBytes : kind === 'video-render-manifest' ? 64 * 1024 : 2 * 1024 * 1024;
-      if (!Number.isSafeInteger(declaredBytes) || declaredBytes < 1 || declaredBytes > cap) return Response.json({ error: 'Output exceeds its size bound' }, { status: 413 });
-      if (!/^[0-9a-f]{64}$/.test(digest)) return Response.json({ error: 'Output digest is invalid' }, { status: 422 });
+      if (!Number.isSafeInteger(declaredBytes) || declaredBytes < 1 || declaredBytes > cap) return Response.json({ error: { code: 'payload_too_large', message: 'Output exceeds its size bound' } }, { status: 413 });
+      if (!/^[0-9a-f]{64}$/.test(digest)) return Response.json({ error: { code: 'unprocessable', message: 'Output digest is invalid' } }, { status: 422 });
       const identity = `${digest}:${filename}`;
       const existingId = await this.ctx.storage.get<string>(`sv:identity:${identity}`);
       if (existingId) {
@@ -409,10 +435,10 @@ export class EstateContainer extends Container<Env> {
         // completes the same attempt-scoped object before returning it.
         if (!existing || existing.bytes !== declaredBytes || existing.filename !== filename || existing.kind !== kind
           || existing.contentType !== contentType || existing.digest !== digest) {
-          return Response.json({ error: 'This output identity is already claimed' }, { status: 409 });
+          return Response.json({ error: { code: 'conflict', message: 'This output identity is already claimed' } }, { status: 409 });
         }
         const bytes = await boundedBody(request, cap);
-        if (bytes.length !== declaredBytes || await sha256Hex(bytes) !== digest) return Response.json({ error: 'Repeated upload did not match its receipt' }, { status: 409 });
+        if (!await verifyBlob(bytes, declaredBytes, digest)) return Response.json({ error: { code: 'conflict', message: 'Repeated upload did not match its receipt' } }, { status: 409 });
         if (!existing.verified) {
           await this.env.FILES.put(existing.key, bytes, { httpMetadata: { contentType } });
           const verified = { ...existing, verified: true };
@@ -428,10 +454,10 @@ export class EstateContainer extends Container<Env> {
       await this.ctx.storage.put(`sv:receipt:${id}`, receipt);
       await this.ctx.storage.put(`sv:identity:${identity}`, id);
       const bytes = await boundedBody(request, cap);
-      if (bytes.length !== declaredBytes || await sha256Hex(bytes) !== digest) {
+      if (!await verifyBlob(bytes, declaredBytes, digest)) {
         await this.ctx.storage.delete(`sv:receipt:${id}`);
         await this.ctx.storage.delete(`sv:identity:${identity}`);
-        return Response.json({ error: 'Output failed integrity validation' }, { status: 422 });
+        return Response.json({ error: { code: 'unprocessable', message: 'Output failed integrity validation' } }, { status: 422 });
       }
       await this.env.FILES.put(key, bytes, { httpMetadata: { contentType } });
       const verified = { ...receipt, verified: true };
@@ -493,6 +519,6 @@ export class EstateContainer extends Container<Env> {
     const { jobId, epoch } = z.object({ jobId: z.string(), epoch: z.string() }).parse(context.params);
     const stub = env.ESTATE_CONTAINERS.getByName(jobId);
     if (stub.id.toString() !== context.containerId) return new Response('Container identity mismatch', { status: 403 });
-    try { return await stub.model(request, jobId, epoch); } catch (error) { console.error(JSON.stringify({ event: 'estate_broker_error', jobId, category: error instanceof Error ? error.name : 'Unknown', frames: error instanceof Error ? error.stack?.split('\n').slice(1, 4) : [] })); return Response.json({ error: 'Property job is unavailable' }, { status: 503 }); }
+    try { return await stub.model(request, jobId, epoch); } catch (error) { console.error(JSON.stringify({ event: 'estate_broker_error', jobId, category: error instanceof Error ? error.name : 'Unknown', frames: error instanceof Error ? error.stack?.split('\n').slice(1, 4) : [] })); return Response.json({ error: { code: 'unavailable', message: 'Property job is unavailable' } }, { status: 503 }); }
   } }; }
 }

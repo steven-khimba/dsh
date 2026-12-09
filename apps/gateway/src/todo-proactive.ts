@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { boundedBody } from './security.js';
+import { boundedJson } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptState, TODO_PROACTIVE_RETENTION } from './todo-receipts.js';
 import { todoTaskCapacityReached, visitTodoRecords } from './todo-records.js';
@@ -28,7 +28,7 @@ function matchesNativeReceipt(url: URL, receipt: Receipt): boolean {
   return url.searchParams.get('expectedTaskId') === receipt.taskId
     && url.searchParams.get('expectedAfterRevision') === String(receipt.afterRevision);
 }
-async function body(req: Request) { return JSON.parse(new TextDecoder().decode(await boundedBody(req, 128 * 1024))) as unknown; }
+async function body(req: Request) { return await boundedJson(req, 128 * 1024) as unknown; }
 const timeZone = z.string().min(1).max(128).refine(value => {
   try { new Intl.DateTimeFormat('en-IE', { timeZone: value }); return true; }
   catch { return false; }

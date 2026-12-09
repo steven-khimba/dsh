@@ -17,6 +17,10 @@ const credentials = {
   GOOGLE_LOGIN_CLIENT_SECRET: 'sentinel-login',
   TOKEN_ENCRYPTION_KEYS: 'sentinel-encryption',
   CLOUDFLARE_API_TOKEN: 'sentinel-cloudflare',
+  CRM_BRIDGE_SECRET: 'sentinel-bridge',
+  AUTH0_CLIENT_SECRET: 'sentinel-auth0',
+  GITHUB_TOKEN: 'sentinel-github',
+  EXAMPLE_PASSWORD: 'sentinel-password',
 };
 const preserved = { HOME: '/fixtures/home', OFFICE_SMOKE_RECOVERY: '1', DSH_FIXTURE_LABEL: 'offline-fixture' };
 const keys = [...Object.keys(credentials), ...Object.keys(preserved), 'PATH'];

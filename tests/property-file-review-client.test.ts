@@ -53,20 +53,20 @@ describe('private property file review', () => {
     expect(propertyResultReferences({ results: null })).toEqual([]);
   });
 
-  it('always confirms exact preview and adds the origin warning outside bound verified presentation', () => {
+  it('carries the server-issued preview ticket and adds the origin warning outside bound verified presentation', () => {
     expect(propertyResultShareRequest(
-      'property-1', 'instruction', 'instruction-1', 'property_media', 'floor_plan',
+      'property-1', 'instruction', 'instruction-1', 'property_media', 'floor_plan', 'ticket-1',
     )).toEqual({
       propertyId: 'property-1', ownerKind: 'instruction', ownerId: 'instruction-1',
       classification: 'property_media', mediaKind: 'floor_plan',
-      confirmedExactPreview: true, confirmedUnverifiedOrigin: true,
+      previewTicket: 'ticket-1', confirmedUnverifiedOrigin: true,
     });
     expect(propertyResultShareRequest(
-      'property-1', 'property', 'property-1', 'generated_report', 'photo', true,
+      'property-1', 'property', 'property-1', 'generated_report', 'photo', 'ticket-2', true,
     )).toEqual({
       propertyId: 'property-1', ownerKind: 'property', ownerId: 'property-1',
       classification: 'generated_report',
-      confirmedExactPreview: true,
+      previewTicket: 'ticket-2',
     });
   });
 });

@@ -5,6 +5,33 @@ interface LeaseJob {
 
 const RUN_LEASE_RETRY_MAX_MS = 30_000;
 
+/** Wall-clock limit for one leased task run. */
+export const RUN_TASK_LIMIT_MS = 15 * 60 * 1000;
+
+/**
+ * Arm the task-limit timer for a session once. When it fires the entry is
+ * removed before `onFire` runs, so a later turn of a new generation can arm a
+ * fresh timer instead of inheriting a spent one that never fires again.
+ */
+export function armRunTaskTimer(
+  timers: Map<string, ReturnType<typeof setTimeout>>,
+  sessionId: string,
+  onFire: () => void,
+): void {
+  if (timers.has(sessionId)) return;
+  const timer = setTimeout(() => {
+    if (timers.get(sessionId) === timer) timers.delete(sessionId);
+    onFire();
+  }, RUN_TASK_LIMIT_MS);
+  timers.set(sessionId, timer);
+}
+
+/** Cancel and forget a session's task-limit timer (lease end / disposal). */
+export function clearRunTaskTimer(timers: Map<string, ReturnType<typeof setTimeout>>, sessionId: string): void {
+  clearTimeout(timers.get(sessionId));
+  timers.delete(sessionId);
+}
+
 /** Cancellation owned by one idle checkpoint; a newer turn supersedes it without retry. */
 export class RunLeaseCheckpoint {
   readonly controller = new AbortController();

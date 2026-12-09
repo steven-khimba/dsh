@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { StaffMember } from "../../adapters/people-client.js";
 import { registerObject, registerRecords, registerText, type PropertyRegisterClient, type RegisterRecord } from "../../adapters/property-register-client.js";
 import { localDateTimeInputIso } from "../../shared/date-time.js";
+import { downloadBlob } from "../../shared/download.js";
 import { errorMessage, formText, Status } from "./internal.js";
 import { humanise } from "./model.js";
 import { StaffPicker, useRegisterMutation, useRegisterResource } from "./register-controls.js";
@@ -128,14 +129,7 @@ function ReviewItem({ item, request, operation, administrator, staff, refresh }:
       const result = registerObject(await operation("document.content", { documentId: item.documentId, taskId }, { signal: controller.signal }));
       controller.signal.throwIfAborted();
       const bytes = Uint8Array.from(atob(requiredText(result["contentBase64"])), character => character.charCodeAt(0));
-      const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = item.filename;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => { URL.revokeObjectURL(url); }, 1_000);
+      downloadBlob(item.filename, new Blob([bytes], { type: "application/octet-stream" }));
     } catch (error) {
       if (!controller.signal.aborted) setDownloadError(errorMessage(error));
     } finally {

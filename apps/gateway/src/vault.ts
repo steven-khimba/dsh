@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import type { Env, Grant } from './types.js';
-import { boundedBody, now, seal, unseal } from './security.js';
+import { now, seal, unseal, boundedJson } from './security.js';
 import { googleConsentMarker, googleConsentScopes, providerConfig } from './providers.js';
 
 const tokenResponse = z.object({ access_token: z.string().min(1), refresh_token: z.string().optional(), expires_in: z.number().positive(), scope: z.string().optional() });
@@ -62,8 +62,12 @@ export class GrantVault extends DurableObject<Env> {
   async disconnectLocal(connectionId: string, generation: number): Promise<void> {
     await this.removeLocal(connectionId, generation);
   }
-  private async removeLocal(_connectionId: string, generation: number): Promise<string | undefined> {
+  private async removeLocal(connectionId: string, generation: number): Promise<string | undefined> {
     return this.ctx.storage.transaction(async tx => {
+      const storedConnectionId = await tx.get<string>('connectionId');
+      if (storedConnectionId !== undefined && storedConnectionId !== connectionId) {
+        throw new Error('Connection grant does not match the disconnect request');
+      }
       const current = await tx.get<string>('encrypted');
       const savedGeneration = await tx.get<number>('generation') ?? 0;
       if (savedGeneration > generation) return undefined;
@@ -143,8 +147,7 @@ export class GrantVault extends DurableObject<Env> {
       if (response.status === 400 || response.status === 401) await this.env.DB.prepare(`UPDATE connections SET status='needs_auth' WHERE id=? AND generation=?`).bind(grant.connectionId, grant.generation).run();
       throw new Error(response.status === 429 || response.status >= 500 ? 'Provider temporarily unavailable' : 'Reconnect this office account');
     }
-    const token = tokenResponse.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false })
-      .decode(await boundedBody(response, 1024 * 1024))));
+    const token = tokenResponse.parse(await boundedJson(response, 1024 * 1024));
     await this.read(grant.connectionId, grant.generation);
     const confirmedScopes = grant.provider === 'google'
       ? grant.scopes.filter(scope => scope !== googleConsentMarker)
@@ -161,7 +164,20 @@ export class GrantVault extends DurableObject<Env> {
     }
     const next: Grant = { ...grant, accessToken: token.access_token, refreshToken: token.refresh_token ?? grant.refreshToken,
       expiresAt: now() + token.expires_in };
-    await this.save(next);
+    // The provider may already have rotated the refresh token, so a failed
+    // save must not simply drop `next`. Retry once, then fall back to a
+    // still-valid stored grant if another refresh landed meanwhile.
+    let saved = false;
+    let saveError: unknown;
+    for (let attempt = 0; attempt < 2 && !saved; attempt += 1) {
+      try { await this.save(next); saved = true; }
+      catch (error) { saveError = error; }
+    }
+    if (!saved) {
+      const current = await this.read(grant.connectionId, grant.generation).catch(() => undefined);
+      if (current && current.expiresAt > now()) return current;
+      throw saveError instanceof Error ? saveError : new Error('Connection grant could not be stored');
+    }
     return next;
   }
 }

@@ -12,7 +12,7 @@ function nodes(values: readonly EmailRichNode[], body: EmailRichBody, prefix = '
     const props: Record<string, unknown> = { key };
     if (node.style !== undefined) props['style'] = node.style;
     if (node.href !== undefined) Object.assign(props, { href: node.href, target: '_blank', rel: 'noopener noreferrer' });
-    if (node.span !== undefined) props['colSpan'] = node.span;
+    if (node.span !== undefined && node.span > 1) props['colSpan'] = node.span;
     return createElement(node.tag, props, node.tag === 'br' || node.tag === 'hr' ? undefined : nodes(node.children ?? [], body, `${key}-`));
   });
 }
@@ -46,7 +46,7 @@ function mailboxNodes(values: readonly EmailRichNode[], body: EmailMailboxRichBo
     const props: Record<string, unknown> = { key };
     if (node.style !== undefined) props['style'] = node.style;
     if (node.href !== undefined) Object.assign(props, { href: node.href, target: '_blank', rel: 'noopener noreferrer', referrerPolicy: 'no-referrer' });
-    if (node.span !== undefined) props['colSpan'] = node.span;
+    if (node.span !== undefined && node.span > 1) props['colSpan'] = node.span;
     return createElement(node.tag, props, node.tag === 'br' || node.tag === 'hr' ? undefined : mailboxNodes(node.children ?? [], body, images, `${key}-`));
   });
 }

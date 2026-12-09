@@ -3,7 +3,21 @@ import { readFileSync } from 'node:fs';
 import { vi } from 'vitest';
 import { savePrivateDraft, type PrivateDraftInput } from '../apps/gateway/src/drafts.js';
 import { hash, now } from '../apps/gateway/src/security.js';
-import type { Env } from '../apps/gateway/src/types.js';
+import type { Env, Principal } from '../apps/gateway/src/types.js';
+
+/** Shared test principal for the seeded alice/org-a identity. */
+export function principal(overrides: Partial<Principal> = {}): Principal {
+  return {
+    userId: 'alice', organisationId: 'org-a',
+    email: 'alice@example.com', name: 'alice', sessionHash: 'test-session-hash',
+    ...overrides,
+  };
+}
+
+/** Build a partial Env stub for unit tests that exercise one boundary only. */
+export function asEnv(partial: Record<string, unknown>): Env {
+  return partial as unknown as Env;
+}
 
 export type SerialTransactionStorage<TStorage extends object> = TStorage & {
   transaction<TResult>(fn: (tx: SerialTransactionStorage<TStorage>) => Promise<TResult>): Promise<TResult>;

@@ -12,8 +12,8 @@ struct NativeSession: Codable, Equatable, Sendable {
     TimeInterval(accessExpiresAt) > date.timeIntervalSince1970 + minimumLifetime
   }
 
-  func hasUsableRefreshToken(at date: Date) -> Bool {
-    TimeInterval(refreshExpiresAt) > date.timeIntervalSince1970
+  func hasUsableRefreshToken(at date: Date, minimumLifetime: TimeInterval = 30) -> Bool {
+    TimeInterval(refreshExpiresAt) > date.timeIntervalSince1970 + minimumLifetime
   }
 }
 

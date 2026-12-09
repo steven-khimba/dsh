@@ -398,14 +398,24 @@ struct RoomPlanExportPayload: Sendable {
     let digest: String
 
     init(room: CapturedRoom, propertyLabel: String, fileManager: FileManager = .default) throws {
+        try self.init(
+            propertyLabel: propertyLabel, roomIdentifier: room.identifier, fileManager: fileManager,
+            exportTo: { url in try room.export(to: url, exportOptions: .parametric) }
+        )
+    }
+
+    init(
+        propertyLabel: String, roomIdentifier: UUID, fileManager: FileManager = .default,
+        exportTo: (URL) throws -> Void
+    ) throws {
         let directory = fileManager.temporaryDirectory
             .appendingPathComponent("roomplan-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? fileManager.removeItem(at: directory) }
         try fileManager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: directory.path)
-        let filename = "RoomPlan-\(Self.safeLabel(propertyLabel))-\(room.identifier.uuidString.lowercased()).usdz"
+        let filename = "RoomPlan-\(Self.safeLabel(propertyLabel))-\(roomIdentifier.uuidString.lowercased()).usdz"
         let url = directory.appendingPathComponent(filename, isDirectory: false)
-        try room.export(to: url, exportOptions: .parametric)
+        try exportTo(url)
         try fileManager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
         let exportedBytes = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
         guard let exportedBytes, exportedBytes > 0, exportedBytes <= Self.maximumBytes else {

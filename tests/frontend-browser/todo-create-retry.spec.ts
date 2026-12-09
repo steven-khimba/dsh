@@ -93,7 +93,7 @@ test('an unconfirmed quick-add requires explicit discard before a changed reques
   expect(attempts[1]?.key).not.toBe(attempts[0]?.key);
 });
 
-test('an uncertain quick-add survives an account-frame reload with its exact payload and key', async ({ page }) => {
+test('an uncertain quick-add reloads digest-only and requires discard before recreating', async ({ page }) => {
   await page.route('**/api/me', route => route.fulfill({ json: {
     authenticated: true, user: { id: 'proof-user', email: 'proof@example.test' }, organisationId: 'proof-org',
     organisations: [{ id: 'proof-org', name: 'Oak & Field', role: 'owner' }], agencyExperience: true,
@@ -119,11 +119,22 @@ test('an uncertain quick-add survives an account-frame reload with its exact pay
   await expect(page.getByRole('button', { name: 'Retry same to-do' })).toBeVisible();
   await expireCreateLease(page);
   await page.reload();
-  await expect(page.getByLabel('New to-do')).toHaveValue('Reload exactly');
+  // The persisted receipt is digest-only: the title is not restored from
+  // storage, so the exact title must be re-entered before retrying.
+  await expect(page.getByLabel('New to-do')).toHaveValue('');
   await expect(page.getByLabel('New to-do')).toBeDisabled();
-  await page.getByRole('button', { name: 'Retry same to-do' }).click();
+  const storedValues = await page.evaluate(() =>
+    Object.keys(sessionStorage).filter(key => key.includes('todo')).map(key => sessionStorage.getItem(key) ?? '').join('|'));
+  expect(storedValues).not.toContain('Reload exactly');
+  // Without the stored title the exact payload cannot be reconstructed, so
+  // the reloaded surface must discard the unconfirmed attempt first; the
+  // replacement request then uses a fresh idempotency key.
+  await page.getByRole('button', { name: 'Discard unconfirmed attempt' }).click();
+  await page.getByLabel('New to-do').fill('Reload exactly');
+  await page.getByRole('button', { name: 'Add to-do', exact: true }).click();
   await expect.poll(() => attempts.length).toBe(2);
-  expect(attempts[1]).toEqual(attempts[0]);
+  expect(attempts[1]?.title).toBe(attempts[0]?.title);
+  expect(attempts[1]?.key).not.toBe(attempts[0]?.key);
 });
 
 test('archive view never exposes quick-add or stale active-task controls', async ({ page }) => {

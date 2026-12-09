@@ -23,7 +23,7 @@ const unusedVariables = {
 export default defineConfig(
   globalIgnores([
     '**/dist/', '**/coverage/', '**/__pycache__/',
-    '.data/', '.playwright-cli/', '.venv/', '.wrangler/', 'output/', 'test-results/', 'tmp/',
+    '.data/', '.playwright-cli/', '.playwright-mcp/', '.venv/', '.wrangler/', 'output/', 'test-results/', 'tmp/',
   ]),
   {
     files: ['**/*.{js,mjs,cjs,jsx,ts,tsx,mts,cts}'],

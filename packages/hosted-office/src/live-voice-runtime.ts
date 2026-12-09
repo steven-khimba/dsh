@@ -7,9 +7,10 @@ import { scopeOf } from '@deepseek-ai/dsh-scope';
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session';
 import type {} from '@deepseek-ai/dsh-host-webserver';
 import type {} from '@deepseek-ai/dsh-system-prompt';
+import { readBoundedJson, writeJson } from './http.js';
 import { installLiveVoiceTools, type LiveVoiceQuestion } from './live-voice-tools.js';
 import type { LiveVoiceHandoff } from './live-voice-workflows.js';
-import { VolatileSessionLimitError, type RemotePersistence } from './persistence.js';
+import { isReservedVolatileIdentity, VolatileSessionLimitError, type RemotePersistence } from './persistence.js';
 
 const VOICE_ID = /^voice-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const TURN_ID = /^[A-Za-z0-9_-]{8,128}$/u;
@@ -123,16 +124,10 @@ function progressStage(events: readonly SessionEvent[]): LiveVoiceProgressStage 
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  for await (const chunk of req) {
-    const buffer = Buffer.from(chunk as Uint8Array);
-    bytes += buffer.byteLength;
-    if (bytes > MAX_REQUEST_BYTES) throw new LiveVoiceRuntimeError(413, 'Live voice request is too large.');
-    chunks.push(buffer);
-  }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown; }
-  catch { throw new LiveVoiceRuntimeError(400, 'Live voice request is not valid JSON.'); }
+  return readBoundedJson(req, MAX_REQUEST_BYTES, {
+    tooLarge: () => new LiveVoiceRuntimeError(413, 'Live voice request is too large.'),
+    invalid: () => new LiveVoiceRuntimeError(400, 'Live voice request is not valid JSON.'),
+  }, { fatalUtf8: false });
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -151,11 +146,10 @@ function requiredString(input: Record<string, unknown>, key: string, maximum = 2
 }
 
 function json(res: ServerResponse, status: number, value: unknown): void {
-  res.writeHead(status, {
+  writeJson(res, status, value, {
     'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, no-store',
     'x-content-type-options': 'nosniff',
   });
-  res.end(JSON.stringify(value));
 }
 
 /** Runs private, memory-only voice turns through the existing hosted Agent. */
@@ -165,7 +159,14 @@ export class LiveVoiceRuntime {
   private readonly completed = new Map<string, number>();
   private disposed = false;
   private suspended = false;
-  constructor(private readonly ctx: Context, private readonly persistence: RemotePersistence) {}
+  private completionPruneTimer?: ReturnType<typeof setInterval>;
+  constructor(private readonly ctx: Context, private readonly persistence: RemotePersistence) {
+    // Completed voice identities expire after COMPLETION_TTL_MS but are only
+    // pruned on start/end/stop; sweep periodically so a long-lived runtime
+    // that goes idle cannot retain them indefinitely.
+    this.completionPruneTimer = setInterval(() => this.pruneCompleted(), COMPLETION_TTL_MS);
+    this.completionPruneTimer.unref();
+  }
 
   private pruneCompleted(): void {
     const now = Date.now();
@@ -188,7 +189,12 @@ export class LiveVoiceRuntime {
     }
     const sourceValue = body.sourceSessionId;
     const sourceSessionId = sourceValue === undefined ? undefined : requiredString(body, 'sourceSessionId');
-    if (sourceSessionId?.startsWith('voice-')) throw new LiveVoiceRuntimeError(400, 'Saved chat context is invalid.');
+    // Saved voice-work- conversations are durable sources; only reserved
+    // volatile voice identities are memory-only and cannot supply context.
+    // This matches the gateway's isLiveVoiceIdentity check at admission.
+    if (sourceSessionId !== undefined && isReservedVolatileIdentity(sourceSessionId)) {
+      throw new LiveVoiceRuntimeError(400, 'Saved chat context is invalid.');
+    }
     const releaseReservation = this.persistence.reserveVolatileSession(SessionId(voiceId));
     let settle = () => {};
     const pending: PendingLiveVoiceStart = {
@@ -446,6 +452,7 @@ export class LiveVoiceRuntime {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    clearInterval(this.completionPruneTimer);
     await this.quiesce();
     this.completed.clear();
   }

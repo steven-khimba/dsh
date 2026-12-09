@@ -6,9 +6,14 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { patchLiveVoicePrivacy } from '../runtime/patch-live-voice-privacy.mjs';
 import { withFrontendBuildLock } from './build-lock.mjs';
+import { fixtureEnvironment } from './fixture-environment.mjs';
+import { freePort } from './verify-harness.mjs';
 
-const host = 'http://127.0.0.1:8188';
-const fixture = 'http://127.0.0.1:8898';
+const bridgePort = await freePort();
+const gatewayPort = await freePort();
+const nativePort = await freePort();
+const host = `http://127.0.0.1:${bridgePort}`;
+const fixture = `http://127.0.0.1:${gatewayPort}`;
 const voiceId = `voice-${crypto.randomUUID()}`;
 const voiceMarker = 'VOICE_TEMPORARY_PROOF';
 const savedMarker = 'TYPED_BEFORE_VOICE';
@@ -61,8 +66,9 @@ await withFrontendBuildLock(async () => {
     await patchLiveVoicePrivacy();
     child = spawn(process.execPath, ['scripts/smoke.mjs'], {
       env: {
-        ...process.env, OFFICE_SMOKE_LIVE_VOICE: '1', OFFICE_SMOKE_DATA: dataRoot,
-        OFFICE_SMOKE_GATEWAY_PORT: '8898', OFFICE_BRIDGE_PORT: '8188', OFFICE_NATIVE_PORT: '3088',
+        ...fixtureEnvironment(), OFFICE_SMOKE_LIVE_VOICE: '1', OFFICE_SMOKE_DATA: dataRoot,
+        OFFICE_SMOKE_GATEWAY_PORT: String(gatewayPort), OFFICE_BRIDGE_PORT: String(bridgePort),
+        OFFICE_NATIVE_PORT: String(nativePort),
       },
       stdio: 'pipe',
     });

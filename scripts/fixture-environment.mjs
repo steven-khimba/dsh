@@ -14,6 +14,10 @@ const providerCredentials = new Set([
 
 /** @param {NodeJS.ProcessEnv} env @returns {NodeJS.ProcessEnv} */
 export function fixtureEnvironment(env = process.env) {
+  // Defence in depth beyond the deployment secret names: any *_KEY/_TOKEN/
+  // _SECRET/_PASSWORD/_PRIVATE_KEY shaped variable is treated as a credential
+  // (covers CRM_BRIDGE_SECRET, AUTH0_CLIENT_SECRET, GITHUB_TOKEN, …) because
+  // fixture children must never receive provider or deployment credentials.
   return Object.fromEntries(Object.entries(withoutDeploymentSecrets(env))
-    .filter(([name]) => !/_API_(?:KEY|TOKEN)$/u.test(name) && !providerCredentials.has(name)));
+    .filter(([name]) => !/(?:_API_KEY|_API_TOKEN|_TOKEN|_SECRET|_PASSWORD|_PRIVATE_KEY)$/u.test(name) && !providerCredentials.has(name)));
 }

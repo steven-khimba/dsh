@@ -157,8 +157,7 @@
 }
 .email-files li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--email-line); }
 
-.email-alert,
-.email-confirm {
+.email-alert {
   margin: 12px 0;
   padding: 12px 14px;
   border: 1px solid var(--email-line);
@@ -176,9 +175,6 @@
 .email-upload { display: grid; gap: 6px; margin: 12px 0; padding: 12px; border: 1px dashed var(--email-line); border-radius: 8px; background: var(--email-soft); }
 .email-review { margin: 18px 0; padding: 16px; border: 1px solid var(--email-accent); border-radius: 8px; background: var(--email-accent-soft); }
 .email-review > ul { padding-left: 20px; }
-
-.email-dialog { position: fixed; z-index: 20; inset: 0; display: grid; place-items: center; padding: 20px; background: color-mix(in srgb, var(--email-canvas) 42%, transparent); }
-.email-dialog > div { width: min(460px, 100%); padding: 22px; border: 1px solid var(--email-line); border-radius: 10px; background: var(--email-surface); box-shadow: var(--dsw-elevation-panel, 0 12px 36px #0003); }
 .email-toast { position: fixed; right: 20px; bottom: 20px; max-width: 420px; padding: 12px 14px; border: 1px solid var(--email-line); border-radius: 8px; background: var(--email-surface); box-shadow: var(--dsw-elevation-panel, 0 8px 28px #0003); }
 
 .email-folder-dialog {
@@ -276,9 +272,6 @@
   .email-page button, .email-page input, .email-page select, .email-page textarea { min-height: var(--control-min-size, 44px); }
   .email-page input, .email-page select, .email-page textarea { font-size: var(--mobile-field-font-size, 16px); }
   .email-files a { display: inline-flex; align-items: center; min-height: var(--control-min-size, 44px); }
-  .email-dialog {
-    padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
-  }
   .email-folder-dialog { max-height: 100%; }
   .email-rows li > button span, .email-rows li > button time, .email-reader article > header p, .email-reader article > header time { font-size: 14px; }
   .email-actions > .primary { flex: 0 1 auto; min-width: 110px; }
@@ -302,7 +295,6 @@
 .email-workbench,
 .email-drafts { border: 0; border-radius: 0; background: var(--email-canvas); }
 .email-mailbox-toolbar { padding: 8px 0; gap: 6px; background: var(--email-canvas); }
-.email-folder-name { font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
 .email-list { padding: 0; background: var(--email-surface); }
 .email-draft-list { padding: 0 20px 20px; background: var(--email-surface); }
 .email-draft-list > header { min-height: 58px; border-bottom: 1px solid var(--email-line); }

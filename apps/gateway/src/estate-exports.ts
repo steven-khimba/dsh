@@ -47,8 +47,6 @@ const videoFormats = new Map<string, Format>([
 const requiredVideoExports = (durations: readonly VideoDuration[]): string[] =>
   durations.flatMap(duration => [`social-video-${String(duration)}.mp4`, `social-video-${String(duration)}-cover.jpg`]);
 /** Video artefacts that are committed for internal reuse but never exposed through public file routes. */
-export const internalVideoKinds = new Set(['video-narration', 'video-narration-timing', 'video-render-manifest']);
-export const publicVideoKinds = new Set(['video', 'video-cover']);
 /** Exact filename → (kind, contentType) map for broker upload validation. */
 export const videoOutputFormat = (filename: string): Format | undefined => videoFormats.get(filename);
 

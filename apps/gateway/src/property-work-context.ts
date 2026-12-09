@@ -1,9 +1,9 @@
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { boundedBody } from './security.js';
+import { gatewayIdentifier, boundedJson } from './security.js';
 import type { Env } from './types.js';
 
-export const propertyContextId = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+export const propertyContextId = gatewayIdentifier(128);
 
 export type VerifiedPropertyWorkContext = {
   propertyId: string;
@@ -45,7 +45,7 @@ export async function verifyPropertyWorkContext(
       : status === 403 ? 'You do not have access to this property.' : 'The property context could not be verified.' });
   }
   let body: unknown;
-  try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(response, 1024 * 1024))); }
+  try { body = await boundedJson(response, 1024 * 1024); }
   catch { requestSignal?.throwIfAborted(); throw new HTTPException(502, { message: 'The CRM returned an unreadable property context.' }); }
   const parsed = z.object({ result: z.looseObject({
     property: z.looseObject({ id: propertyContextId, revision: z.number().int().positive() }),

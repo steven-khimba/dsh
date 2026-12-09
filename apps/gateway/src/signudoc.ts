@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { auditCompletedMutation, membership } from './db.js';
-import { boundedBody, integerLimit } from './security.js';
+import { boundedBody, integerLimit, boundedJson, decodeJsonBytes } from './security.js';
 import type { Env, Role } from './types.js';
 
 /**
@@ -52,8 +52,6 @@ export function signudocSettings(env: SignudocConfigEnv): SignudocSettings | und
   };
 }
 
-export const signudocConfigured = (env: SignudocConfigEnv): boolean => signudocSettings(env) !== undefined;
-
 /** Local error shape shared with the tool so chat messages stay stable. */
 function failure(code: string, message: string, status: number, retryAfter?: string): Response {
   return Response.json({ error: { code, message } }, {
@@ -98,7 +96,7 @@ async function upstream(settings: SignudocSettings, path: string, init: RequestI
     throw Object.assign(new Error('SignuDoc redirected the request'), { signudocResponse: failure('signing_failed', 'SignuDoc returned an unexpected redirect.', 502) });
   }
   let payload: unknown;
-  try { payload = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(await boundedBody(response, maximumResponseBytes))); }
+  try { payload = await boundedJson(response, maximumResponseBytes); }
   catch { payload = undefined; }
   if (!response.ok) throw Object.assign(new Error('SignuDoc rejected the request'), { signudocResponse: upstreamFailure(response.status, payload) });
   return payload;
@@ -157,8 +155,25 @@ function isPdf(bytes: Uint8Array): boolean {
 }
 
 function isEncrypted(bytes: Uint8Array): boolean {
-  const head = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(bytes.length, 8192)));
-  return /\/Encrypt\s/u.test(head);
+  const decoder = new TextDecoder('latin1');
+  const head = decoder.decode(bytes.subarray(0, Math.min(bytes.length, 8192)));
+  // The /Encrypt entry normally sits in the trailer near the end of file.
+  const tail = decoder.decode(bytes.subarray(Math.max(0, bytes.length - 16384)));
+  return /\/Encrypt\s/u.test(head) || /\/Encrypt\s/u.test(tail);
+}
+
+/** Organisation stamped server-side at creation; undefined for legacy envelopes. */
+function envelopeOrganisation(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const metadata = (value as Record<string, unknown>).metadata;
+  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return undefined;
+  const organisation = (metadata as Record<string, unknown>).dshOrganisationId;
+  return typeof organisation === 'string' && organisation !== '' ? organisation : undefined;
+}
+
+function envelopeBelongsToOrganisation(value: unknown, organisationId: string): boolean {
+  const organisation = envelopeOrganisation(value);
+  return organisation === undefined || organisation === organisationId;
 }
 
 /** Trim an upstream envelope to the facts the tool reports. */
@@ -222,15 +237,19 @@ export async function handleSignudocRequest(env: Env, actor: SignudocActor, requ
   }
   try {
     if (path === '/envelopes' && request.method === 'POST') return await createEnvelope(env, actor, settings, request);
-    if (path === '/envelopes' && request.method === 'GET') return await listEnvelopes(settings, request);
+    if (path === '/envelopes' && request.method === 'GET') return await listEnvelopes(actor, settings, request);
     const match = /^\/envelopes\/([^/]+)(?:\/(void|remind))?$/u.exec(path);
     if (match) {
       const id = envelopeId.parse(decodeURIComponent(match[1]!));
       if (match[2] === undefined && request.method === 'GET') {
-        return Response.json(envelopeView(await upstream(settings, `/api/v1/envelopes/${id}`, { method: 'GET' })), { headers: { 'cache-control': 'no-store' } });
+        const raw = await upstream(settings, `/api/v1/envelopes/${id}`, { method: 'GET' });
+        if (!envelopeBelongsToOrganisation(raw, actor.organisationId)) return failure('envelope_unavailable', 'The envelope was not found in SignuDoc.', 404);
+        return Response.json(envelopeView(raw), { headers: { 'cache-control': 'no-store' } });
       }
       if (match[2] === 'void' && request.method === 'POST') {
         const body = voidBody.parse(await readJson(request));
+        const current = await upstream(settings, `/api/v1/envelopes/${id}`, { method: 'GET' });
+        if (!envelopeBelongsToOrganisation(current, actor.organisationId)) return failure('envelope_unavailable', 'The envelope was not found in SignuDoc.', 404);
         const envelope = envelopeView(await upstream(settings, `/api/v1/envelopes/${id}/void`, {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
         }));
@@ -238,6 +257,8 @@ export async function handleSignudocRequest(env: Env, actor: SignudocActor, requ
         return Response.json(envelope, { headers: { 'cache-control': 'no-store' } });
       }
       if (match[2] === 'remind' && request.method === 'POST') {
+        const current = await upstream(settings, `/api/v1/envelopes/${id}`, { method: 'GET' });
+        if (!envelopeBelongsToOrganisation(current, actor.organisationId)) return failure('envelope_unavailable', 'The envelope was not found in SignuDoc.', 404);
         await upstream(settings, `/api/v1/envelopes/${id}/remind`, { method: 'POST' });
         await auditCompletedMutation(env, 'signudoc.envelope.reminded', actor, id);
         return Response.json({ ok: true, envelopeId: id }, { headers: { 'cache-control': 'no-store' } });
@@ -256,7 +277,7 @@ export async function handleSignudocRequest(env: Env, actor: SignudocActor, requ
 
 async function readJson(request: Request): Promise<unknown> {
   const bytes = await boundedBody(request, 64 * 1024);
-  return bytes.length === 0 ? {} : JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
+  return bytes.length === 0 ? {} : decodeJsonBytes(bytes);
 }
 
 async function createEnvelope(env: Env, actor: SignudocActor, settings: SignudocSettings, request: Request): Promise<Response> {
@@ -264,7 +285,11 @@ async function createEnvelope(env: Env, actor: SignudocActor, settings: Signudoc
     return failure('invalid_request', 'Send the document as form data with a PDF and its details.', 415);
   }
   let form: FormData;
-  try { form = await request.formData(); }
+  try {
+    // Bound the whole multipart body before parsing, not just the file part.
+    const total = await boundedBody(request, settings.maxFileBytes + 256 * 1024);
+    form = await new Request(request.url, { method: 'POST', headers: { 'content-type': request.headers.get('content-type') ?? '' }, body: total }).formData();
+  }
   catch { return failure('invalid_request', 'The signing request was not readable.', 400); }
   const file = form.get('file');
   const details = form.get('data');
@@ -290,7 +315,7 @@ async function createEnvelope(env: Env, actor: SignudocActor, settings: Signudoc
       ...(signer.order === undefined ? {} : { order: signer.order }),
     })),
     copyRecipients: parsed.copyRecipients.map(recipient => ({ ...recipient, email: recipient.email.toLowerCase() })),
-    ...(parsed.metadata === undefined ? {} : { metadata: parsed.metadata }),
+    metadata: { ...(parsed.metadata ?? {}), dshOrganisationId: actor.organisationId },
     ...(parsed.send === undefined ? {} : { send: { ...parsed.send, permittedUseConfirmed: true } }),
   };
   const body = new FormData();
@@ -309,7 +334,7 @@ async function createEnvelope(env: Env, actor: SignudocActor, settings: Signudoc
   return Response.json(envelope, { headers: { 'cache-control': 'no-store' } });
 }
 
-async function listEnvelopes(settings: SignudocSettings, request: Request): Promise<Response> {
+async function listEnvelopes(actor: SignudocActor, settings: SignudocSettings, request: Request): Promise<Response> {
   const query = listQuery.parse(Object.fromEntries(new URL(request.url).searchParams));
   const search = new URLSearchParams();
   if (query.status !== undefined) search.set('status', query.status);
@@ -320,7 +345,7 @@ async function listEnvelopes(settings: SignudocSettings, request: Request): Prom
   const list = Array.isArray((value as { data?: unknown }).data) ? (value as { data: unknown[] }).data : [];
   const next = (value as { nextCursor?: unknown }).nextCursor;
   return Response.json({
-    envelopes: list.map(envelopeView),
+    envelopes: list.filter(envelope => envelopeBelongsToOrganisation(envelope, actor.organisationId)).map(envelopeView),
     nextCursor: typeof next === 'string' ? next : null,
   }, { headers: { 'cache-control': 'no-store' } });
 }

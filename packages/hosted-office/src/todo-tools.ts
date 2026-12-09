@@ -1,8 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool, type ToolDefinition, type ToolRunContext } from '@deepseek-ai/dsh-tools';
-import { gateway } from './client.js';
+import { boundedJson, gateway, type GatewayJson } from './client.js';
 
-type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+type Json = GatewayJson;
 type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 interface RequestOptions { method?: Method; body?: Record<string, unknown>; signal: AbortSignal; sessionId: string; requestId?: string; provenance?: { callId: string; rootCallId: string; turnStartSeq: number } }
 export async function todoRequest(path: string, options: RequestOptions): Promise<Json> {
@@ -12,10 +12,7 @@ export async function todoRequest(path: string, options: RequestOptions): Promis
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
     redirect: 'manual', signal: AbortSignal.any([options.signal, AbortSignal.timeout(30_000)]),
   });
-  const raw = await response.text();
-  let result: Json;
-  try { result = raw ? JSON.parse(raw) as Json : {}; }
-  catch { throw new Error('To-Do returned an unreadable response.'); }
+  const result = await boundedJson(response, { unreadableMessage: 'To-Do returned an unreadable response.' }) as Json;
   if (!response.ok) {
     const envelope = typeof result === 'object' && result !== null && !Array.isArray(result) ? result : {};
     const error = envelope.error;

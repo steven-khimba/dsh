@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { sleep } from './verify-harness.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -9,6 +10,7 @@ import { resolve } from 'node:path';
 import { verifyWorkspaceSetup } from './verify-frontend-workspace-setup.mjs';
 import { verifyWorkspaceChat } from './verify-frontend-workspace-chat.mjs';
 import { verifyWorkspaceScope } from './verify-frontend-workspace-scope.mjs';
+import { fixtureEnvironment } from './fixture-environment.mjs';
 
 const projectRoot = resolve('.');
 const require = createRequire(import.meta.url);
@@ -79,7 +81,7 @@ async function freePort() {
 
 /** @param {string} command @param {string[]} args @param {number} [timeoutMs] */
 async function run(command, args, timeoutMs = 180_000) {
-  const child = spawn(command, args, { cwd: projectRoot, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(command, args, { cwd: projectRoot, env: fixtureEnvironment(process.env), stdio: ['ignore', 'pipe', 'pipe'] });
   activeChildren.add(child);
   child.once('exit', () => { activeChildren.delete(child); });
   let output = '';
@@ -103,7 +105,7 @@ async function waitFor(name, operation, timeoutMs = 90_000) {
     } catch (error) {
       lastError = error;
     }
-    await new Promise(resolvePromise => { setTimeout(resolvePromise, 50); });
+    await sleep(50);
   }
   throw new Error(`Timed out waiting for ${name}${lastError instanceof Error ? `: ${lastError.message}` : ''}\n${smokeOutput}`);
 }

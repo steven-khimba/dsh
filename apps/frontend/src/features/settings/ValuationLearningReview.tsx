@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { OfficeRequestError, type OfficeClient } from '../../adapters/office-client.js';
 import { createValuationLearningClient, type ValuationPolicyChange } from '../../adapters/valuation-learning-client.js';
+import { formatDisplayDateTime } from '../../shared/date-time.js';
 import { errorMessage } from '../../shared/Status.js';
 
 const labels = { pending: 'Pending proposal', trial: 'Trial', active: 'Active' } as const;
@@ -98,7 +99,7 @@ export function ValuationLearningReview({ client, confirm }: {
           <div className="settings-row">
             <label className="settings-select">Policy version<select value={version ?? ''} disabled={busy || review.history.length === 0} onChange={event => { setSelectedVersion(event.target.value); }}>
               <option value="">Choose a version</option>
-              {review.history.map(item => <option key={item.version} value={item.version}>Version {item.version} · {new Date(item.createdAt * 1000).toLocaleString('en-IE', { dateStyle: 'medium', timeStyle: 'short' })}</option>)}
+              {review.history.map(item => <option key={item.version} value={item.version}>Version {item.version} · {formatDisplayDateTime(new Date(item.createdAt * 1000))}</option>)}
             </select></label>
             <button type="button" className="settings-button quiet" disabled={busy || version === undefined} onClick={() => {
               if (version !== undefined) refresh({ action: 'rollback', version }, [`Restore valuation policy version ${String(version)}?`, 'The agency will use the shared rules and pause setting saved in this version.', 'Restore version']);

@@ -1,5 +1,6 @@
 import { HTTPException } from 'hono/http-exception';
-import { hash, now, randomToken, seal, unseal } from './security.js';
+import { audit } from './db.js';
+import { hash, now, randomToken, seal, unseal, token43Pattern } from './security.js';
 import type { Env, NativePrincipal } from './types.js';
 
 const accessLifetime = 15 * 60;
@@ -7,7 +8,7 @@ const inactivityLifetime = 30 * 86400;
 const absoluteLifetime = 90 * 86400;
 const recoveryLifetime = 60;
 
-export const nativeTokenPattern = /^[A-Za-z0-9_-]{43}$/u;
+export const nativeTokenPattern = token43Pattern;
 
 function pilotOrganisations(env: Env): string[] {
   return (env.NATIVE_IOS_ORGANISATIONS ?? '').split(',').map(id => id.trim()).filter(Boolean);
@@ -69,6 +70,23 @@ interface RefreshRow {
 }
 
 const recoveryBinding = (session: string, request: string) => `ios-refresh:${session}:${request}`;
+
+/** Issue a native session and audit the login; if the audit write fails the
+ * just-issued device session is deleted, so an unaudited login never stands. */
+export async function issueAuditedNativeSession(env: Env, userId: string): Promise<NativeCredentials> {
+  const credentials = await issueNativeSession(env, userId);
+  const selected = await env.DB.prepare(`SELECT organisation_id FROM sessions
+    WHERE token_kind='ios' AND user_id=? AND device_id=?`).bind(userId, credentials.deviceId)
+    .first<{ organisation_id: string | null }>();
+  try {
+    await audit(env, 'login', 'success', { userId, organisationId: selected?.organisation_id ?? null });
+  } catch (error) {
+    await env.DB.prepare(`DELETE FROM sessions WHERE token_kind='ios' AND user_id=? AND device_id=?`)
+      .bind(userId, credentials.deviceId).run();
+    throw error;
+  }
+  return credentials;
+}
 
 export async function refreshNativeSession(env: Env, token: string, requestId: string): Promise<NativeCredentials> {
   if (!nativeLoginEnabled(env) || !nativeTokenPattern.test(token)) throw denied();

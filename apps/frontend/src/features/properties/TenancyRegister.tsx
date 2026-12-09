@@ -26,12 +26,12 @@ import { LedgerSetup } from "./LedgerSetup.js";
 import { BankStatementIntake } from "./BankStatementIntake.js";
 import type { PropertyClient } from "../../adapters/property-client.js";
 import { OpeningBalanceReview } from "./OpeningBalanceReview.js";
-import { Status } from "./internal.js";
+import { Status, eurFormatter } from "./internal.js";
 import { humanise } from "./model.js";
 import { RegisterLink, RegisterNavigation, useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 const authorityDeclaration = "I verified that the signed landlord mandate authorises ongoing management and the selected rent collection arrangement.";
-const eur = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const eur = eurFormatter;
 
 interface TenancyRegisterProps {
   readonly operation: PropertyRegisterClient;

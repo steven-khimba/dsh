@@ -238,7 +238,7 @@ describe('gateway authorisation', () => {
     const workspaceHost = `w-${'a'.repeat(32)}.${env.WORKSPACE_DOMAIN}`;
     const response = await app.fetch(new Request(`https://${workspaceHost}/api/workspace/stop`, { method: 'POST' }), env);
     expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: expect.stringContaining('Reagent address') });
+    expect(await response.json()).toMatchObject({ error: { code: 'conflict', message: expect.stringContaining('Reagent address') } });
     expect(stub.stopWorkspace).not.toHaveBeenCalled();
   });
   it('keeps setup-only publication closed even when credentials and a valid session exist', async () => {

@@ -2,11 +2,12 @@ import { useCallback, useState } from "react";
 import {
   registerObject, registerRecord, registerRecords, registerText, type PropertyRegisterClient, type RegisterRecord,
 } from "../../adapters/property-register-client.js";
-import { formText, Status } from "./internal.js";
+import { downloadBlob } from "../../shared/download.js";
+import { cents as parseCents, formText, Status, eurFormatter } from "./internal.js";
 import { humanise } from "./model.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
-const eur = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const eur = eurFormatter;
 const declaration = "I reviewed the allocation basis, dates, caps and amounts against the approved leases and official books.";
 const closingDeclaration = "I verified the balancing debits and credits against the frozen schedule and recorded on-account demands.";
 const money = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) ? eur.format(value / 100) : "—";
@@ -176,9 +177,9 @@ function SchemeImport({ operation, draft, predecessor, onSaved }: {
 }
 
 function amountCents(amount: string) {
-  const [whole, fraction = ""] = amount.split(".");
-  if (!/^\d{1,12}(?:\.\d{1,2})?$/u.test(amount)) throw new Error("Enter an amount in euro with up to two decimal places.");
-  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  let cents: number;
+  try { cents = parseCents(amount); }
+  catch { throw new Error("Enter an amount in euro with up to two decimal places."); }
   if (cents <= 0) throw new Error("Enter a demand amount greater than zero.");
   return cents;
 }
@@ -200,14 +201,7 @@ function downloadDemand(demand: ReturnType<typeof registerObject>, line: ReturnT
     ...(demand["predecessorDemandId"] ? [`Previous balance: ${money(line["priorBalancingCents"])}`] : []),
     `${typeof amount === "number" && amount < 0 ? "Credit" : "Debit"}: ${typeof amount === "number" ? money(Math.abs(amount)) : "—"}`,
   ].join("\n");
-  const href = URL.createObjectURL(new Blob([body], { type: "text/plain;charset=utf-8" }));
-  const anchor = document.createElement("a");
-  anchor.href = href;
-  anchor.download = `${reference.replace(/[^\p{L}\p{N}._-]/gu, "-")}.txt`;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => { URL.revokeObjectURL(href); }, 1000);
+  downloadBlob(`${reference.replace(/[^\p{L}\p{N}._-]/gu, "-")}.txt`, new Blob([body], { type: "text/plain;charset=utf-8" }));
 }
 
 function ChargeDemands({ operation, schedule, onCorrection }: {

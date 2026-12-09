@@ -195,6 +195,7 @@ final class AppModel {
     #else
     guard let authentication else { return }
     let userID = profile?.user.id
+    let scope = workspaceScope
     guard let generation = await beginWorkspaceOperation() else { return }
     transitionToSignedOut()
     var cleanupMessage: String?
@@ -204,7 +205,7 @@ final class AppModel {
       guard operationGeneration == generation else { return }
       cleanupMessage = "Signed out on this iPhone. Server revocation could not be confirmed."
     }
-    if let purgeMessage = await purgeLocalData(userID: userID, generation: generation) {
+    if let purgeMessage = await purgeLocalData(userID: userID, scope: scope, generation: generation) {
       cleanupMessage = purgeMessage
     }
     guard operationGeneration == generation else { return }
@@ -312,18 +313,47 @@ private extension AppModel {
       errorMessage = message(for: error)
       return
     }
-    let revokedUserID = profile?.user.id
-    try? await authentication.clearLocalSession()
-    if let revokedUserID, let operationJournal {
-      try? await operationJournal.purge(userID: revokedUserID)
-    }
-    if let revokedUserID, let draftStore {
-      try? await draftStore.purge(userID: revokedUserID)
-    }
-    transitionToSignedOut(message: "Your secure session ended. Sign in again to continue.", keepingLaunchRoute: true)
+    let cleanupFailed = await purgeAfterBootstrapFailure(
+      userID: profile?.user.id, authentication: authentication
+    )
+    let message = cleanupFailed
+      ? "Your secure session ended. Sign in again to continue. Some encrypted data on this device could not be removed."
+      : "Your secure session ended. Sign in again to continue."
+    transitionToSignedOut(message: message, keepingLaunchRoute: true)
   }
 
-  func purgeLocalData(userID: String?, generation: Int) async -> String? {
+  /// Clears the session and removes local recovery data. With no loaded
+  /// profile (cold launch) the previous user's data cannot be scoped, so
+  /// drafts, journal and inspection photos are purged entirely. Returns
+  /// whether any removal failed so the failure can be surfaced.
+  func purgeAfterBootstrapFailure(userID: String?, authentication: AuthenticationClient) async -> Bool {
+    var cleanupFailed = false
+    await attemptPurge(&cleanupFailed) { try await authentication.clearLocalSession() }
+    if let userID {
+      if let operationJournal {
+        await attemptPurge(&cleanupFailed) { try await operationJournal.purge(userID: userID) }
+      }
+      if let draftStore { await attemptPurge(&cleanupFailed) { try await draftStore.purge(userID: userID) } }
+    } else {
+      if let operationJournal { await attemptPurge(&cleanupFailed) { try await operationJournal.purgeAll() } }
+      if let draftStore { await attemptPurge(&cleanupFailed) { try await draftStore.purgeAll() } }
+      await attemptPurge(&cleanupFailed) { try InspectionPhotoStore.purgeAll() }
+    }
+    return cleanupFailed
+  }
+
+  private func attemptPurge(_ failed: inout Bool, _ operation: () async throws -> Void) async {
+    do { try await operation() } catch { failed = true }
+  }
+
+  private func purgeInspectionPhotos(userId: String, organisationId: String, workspaceId: String) -> Bool {
+    do {
+      try InspectionPhotoStore.purgeScope(userId: userId, organisationId: organisationId, workspaceId: workspaceId)
+      return true
+    } catch { return false }
+  }
+
+  func purgeLocalData(userID: String?, scope: WorkspaceScope?, generation: Int) async -> String? {
     var cleanupMessage: String?
     if let userID, let operationJournal {
       do {
@@ -340,6 +370,11 @@ private extension AppModel {
         guard operationGeneration == generation else { return nil }
         cleanupMessage = "Signed out, but some encrypted drafts could not be removed."
       }
+    }
+    if let scope, !purgeInspectionPhotos(
+      userId: scope.userId, organisationId: scope.organisationId, workspaceId: scope.workspaceId) {
+      guard operationGeneration == generation else { return nil }
+      cleanupMessage = "Signed out, but some inspection photo drafts could not be removed."
     }
     return cleanupMessage
   }
@@ -362,6 +397,21 @@ private extension AppModel {
     let previousFeatures = featureModels
     await previousFeatures?.files?.leaveScope()
     guard operationGeneration == generation else { return nil }
+    if let previousActivities = previousFeatures?.valuationActivities {
+      await previousActivities.unregisterOutOfScope()
+      guard operationGeneration == generation else { return nil }
+    }
+    let leavingScope: Bool
+    switch launchRouteRetention {
+    case .discard: leavingScope = true
+    case .awaitingAuthentication: leavingScope = false
+    case .selectingOrganisation: leavingScope = explicitOrganisationSwitch
+    }
+    if leavingScope, let previousScope = workspaceScope, !purgeInspectionPhotos(
+      userId: previousScope.userId, organisationId: previousScope.organisationId,
+      workspaceId: previousScope.workspaceId) {
+      errorMessage = "Some inspection photo drafts from the previous workspace could not be removed."
+    }
     featureModels = nil
     workspaceScope = nil
     navigationRequest = nil
@@ -419,6 +469,7 @@ private extension AppModel {
     )
     phase = .ready
     isSwitchingOrganisation = false
+    Task { try? await draftStore.sweepExpired() }
     if let pendingLaunchRoute {
       self.pendingLaunchRoute = nil
       publishNavigationRequest(pendingLaunchRoute)

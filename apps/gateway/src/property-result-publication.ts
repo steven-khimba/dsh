@@ -4,12 +4,33 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { audit, privateWorkspace } from './db.js';
 import { getCrmScope } from './crm-access.js';
-import { base64url, boundedBody, boundedJson as parseBoundedJson, bytesToBase64, requireSameOrigin, sha256Hex } from './security.js';
+import { base64url, boundedBody, boundedJson as parseBoundedJson, bytesToBase64, decodeJsonBytes, now, requireSameOrigin, seal, sha256Hex, unseal, gatewayIdentifier } from './security.js';
 import type { AppBindings, Env, WorkspaceRecord } from './types.js';
 
-const identifier = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u);
+const identifier = gatewayIdentifier(128);
 const resultId = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
+const previewTicketPurpose = 'property-preview-ticket';
+const previewTicketLifetimeSeconds = 3600;
+interface PreviewTicketBinding { kind: 'result' | 'file'; id: string; artifactVersion: number }
+interface PreviewTicketPayload extends PreviewTicketBinding { workspaceId: string; digest: string; expiresAt: number }
+
+/** Server-issued proof that this workspace previewed the exact bytes being shared. */
+async function mintPreviewTicket(env: Env, workspaceId: string, binding: PreviewTicketBinding, verifiedDigest: string): Promise<string> {
+  const payload: PreviewTicketPayload = { workspaceId, ...binding, digest: verifiedDigest, expiresAt: now() + previewTicketLifetimeSeconds };
+  return seal(payload, previewTicketPurpose, env.TOKEN_ENCRYPTION_KEYS);
+}
+
+async function verifyPreviewTicket(env: Env, workspaceId: string, ticket: string, expected: PreviewTicketBinding & { digest: string }): Promise<void> {
+  let payload: PreviewTicketPayload;
+  try { payload = await unseal<PreviewTicketPayload>(ticket, previewTicketPurpose, env.TOKEN_ENCRYPTION_KEYS); }
+  catch { throw new HTTPException(409, { message: 'Preview this exact file before sharing it.' }); }
+  if (payload.workspaceId !== workspaceId || payload.kind !== expected.kind || payload.id !== expected.id
+    || payload.artifactVersion !== expected.artifactVersion || payload.digest !== expected.digest
+    || !Number.isSafeInteger(payload.expiresAt) || payload.expiresAt <= now()) {
+    throw new HTTPException(409, { message: 'Preview this exact file before sharing it.' });
+  }
+}
 const maximumSharedDocumentBytes = 20 * 1024 * 1024;
 const maximumCrmPropertyContextBytes = 1024 * 1024;
 const maximumCrmDocumentReceiptBytes = 256 * 1024;
@@ -30,7 +51,7 @@ const destination = z.object({
 
 const unverifiedDestination = destination.safeExtend({
   propertyId: identifier,
-  confirmedExactPreview: z.literal(true),
+  previewTicket: z.string().min(1).max(8192),
   confirmedUnverifiedOrigin: z.literal(true),
 }).strict().superRefine((value, issue) => {
   if (value.ownerKind === 'property' && value.ownerId !== value.propertyId) {
@@ -40,7 +61,7 @@ const unverifiedDestination = destination.safeExtend({
 
 const resultDestination = destination.safeExtend({
   propertyId: identifier,
-  confirmedExactPreview: z.literal(true),
+  previewTicket: z.string().min(1).max(8192),
   confirmedUnverifiedOrigin: z.literal(true).optional(),
 }).strict().superRefine((value, issue) => {
   if (value.ownerKind === 'property' && value.ownerId !== value.propertyId) {
@@ -87,7 +108,7 @@ function requiredHeader(response: Response, name: string): string {
 }
 
 async function boundedJson(request: Request): Promise<unknown> {
-  try { return JSON.parse(new TextDecoder().decode(await boundedBody(request, 16 * 1024))); }
+  try { return decodeJsonBytes(await boundedBody(request, 16 * 1024)); }
   catch (error) {
     if (error instanceof HTTPException) throw error;
     throw new HTTPException(400, { message: 'The shared-document request is invalid.' });
@@ -128,7 +149,8 @@ function privatePropertyFileMetadata(response: Response): PrivatePropertyFileMet
   return value;
 }
 
-async function safePrivatePreview(response: Response, encodedFilename: string, digestHeader: string): Promise<Response> {
+async function safePrivatePreview(response: Response, encodedFilename: string, digestHeader: string,
+  ticket?: { env: Env; workspaceId: string; binding: PreviewTicketBinding }): Promise<Response> {
   if (!response.ok) {
     await response.body?.cancel();
     return new Response(response.status === 404 ? 'Private file not found' : 'Private file unavailable', { status: response.status });
@@ -154,7 +176,7 @@ async function safePrivatePreview(response: Response, encodedFilename: string, d
   const mediaType = contentType.split(';', 1)[0]!.trim().toLowerCase();
   const safeInline = mediaType === 'application/pdf' || mediaType === 'text/plain'
     || ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'].includes(mediaType);
-  return new Response(bytes, { headers: {
+  const headers: Record<string, string> = {
     'content-type': safeInline ? contentType : 'application/octet-stream',
     'content-length': String(bytes.byteLength),
     'content-disposition': `${safeInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(filename)}`,
@@ -162,7 +184,9 @@ async function safePrivatePreview(response: Response, encodedFilename: string, d
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
     'cache-control': 'private, no-store',
-  } });
+  };
+  if (ticket) headers['x-office-preview-ticket'] = await mintPreviewTicket(ticket.env, ticket.workspaceId, ticket.binding, expectedDigest);
+  return new Response(bytes, { headers });
 }
 
 /** Decode only server-authored headers from the user's private Workspace Durable Object. */
@@ -348,6 +372,8 @@ async function sharePropertyResult(
   if (bytes.byteLength !== metadata.bytes || await sha256Hex(bytes) !== metadata.digest) {
     throw new HTTPException(409, { message: 'The private file changed before it could be shared.' });
   }
+  await verifyPreviewTicket(env, workspace.id, input.previewTicket,
+    { kind: 'result', id: metadata.referenceId, artifactVersion: metadata.artifactVersion, digest: metadata.digest });
   if (metadata.attributed) {
     if (metadata.propertyId !== input.propertyId
       || input.ownerKind === 'property' && input.ownerId !== metadata.propertyId
@@ -414,6 +440,8 @@ async function sharePrivatePropertyFile(
   if (bytes.byteLength !== metadata.bytes || await sha256Hex(bytes) !== metadata.digest) {
     throw new HTTPException(409, { message: 'The selected private file bytes changed before they could be shared.' });
   }
+  await verifyPreviewTicket(env, workspace.id, input.previewTicket,
+    { kind: 'file', id: metadata.artifactId, artifactVersion: metadata.artifactVersion, digest: metadata.digest });
   const instructionId = input.ownerKind === 'instruction' ? input.ownerId : null;
   const response = await crmDocumentCreate(request, env, {
     organisationId: workspace.organisation_id, userId: workspace.user_id,
@@ -475,7 +503,8 @@ export async function handlePropertyResultRequest(
     }).strict().parse(Object.fromEntries(url.searchParams));
     await stub.initialise(workspace.id);
     const file = await stub.propertyFile(resultId.parse(filePreview[1]), query.artifactVersion, query.digest, query.bytes);
-    return safePrivatePreview(file, file.headers.get('x-office-private-file-filename') ?? 'private-file', 'x-office-private-file-digest');
+    return safePrivatePreview(file, file.headers.get('x-office-private-file-filename') ?? 'private-file', 'x-office-private-file-digest',
+      { env, workspaceId: workspace.id, binding: { kind: 'file', id: resultId.parse(filePreview[1]), artifactVersion: query.artifactVersion } });
   }
   if (fileList || fileShare || filePreview) return new Response(null, { status: 405, headers: { allow: fileShare ? 'POST' : 'GET' } });
   let decodedSessionId: string;
@@ -493,14 +522,18 @@ export async function handlePropertyResultRequest(
   if (preview && request.method === 'GET') {
     await stub.initialise(workspace.id);
     const result = await stub.propertyResult(sessionId, resultId.parse(preview[2]));
-    return safePrivatePreview(result, result.headers.get('x-office-result-filename') ?? 'private-result', 'x-office-result-digest');
+    const metadata = propertyResultMetadata(result);
+    return safePrivatePreview(result, result.headers.get('x-office-result-filename') ?? 'private-result', 'x-office-result-digest',
+      { env, workspaceId: workspace.id, binding: { kind: 'result', id: metadata.referenceId, artifactVersion: metadata.artifactVersion } });
   }
   if (eventPreview && request.method === 'GET') {
     const seq = z.coerce.number().int().nonnegative().parse(eventPreview[2]);
     const index = z.coerce.number().int().nonnegative().max(7).parse(eventPreview[3]);
     await stub.initialise(workspace.id);
     const result = await stub.propertyResultAtEvent(sessionId, seq, index);
-    return safePrivatePreview(result, result.headers.get('x-office-result-filename') ?? 'private-result', 'x-office-result-digest');
+    const metadata = propertyResultMetadata(result);
+    return safePrivatePreview(result, result.headers.get('x-office-result-filename') ?? 'private-result', 'x-office-result-digest',
+      { env, workspaceId: workspace.id, binding: { kind: 'result', id: metadata.referenceId, artifactVersion: metadata.artifactVersion } });
   }
   return new Response(null, { status: 405, headers: { allow: share ? 'POST' : 'GET' } });
 }
@@ -532,7 +565,9 @@ propertyResults.get('/:sessionId/:referenceId/preview', async c => {
   const stub = resultWorkspace(c.env, workspace.id);
   await stub.initialise(workspace.id);
   const result = await stub.propertyResult(sessionId, referenceId);
-  return safePrivatePreview(result, result.headers.get('x-office-result-filename') ?? 'private-result', 'x-office-result-digest');
+  const metadata = propertyResultMetadata(result);
+  return safePrivatePreview(result, result.headers.get('x-office-result-filename') ?? 'private-result', 'x-office-result-digest',
+    { env: c.env, workspaceId: workspace.id, binding: { kind: 'result', id: metadata.referenceId, artifactVersion: metadata.artifactVersion } });
 });
 
 propertyResults.get('/event/:sessionId/:eventSeq/:index/preview', async c => {
@@ -543,7 +578,9 @@ propertyResults.get('/event/:sessionId/:eventSeq/:index/preview', async c => {
   const stub = resultWorkspace(c.env, workspace.id);
   await stub.initialise(workspace.id);
   const result = await stub.propertyResultAtEvent(sessionId, eventSeq, index);
-  return safePrivatePreview(result, result.headers.get('x-office-result-filename') ?? 'private-result', 'x-office-result-digest');
+  const metadata = propertyResultMetadata(result);
+  return safePrivatePreview(result, result.headers.get('x-office-result-filename') ?? 'private-result', 'x-office-result-digest',
+    { env: c.env, workspaceId: workspace.id, binding: { kind: 'result', id: metadata.referenceId, artifactVersion: metadata.artifactVersion } });
 });
 
 propertyFiles.get('/', async c => {
@@ -569,5 +606,6 @@ propertyFiles.get('/:artifactId/preview', async c => {
   const stub = resultWorkspace(c.env, workspace.id);
   await stub.initialise(workspace.id);
   const file = await stub.propertyFile(resultId.parse(c.req.param('artifactId')), query.artifactVersion, query.digest, query.bytes);
-  return safePrivatePreview(file, file.headers.get('x-office-private-file-filename') ?? 'private-file', 'x-office-private-file-digest');
+  return safePrivatePreview(file, file.headers.get('x-office-private-file-filename') ?? 'private-file', 'x-office-private-file-digest',
+    { env: c.env, workspaceId: workspace.id, binding: { kind: 'file', id: resultId.parse(c.req.param('artifactId')), artifactVersion: query.artifactVersion } });
 });

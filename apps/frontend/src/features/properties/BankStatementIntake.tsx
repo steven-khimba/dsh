@@ -1,13 +1,14 @@
 import { useCallback, useState } from "react";
 import { downloadRegisterFile, encodeSignedReport, registerObject, registerRecords, registerText, type PropertyRegisterClient } from "../../adapters/property-register-client.js";
-import { formText, Status } from "./internal.js";
+import { downloadBlob } from "../../shared/download.js";
+import { formText, Status, eurFormatter } from "./internal.js";
 import { RegisterEvidenceDocumentPages, useRegisterEvidenceDocuments } from "./register-evidence-documents.js";
 import { BankReturnMatch } from "./TenancyBankReturns.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 type Row = ReturnType<typeof registerObject>;
 type StatementManifest = Row & { readonly rows: readonly Row[] };
-const euro = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" });
+const euro = eurFormatter;
 const acceptedManifestFields = new Set(["periodStart", "periodEnd", "openingBalanceCents", "closingBalanceCents", "completeStatement", "rows"]);
 const correctionRowFields = new Set(["rowId", "sourceOrdinal", "transactionDate", "description", "debitCents", "creditCents", "runningBalanceCents", "sourceTransactionId"]);
 
@@ -47,14 +48,7 @@ async function readCorrection(file: File, importId: string, rows: readonly Row[]
 }
 
 function downloadCorrection(importId: string, manifest: ReturnType<typeof correctionManifest>) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify({ importId, ...manifest }, null, 2)], { type: "application/json" }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = "statement-correction.json";
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  setTimeout(() => { URL.revokeObjectURL(url); }, 1000);
+  downloadBlob("statement-correction.json", new Blob([JSON.stringify({ importId, ...manifest }, null, 2)], { type: "application/json" }));
 }
 
 function amount(value: unknown): string {

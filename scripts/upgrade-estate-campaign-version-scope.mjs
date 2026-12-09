@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { describeUpgradeTarget, removeConfigOnExit, resolveUpgradeEnvironment } from './d1-upgrade.mjs';
 import { resolve } from 'node:path';
 import { configuration } from './config.mjs';
 import { isDirectExecution } from './guard-filesystem.mjs';
@@ -98,13 +99,15 @@ export function assertCampaignSchemaUpgradeVerified(results, before) {
 }
 
 export async function campaignSchemaUpgrade(argv = process.argv.slice(2)) {
-  const environment = argv.find(argument => !argument.startsWith('--')) ?? 'production';
+  const environment = resolveUpgradeEnvironment(argv);
   if (environment !== 'production') throw new Error('This approved operation is restricted to production.');
   const apply = argv.includes('--apply');
   const gateConfirmed = argv.includes('--maintenance-gate-confirmed');
   if (apply && !gateConfirmed) throw new Error('Pass --maintenance-gate-confirmed only after the deployed Estate write gate is live and in-flight requests have drained.');
 
   const { settings, path } = await configuration(environment);
+  describeUpgradeTarget(environment, settings);
+  removeConfigOnExit(path);
   const execute = sql => wrangler(['d1', 'execute', settings.databaseName, '--remote', '--command', sql, '--config', path, '--json']);
   const executeOperation = () => wrangler(
     ['d1', 'execute', settings.databaseName, '--remote', '--file', operationPath, '--config', path, '--yes'],

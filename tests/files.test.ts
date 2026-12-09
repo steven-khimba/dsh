@@ -298,3 +298,70 @@ it('saves the new name before removing the old name and does not restore deleted
   await expect(readFile(join(dir, 'old.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
   await expect(readFile(join(dir, 'new.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
+it('does not overwrite an unsynced local edit after a restart when no known entry exists', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-restart-conflict-')));
+  dirs.push(dir);
+  vi.stubEnv('OFFICE_WORKSPACE_ROOT', dir);
+  await writeFile(join(dir, 'report.txt'), 'unsynced local edit');
+  const remote = 'remote version';
+  const digest = createHash('sha256').update(remote).digest('hex');
+  vi.stubGlobal('fetch', vi.fn(async (url: URL) =>
+    url.pathname === '/files'
+      ? Response.json([{ id: 'remote-1', filename: 'report.txt', kind: 'generated', bytes: Buffer.byteLength(remote), digest, version: 2 }])
+      : new Response(remote)));
+  // Fresh module state simulates a container restart: the known manifest is empty.
+  vi.resetModules();
+  const restarted = await import('../packages/hosted-office/src/files.js');
+  await expect(restarted.hydrateFiles()).rejects.toThrow('Save or rename your local changes to report.txt');
+  expect(await readFile(join(dir, 'report.txt'), 'utf8')).toBe('unsynced local edit');
+});
+it('restores the highest-version duplicate row regardless of manifest order', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-dedupe-')));
+  dirs.push(dir);
+  vi.stubEnv('OFFICE_WORKSPACE_ROOT', dir);
+  const contents: Record<string, string> = { v1: 'first version', v2: 'second version', v3: 'third version' };
+  const rows = (['v1', 'v3', 'v2'] as const).map(id => ({
+    id, filename: 'report.txt', kind: 'generated',
+    bytes: Buffer.byteLength(contents[id]!), digest: createHash('sha256').update(contents[id]!).digest('hex'),
+    version: Number(id.slice(1)),
+  }));
+  const fetch = vi.fn(async (url: URL) => url.pathname === '/files'
+    ? Response.json(rows)
+    : new Response(contents[url.pathname.slice('/files/'.length)]!));
+  vi.stubGlobal('fetch', fetch);
+  await files.hydrateFiles();
+  expect(await readFile(join(dir, 'report.txt'), 'utf8')).toBe('third version');
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(String(fetch.mock.calls[1]![0])).toContain('/files/v3');
+});
+it('does not let one caller abort fail a concurrent syncFiles caller', async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'dsh-files-per-caller-')));
+  dirs.push(dir);
+  vi.stubEnv('OFFICE_WORKSPACE_ROOT', dir);
+  await writeFile(join(dir, 'shared.txt'), 'shared content');
+  let uploads = 0;
+  let started!: () => void;
+  const uploadStarted = new Promise<void>(resolve => { started = resolve; });
+  vi.stubGlobal('fetch', vi.fn(async (_url: URL, init?: RequestInit) => {
+    uploads += 1;
+    if (uploads === 1) {
+      started();
+      await new Promise<never>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    }
+    const bytes = new Uint8Array(await new Response(init?.body).arrayBuffer());
+    return Response.json({
+      id: crypto.randomUUID(), filename: 'shared.txt', kind: 'generated', bytes: bytes.length,
+      digest: createHash('sha256').update(bytes).digest('hex'), contentType: 'text/plain', version: uploads,
+    });
+  }));
+  const controller = new AbortController();
+  const first = files.syncFiles(controller.signal);
+  await uploadStarted;
+  const second = files.syncFiles();
+  controller.abort(new Error('first caller deadline'));
+  await expect(first).rejects.toThrow('first caller deadline');
+  await second;
+  expect(uploads).toBeGreaterThanOrEqual(2);
+});

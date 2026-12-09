@@ -22,9 +22,11 @@ function execution(callId = 'call-1') {
   } as never;
 }
 
-function questions(answer: 'send' | 'cancel' | 'timeout' | 'custom') {
+function questions(answer: 'send' | 'cancel' | 'timeout' | 'custom' | 'void' | 'send-for-void') {
   const ask = vi.fn(async () => {
     if (answer === 'timeout') throw new Error('The question timed out.');
+    if (answer === 'void') return { answers: [{ id: 'signudoc-void-confirm', selected: ['Void'] }] };
+    if (answer === 'send-for-void') return { answers: [{ id: 'signudoc-void-confirm', selected: ['Send'] }] };
     if (answer === 'cancel') return { answers: [{ id: 'signudoc-send-confirm', selected: [] }] };
     if (answer === 'custom') return { answers: [{ id: 'signudoc-send-confirm', selected: [], custom: 'yes' }] };
     return { answers: [{ id: 'signudoc-send-confirm', selected: ['Send'] }] };
@@ -32,7 +34,7 @@ function questions(answer: 'send' | 'cancel' | 'timeout' | 'custom') {
   return { ask } as never;
 }
 
-function tool(name: string, answer: 'send' | 'cancel' | 'timeout' | 'custom' = 'send') {
+function tool(name: string, answer: 'send' | 'cancel' | 'timeout' | 'custom' | 'void' | 'send-for-void' = 'send') {
   const found = signudocTools(questions(answer)).find(candidate => candidate.name === name);
   if (!found) throw new Error(`missing ${name}`);
   return found as never as { execute: (args: unknown, exec: unknown) => Promise<any> };
@@ -131,8 +133,55 @@ describe('SignuDoc tools', () => {
     const cancelled = await tool('signudoc_void', 'cancel').execute({ envelopeId: 'env-123', reason: 'Wrong version' }, execution());
     expect(cancelled).toMatchObject({ outcome: 'cancelled' });
     expect(fetch).not.toHaveBeenCalled();
-    const voided = await tool('signudoc_void', 'send').execute({ envelopeId: 'env-123', reason: 'Wrong version' }, execution());
+    const voided = await tool('signudoc_void', 'void').execute({ envelopeId: 'env-123', reason: 'Wrong version' }, execution());
     expect(voided).toMatchObject({ status: 'voided' });
     expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({ reason: 'Wrong version' });
+  });
+
+  it('uses a dedicated Void confirmation, never the Send label', async () => {
+    const fetch = stubFetch(() => Response.json({ ...envelope, status: 'voided' }));
+    const declined = await tool('signudoc_void', 'send-for-void').execute({ envelopeId: 'env-123', reason: 'Wrong version' }, execution());
+    expect(declined).toMatchObject({ outcome: 'cancelled' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('shows the confirmed document path, size and digest in the confirmation question', async () => {
+    const { createHash } = await import('node:crypto');
+    const digest = createHash('sha256').update(pdf).digest('hex');
+    let question: any;
+    const ask = vi.fn(async (input: any) => {
+      question = input.questions[0];
+      return { answers: [{ id: 'signudoc-send-confirm', selected: ['Send'] }] };
+    });
+    stubFetch(() => Response.json(envelope));
+    const found = signudocTools({ ask } as never).find(candidate => candidate.name === 'signudoc_send') as never as { execute: (args: unknown, exec: unknown) => Promise<any> };
+    await found.execute(sendArgs, execution());
+    expect(question.id).toBe('signudoc-send-confirm');
+    expect(question.detail).toContain(`NDA.pdf (${Buffer.byteLength(pdf)} bytes, sha256 ${digest})`);
+  });
+
+  it('re-reads the document after confirmation and refuses a changed version', async () => {
+    const ask = vi.fn(async () => {
+      await writeFile(join(workspace, 'NDA.pdf'), '%PDF-1.4\nchanged after confirmation\n');
+      return { answers: [{ id: 'signudoc-send-confirm', selected: ['Send'] }] };
+    });
+    const fetch = stubFetch(() => Response.json(envelope));
+    const found = signudocTools({ ask } as never).find(candidate => candidate.name === 'signudoc_send') as never as { execute: (args: unknown, exec: unknown) => Promise<any> };
+    await expect(found.execute(sendArgs, execution())).rejects.toThrow('changed after confirmation');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on an invalid OFFICE_SIGNUDOC_MAX_FILE_BYTES deployment limit', async () => {
+    const prior = process.env.OFFICE_SIGNUDOC_MAX_FILE_BYTES;
+    process.env.OFFICE_SIGNUDOC_MAX_FILE_BYTES = 'not-a-number';
+    try {
+      const fetch = stubFetch(() => Response.json(envelope));
+      await expect(tool('signudoc_send').execute(sendArgs, execution()))
+        .rejects.toThrow('Invalid OFFICE_SIGNUDOC_MAX_FILE_BYTES deployment limit');
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      if (prior === undefined) delete process.env.OFFICE_SIGNUDOC_MAX_FILE_BYTES;
+      else process.env.OFFICE_SIGNUDOC_MAX_FILE_BYTES = prior;
+    }
   });
 });

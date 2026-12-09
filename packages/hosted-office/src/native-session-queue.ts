@@ -1,12 +1,12 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { IncomingMessage } from 'node:http';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-api-session-controller';
 import type { QueueAction } from '@deepseek-ai/dsh-api-session-controller/types';
 import type { UserMessage } from '@deepseek-ai/dsh-llm';
 import type { SessionId } from '@deepseek-ai/dsh-session';
-import { gateway } from './client.js';
+import { checkNativeAuthority, nativeAdmissionId, readBoundedJson, writeJson } from './http.js';
 import { isReservedVolatileIdentity, type RemotePersistence } from './persistence.js';
 
 const maximumRequestBytes = 256 * 1024;
@@ -15,7 +15,6 @@ const maximumEventCount = 50_000;
 const maximumTextLength = 32_000;
 const maximumItemIdLength = 256;
 const maximumPageSize = 10;
-const admissionPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const revisionPattern = /^[0-9a-f]{64}$/u;
 const cursorPattern = /^([1-9][0-9]{0,4})\.([a-f0-9]{64})$/u;
 
@@ -40,17 +39,10 @@ type QueueInput = { sessionId: SessionId } & (
 );
 
 async function queueInput(req: IncomingMessage): Promise<QueueInput> {
-  const chunks: Buffer[] = [];
-  let length = 0;
-  for await (const chunk of req) {
-    const bytes = Buffer.from(chunk as Uint8Array);
-    length += bytes.byteLength;
-    if (length > maximumRequestBytes) throw new QueueError(413, 'size_limit', 'The queue request is too large.');
-    chunks.push(bytes);
-  }
-  let value: unknown;
-  try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(Buffer.concat(chunks))) as unknown; }
-  catch { throw invalidInput(); }
+  const value = await readBoundedJson(req, maximumRequestBytes, {
+    tooLarge: () => new QueueError(413, 'size_limit', 'The queue request is too large.'),
+    invalid: invalidInput,
+  });
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw invalidInput();
   const { conversationId, kind, cursor, itemId, expectedRevision, text } = value as Record<string, unknown>;
   const keys = Object.keys(value).length;
@@ -73,16 +65,6 @@ async function queueInput(req: IncomingMessage): Promise<QueueInput> {
     return { sessionId, kind, itemId, expectedRevision, action: { kind, content: [{ type: 'text', text }] } };
   }
   throw invalidInput();
-}
-
-async function checkAuthority(admissionId: string, sessionId: SessionId, signal: AbortSignal): Promise<void> {
-  const response = await fetch(new URL('/native-rename/authority', gateway()), {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ admissionId, conversationId: sessionId }), signal,
-  });
-  if (response.status === 204) return;
-  await response.body?.cancel().catch(() => {});
-  if (response.status === 401) throw unauthorised();
-  throw unavailable();
 }
 
 function humanItem(message: UserMessage): boolean {
@@ -134,11 +116,6 @@ function queuePage(agent: Agent, offset: number, project: (location: QueueLocati
   return { items, nextOffset: null, available: true };
 }
 
-function json(res: ServerResponse, status: number, data: object): void {
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
-  res.end(JSON.stringify(data));
-}
-
 /** A scoped projection and CAS bridge into the ordinary web queue controller. */
 export function installNativeSessionQueue(ctx: Context, persistence: RemotePersistence, quiescing: () => boolean) {
   const secret = randomBytes(32);
@@ -162,19 +139,19 @@ export function installNativeSessionQueue(ctx: Context, persistence: RemotePersi
     try {
       if (req.method !== 'POST') throw new QueueError(405, 'invalid_request', 'The queue request requires POST.');
       if (quiescing()) throw unavailable();
-      const admissionId = req.headers['x-office-conversation-admission'];
-      if (typeof admissionId !== 'string' || admissionId.length !== 36 || !admissionPattern.test(admissionId)) throw unauthorised();
+      const admissionId = nativeAdmissionId(req, 'x-office-conversation-admission');
+      if (admissionId === undefined) throw unauthorised();
       const input = await queueInput(req);
       const { sessionId } = input;
       if (isReservedVolatileIdentity(sessionId)) throw changed();
       if (quiescing() || res.destroyed) throw unavailable();
       const signal = AbortSignal.timeout(30_000);
-      await checkAuthority(admissionId, sessionId, signal);
+      await checkNativeAuthority(admissionId, sessionId, signal, { unauthorised, unavailable });
       if (quiescing() || res.destroyed) throw unavailable();
       const agent = ctx.agents.get(sessionId);
       if (!agent || ctx.sessions.get(sessionId) !== agent.session || agent.session.header.origin === 'subagent') {
         if (input.kind !== 'list' || input.cursor) throw changed();
-        json(res, 200, { items: [], nextCursor: null, available: false });
+        writeJson(res, 200, { items: [], nextCursor: null, available: false });
         return;
       }
       const session = agent.session;
@@ -195,7 +172,7 @@ export function installNativeSessionQueue(ctx: Context, persistence: RemotePersi
         }
         const { items, nextOffset, available } = queuePage(agent, input.cursor?.offset ?? 0, project);
         const nextCursor = nextOffset === null ? null : `${nextOffset}.${cursorTag(membershipTag ?? membership(sessionId, agent), nextOffset)}`;
-        json(res, 200, { items, nextCursor, available });
+        writeJson(res, 200, { items, nextCursor, available });
         return;
       }
       let target: QueueLocation | undefined;
@@ -222,12 +199,12 @@ export function installNativeSessionQueue(ctx: Context, persistence: RemotePersi
         if (!grouped || !stillAttached()) throw unconfirmed();
         const storedEventCount = await persistence.flushSession(sessionId, signal);
         if (!stillAttached() || storedEventCount < requiredEventCount) throw unconfirmed();
-        if (!res.destroyed) json(res, 200, receipt);
+        if (!res.destroyed) writeJson(res, 200, receipt);
       } catch { throw unconfirmed(); }
     } catch (error) {
       if (res.destroyed) return;
       const failure = error instanceof QueueError ? error : unavailable();
-      json(res, failure.status, { error: failure.message, code: failure.code });
+      writeJson(res, failure.status, { error: failure.message, code: failure.code });
     }
   } });
 }

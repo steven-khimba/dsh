@@ -1,3 +1,4 @@
+import { asRecord as record } from '../shared/unknown.js';
 const databaseName = 'dsh-office-private-drafts-v1';
 const maxAge = 30 * 24 * 60 * 60 * 1000;
 
@@ -67,8 +68,6 @@ interface OnlineTarget {
   removeEventListener(type: 'online', listener: EventListener): void;
 }
 
-const record = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const isDraftBase = (value: unknown): value is DraftBase =>
   value === null || typeof value === 'string' || typeof value === 'number';
 const isDraftEntry = (value: unknown): value is DraftEntry => {

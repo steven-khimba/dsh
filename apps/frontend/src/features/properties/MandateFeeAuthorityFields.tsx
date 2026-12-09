@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { formText } from "./internal.js";
+import { cents as parseCents, formatEurCents, formText } from "./internal.js";
 
 export const fixedAgencyFeeReviewDeclaration = "I verified that the typed fixed fee, VAT, payment trigger, occurrence limit and permission to apply client money match the exact reviewed agreement.";
 
@@ -17,7 +17,7 @@ export interface FixedAgencyFeeAuthority {
   readonly clientMoneyApplicationAuthorised: true;
 }
 
-const euro = (cents: number) => `€${(cents / 100).toFixed(2)}`;
+const euro = formatEurCents;
 
 export function fixedAgencyFeeFieldValues(fee: FixedAgencyFeeAuthority) {
   return {
@@ -27,11 +27,8 @@ export function fixedAgencyFeeFieldValues(fee: FixedAgencyFeeAuthority) {
 }
 
 function cents(value: string, label: string): number {
-  if (!/^\d+(?:\.\d{1,2})?$/u.test(value)) throw new Error(`Enter ${label} as a positive euro amount with no more than two decimals.`);
-  const [whole = "0", fractional = ""] = value.split(".");
-  const amount = Number(whole) * 100 + Number(fractional.padEnd(2, "0"));
-  if (!Number.isSafeInteger(amount) || amount < 0) throw new Error(`Enter a valid ${label}.`);
-  return amount;
+  try { return parseCents(value); }
+  catch { throw new Error(`Enter ${label} as a positive euro amount with no more than two decimals.`); }
 }
 
 function basisPoints(value: string): number {

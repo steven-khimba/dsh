@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
+import { isDirectExecution } from './guard-filesystem.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { build, transform } from 'esbuild';
 import { patchClientLayout } from '../runtime/patch-client-layout.mjs';
 import { patchChatMessageNavigation } from '../runtime/patch-chat-message-navigation.mjs';
@@ -75,4 +75,4 @@ export async function buildPackages() {
   return withFrontendBuildLock(producePackages);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await buildPackages();
+if (isDirectExecution(import.meta.url)) await buildPackages();

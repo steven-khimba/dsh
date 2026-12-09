@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium, webkit } from 'playwright';
 import { assertBrowserPolicyUnpatched, patchBrowserPolicy } from '../runtime/patch-browser-policy.mjs';
+import { fixtureEnvironment } from './fixture-environment.mjs';
 
 /** @param {Record<string, any>} env */
 export async function verifyWorkspaceSetup(env) {
@@ -38,7 +39,7 @@ export async function verifyWorkspaceSetup(env) {
   lifecycle.smoke = capture(spawn(process.execPath, ['scripts/smoke.mjs'], {
     cwd: projectRoot,
     env: {
-      ...process.env,
+      ...fixtureEnvironment(),
       ...(policyEnabled ? { DSH_ENABLE_BROWSER_PRODUCT_POLICY: '1' } : {}),
       OFFICE_SMOKE_DATA: dataRoot,
       OFFICE_BRIDGE_PORT: String(lifecycle.runtimePort),

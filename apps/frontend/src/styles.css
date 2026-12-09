@@ -64,9 +64,6 @@ button:disabled { cursor:default; opacity:.55 }
 .file-list li > strong { overflow-wrap:anywhere; }
 .file-list li > span { grid-column:1; }
 .file-list li > .actions { grid-column:2; grid-row:1 / span 2; }
-.file-actions { position:relative; }
-.file-actions summary { cursor:pointer; min-height:var(--control-min-size); display:flex; align-items:center; color:var(--blue); }
-.file-actions[open] button { display:block; }
 @media(max-width:767px) {
   input,select,textarea { font-size:var(--mobile-field-font-size); }
   .file-list li { grid-template-columns:minmax(0,1fr); }

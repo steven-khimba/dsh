@@ -134,7 +134,9 @@ deploying. Do not apply either operation file as individual statements.
 Existing databases created with the misleading `crm_brochure_*` names must rename
 those four DSH-owned tables and their indexes before deploying a Worker that uses
 the `dsh_brochure_*` names. Inspect production without changing it using
-`npm run db:upgrade:brochure-table-names`. For staging, append `-- staging`.
+`npm run db:upgrade:brochure-table-names -- production` (use `staging` for the
+staging database). Every upgrade command requires the target environment
+explicitly and prints the resolved account and database before applying.
 The command accepts only an exact legacy schema or an exact current schema; it
 rejects partial and mixed renames and verifies the rest of the DSH-owned schema.
 
@@ -147,7 +149,7 @@ post-upgrade counts are separate reads and can race with a writer when traffic i
 not quiesced.
 
 Apply the production rename with
-`npm run db:upgrade:brochure-table-names -- --apply --maintenance-gate-confirmed`,
+`npm run db:upgrade:brochure-table-names -- production --apply --maintenance-gate-confirmed`,
 or append `staging --apply --maintenance-gate-confirmed` for staging. The explicit
 gate flag records the operator's confirmation and the helper also refuses to run
 while a reservation remains queued, running or retrying. Before the atomic D1 file import, the command
@@ -180,9 +182,9 @@ its address evidence and prior revisions remain available.
 
 Existing databases created before the agency email address directory lack the
 `estate_settings.email_addresses_json` column. Check production without changing
-it using `npm run db:upgrade:agency-email-addresses`. Apply the additive upgrade
-with `npm run db:upgrade:agency-email-addresses -- --apply`. For staging, insert
-`staging` before `--apply`. The command inspects the exact column definition and
+it using `npm run db:upgrade:agency-email-addresses -- production`. Apply the
+additive upgrade with `npm run db:upgrade:agency-email-addresses -- production
+--apply`. For staging, substitute `staging`. The command inspects the exact column definition and
 is safe to repeat: a current database is verified and left unchanged. Before an
 alteration it records a D1 Time Travel bookmark; afterwards it checks the column
 again and runs the normal canonical schema verifier. Retain the bookmark with the
@@ -197,7 +199,7 @@ The approved production operation rebuilds the three campaign tables in place. T
 
 Before the rebuild, execute `db/operations/pause-estate-campaign-writes.sql` as one remote D1 batch. Its nine `BEFORE INSERT`, `UPDATE` and `DELETE` triggers block writes to campaigns, campaign files and approvals even from an HTTP request or Durable Object alarm that began before the pause. Record the IDs of currently enabled Estate agencies, set their `estate_settings.enabled` values to `0`, and confirm no Estate job is queued, retrying or running. Do not rely on disabling settings alone: an already-authorised request may have passed that check.
 
-Run `npm run db:upgrade:campaign-version-scope -- --apply --maintenance-gate-confirmed`. The operator refuses unless all nine write guards exist, every Estate agency is disabled, no active job exists, no helper remains and the old constraint is present. It obtains and prints a fresh Time Travel bookmark, submits the rebuild as one D1 batch, then checks campaign/file/approval counts, helper removal, both storage-quota triggers, all nine write guards, foreign keys, D1's supported `quick_check` consistency result and the new constraint. The batch copies the two child tables before dropping them, avoiding `ON DELETE CASCADE` data loss, and leaves the write guards installed on the renamed canonical tables.
+Run `npm run db:upgrade:campaign-version-scope -- production --apply --maintenance-gate-confirmed` (substitute `staging` for the staging database). The operator refuses unless all nine write guards exist, every Estate agency is disabled, no active job exists, no helper remains and the old constraint is present. It obtains and prints a fresh Time Travel bookmark, submits the rebuild as one D1 batch, then checks campaign/file/approval counts, helper removal, both storage-quota triggers, all nine write guards, foreign keys, D1's supported `quick_check` consistency result and the new constraint. The batch copies the two child tables before dropping them, avoiding `ON DELETE CASCADE` data loss, and leaves the write guards installed on the renamed canonical tables.
 
 Let the normal deployment schema check pass, deploy the exact pushed release and complete signed-in campaign acceptance while writes remain paused. Then execute `db/operations/resume-estate-campaign-writes.sql` as one D1 batch and restore only the agency IDs that were enabled before the pause. Retain the Time Travel bookmark and count receipts with the release evidence. If migration or acceptance does not verify, keep the guards and agencies disabled while deciding whether to restore the bookmark; do not accept new writes first.
 
@@ -417,7 +419,7 @@ fixed upstream release is available, repeating extglobs match literally. The
 upstream package version still appears in `npm audit`. Run
 `npm run check:picomatch` to verify the local fix.
 
-Use separate settings, secrets, OAuth apps and storage for production. Run `node scripts/deploy.mjs production` only after staging acceptance. Both staging and production builds enforce the reviewed browser-operation policy, so a production rebuild cannot silently select the unrestricted policy variant. Promote a qualified immutable image digest when the deployment workflow supports it; matching build flags do not by themselves prove image identity. `npm run build` checks Worker bundling without publishing. Deployment requires Docker and an authenticated Cloudflare CLI with Workers, Containers, D1 and R2 permissions.
+Use separate settings, secrets, OAuth apps and storage for production. Run `node scripts/deploy.mjs production` only after staging acceptance. The deploy prints the resolved account, database and origin and asks you to type the database name before uploading; pass `--confirm-production` to skip the prompt in a scripted run. Both staging and production builds enforce the reviewed browser-operation policy, so a production rebuild cannot silently select the unrestricted policy variant. Promote a qualified immutable image digest when the deployment workflow supports it; matching build flags do not by themselves prove image identity. `npm run build` checks Worker bundling without publishing. Deployment requires Docker and an authenticated Cloudflare CLI with Workers, Containers, D1 and R2 permissions.
 
 `npm run check` starts with `check:tables` and `check:ownership`. Every new table name
 requires explicit user approval recorded in [TABLE-APPROVALS.md](TABLE-APPROVALS.md).
@@ -781,7 +783,7 @@ rights and alt-text review are complete.
 
 When a reviewed release changes only Worker code and must leave both configured
 Container applications untouched, run `node scripts/deploy.mjs production
---worker-only`. This passes Cloudflare's `--containers-rollout none` option and
+--worker-only --confirm-production`. This passes Cloudflare's `--containers-rollout none` option and
 therefore skips container image build, publication and instance rollout. Omit
 the flag for every ordinary release: the default deployment behaviour continues
 to publish and roll out effective Container changes.
@@ -800,7 +802,7 @@ when checking the container rollout.
 
 ### Cloudflare Workers Builds production releases
 
-Workers Builds can build the Linux image away from the developer's Mac. Run the relevant tests locally before committing. GitHub Actions runs the full `npm run check` (including the ownership guard), browser and runtime suites on pull requests and pushes to `main`. Wait for all three jobs on the exact commit pushed to `main`, then promote that same commit to the protected `release/production` branch. GitHub requires the `check`, `browser` and `runtime` checks from GitHub Actions on production-branch updates, including updates by administrators. Do not enable preview builds for this production Worker.
+Workers Builds can build the Linux image away from the developer's Mac. Run the relevant tests locally before committing. GitHub Actions runs the full `npm run check` (including the ownership guard), browser shards, the runtime suite and the iOS test job on pull requests and pushes to `main`. Wait for all four jobs (`check`, `browser`, `runtime`, `ios`) on the exact commit pushed to `main`, then promote that same commit to the protected `release/production` branch. GitHub requires the `check`, `browser`, `runtime` and `ios` checks from GitHub Actions on production-branch updates, including updates by administrators; verify these branch-protection settings in GitHub (they live outside the repo) whenever jobs are renamed. Do not enable preview builds for this production Worker.
 
 The repository check and all four file-level Playwright shards run on macOS. The shards cover Chromium, WebKit and iPhone with one test worker per runner. Browser-policy and workspace acceptance checks run once, on the first shard. The stable `browser` job aggregates all four shards and fails if any shard fails, is cancelled or is skipped; branch protection and the exact-commit release gate continue to require `browser`.
 
@@ -810,7 +812,7 @@ Dependency or toolchain changes create a new base fingerprint. To refresh operat
 
 Workers Builds installs npm dependencies automatically. `.node-version` and `.python-version` pin the same Node and Python versions as repository CI. Set the build command to empty and the deploy command to `node scripts/release-checks.mjs && node scripts/workers-build.mjs`. The separate first command prevents a build of an older commit without the gate from deploying. Deployment does not install browser test dependencies or repeat the full repository checks.
 
-The Workers Builds secret `DSH_DEPLOYMENT_SETTINGS_JSON` holds the production deployment settings, with `environment: "production"` and `preserveRemoteSecrets: true`. Keep provider and encryption secrets in the Worker, not in this build setting; preflight checks their names. `DSH_GITHUB_ACTIONS_READ_TOKEN` must be a fine-grained GitHub token scoped to this repository with Actions read access. Rotate it before expiry. The deploy entrypoint requires Workers Builds to be running the exact checkout from `release/production`, checks GitHub for a successful `Repository checks` push run on `main` for that commit, and requires the `check`, `browser`, and `runtime` jobs to have succeeded. A missing token, wrong build branch, missing or unsuccessful run, or GitHub API error blocks deployment. This also guards dashboard rebuilds that do not update the protected branch. Direct use of Wrangler or local deployment outside Workers Builds does not use this GitHub gate; the normal local deployment script still runs `npm run check`.
+The Workers Builds secret `DSH_DEPLOYMENT_SETTINGS_JSON` holds the production deployment settings, with `environment: "production"` and `preserveRemoteSecrets: true`. Keep provider and encryption secrets in the Worker, not in this build setting; preflight checks their names. `DSH_GITHUB_ACTIONS_READ_TOKEN` must be a fine-grained GitHub token scoped to this repository with Actions read access. Rotate it before expiry. The deploy entrypoint requires Workers Builds to be running the exact checkout from `release/production`, checks GitHub for a successful `Repository checks` push run on `main` for that commit, and requires the `check`, `browser`, `runtime`, and `ios` jobs to have succeeded. A missing token, wrong build branch, missing or unsuccessful run, or GitHub API error blocks deployment. This also guards dashboard rebuilds that do not update the protected branch. Direct use of Wrangler or local deployment outside Workers Builds does not use this GitHub gate; the normal local deployment script still runs `npm run check`.
 
 The entrypoint writes the supplied settings to a new, owner-only temporary file and verifies the exact-commit GitHub gate. Production preflight verifies the D1 schema and remote secret names. Under one build lock, the release builds packages once, builds the Linux/amd64 image with the browser policy enabled, and runs `runtime/verify-office.py` inside it. It pushes that qualified image to the Cloudflare registry and pins both containers in the generated deployment configuration to its immutable digest. The release audits the same assets, then Wrangler uploads them and uses the prebuilt image without rebuilding packages or the image. The temporary settings file is removed on completion or a caught failure. Record the deployed Worker version and container digests, wait for both rollouts, and perform read-only signed-in production checks. Worker health alone does not qualify either container.
 

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
+import { isDirectExecution } from './guard-filesystem.mjs';
 import { readFile, writeFile, rm } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
 import { deploy } from './deploy.mjs';
 import { buildPackages } from './build-packages.mjs';
 import { withFrontendBuildLock } from './build-lock.mjs';
@@ -26,11 +26,16 @@ export function productionSettings(source) {
   return settings;
 }
 
+/** The host-network override exists only for Wrangler's container commands. */
+function wranglerNetworkEnvironment(args) {
+  return args.some(arg => arg.includes('wrangler')) ? { WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST: '1' } : {};
+}
+
 /** @param {string} executable @param {string[]} args @param {NodeJS.ProcessEnv} [extraEnvironment] */
 function run(executable, args, extraEnvironment = {}) {
   const result = spawnSync(executable, args, {
     stdio: 'inherit',
-    env: { ...process.env, ...extraEnvironment, WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST: '1' },
+    env: { ...process.env, ...extraEnvironment, ...wranglerNetworkEnvironment(args) },
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${executable} failed (${String(result.signal ?? result.status)}).`);
@@ -40,7 +45,7 @@ function run(executable, args, extraEnvironment = {}) {
 function capture(executable, args) {
   const result = spawnSync(executable, args, {
     encoding: 'utf8',
-    env: { ...process.env, WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST: '1' },
+    env: { ...process.env, ...wranglerNetworkEnvironment(args) },
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${executable} failed (${String(result.signal ?? result.status)}).`);
@@ -178,9 +183,12 @@ export async function workersBuild(qualificationOnly = false) {
           ? await resolveRuntimeBase(configPath)
           : runtimeBaseTag(await runtimeBaseFingerprint());
         if (!configPath) ensureLocalRuntimeBase(baseImage, { networkHost: true });
-        // Workers Builds runs Docker inside a container without bridge networking.
-        run('docker', ['build', '--network', 'host', '--platform', 'linux/amd64', '--provenance=false', '--build-arg', `DSH_RUNTIME_BASE_IMAGE=${baseImage}`, '--build-arg', 'DSH_ENABLE_BROWSER_PRODUCT_POLICY=1', '-f', 'runtime/Dockerfile', '-t', imageTag, '.']);
-        run('docker', ['run', '--network', 'host', '--rm', '--platform', 'linux/amd64', imageTag, 'python3', 'runtime/verify-office.py']);
+        // Workers Builds runs Docker inside a container without bridge networking,
+        // so host networking is scoped to that environment; local builds keep the
+        // default bridge network.
+        const dockerNetworkArgs = process.env.WORKERS_CI ? ['--network', 'host'] : [];
+        run('docker', ['build', ...dockerNetworkArgs, '--platform', 'linux/amd64', '--provenance=false', '--build-arg', `DSH_RUNTIME_BASE_IMAGE=${baseImage}`, '--build-arg', 'DSH_ENABLE_BROWSER_PRODUCT_POLICY=1', '-f', 'runtime/Dockerfile', '-t', imageTag, '.']);
+        run('docker', ['run', ...dockerNetworkArgs, '--rm', '--platform', 'linux/amd64', imageTag, 'python3', 'runtime/verify-office.py']);
         if (!configPath) return;
         // Push the verified local image, then pin the generated deploy config to
         // its immutable digest so Wrangler cannot rebuild a different image.
@@ -213,7 +221,7 @@ export async function workersBuild(qualificationOnly = false) {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+if (isDirectExecution(import.meta.url)) {
   try {
     const args = process.argv.slice(2);
     if (args.length > 1 || (args.length === 1 && args[0] !== '--qualification-only')) throw new Error('Only --qualification-only is supported.');

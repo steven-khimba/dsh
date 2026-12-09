@@ -438,7 +438,7 @@ describe('workspace trace archive', () => {
 
     await fixture.workspace.deleteHistory('attachment-deleted');
 
-    expect(fixture.workspace.listArtifacts()).toEqual([
+    expect(await fixture.workspace.listArtifacts()).toEqual([
       expect.objectContaining({ id: retained.id, status: 'ready' }),
     ]);
     expect(fixture.files.delete).toHaveBeenCalledTimes(2);

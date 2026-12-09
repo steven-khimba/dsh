@@ -151,7 +151,7 @@ final class AuthenticationClientTests: XCTestCase {
             deviceId: "device",
             pendingRefreshRequestId: nil
         ))
-        let transport = DelayedRefreshTransport()
+        let transport = GatedRefreshTransport()
         let client = try AuthenticationClient(
             api: APIClient(baseURL: XCTUnwrap(URL(string: "https://office.example")), transport: transport),
             store: store,
@@ -160,12 +160,24 @@ final class AuthenticationClientTests: XCTestCase {
             now: { Date(timeIntervalSince1970: 500) }
         )
 
-        async let first = client.refresh()
-        async let second = client.refresh()
-        let sessions = try await [first, second]
-        XCTAssertEqual(sessions.map(\.accessToken), ["new-access", "new-access"])
-        let requestCount = await transport.requestCount()
-        XCTAssertEqual(requestCount, 1)
+        let first = Task { try await client.refresh() }
+        await transport.waitUntilRefreshStarted()
+        // The second caller loads the (still expired) session, then joins the
+        // in-flight shared refresh instead of starting another request.
+        let second = Task { try await client.validAccessToken() }
+        await store.waitUntilLoadCount(2)
+        for _ in 0..<100 {
+            await Task.yield()
+            if await transport.requestCount() > 1 { break }
+        }
+        await transport.completeRefresh()
+        let refreshed = try await first.value
+        let secondToken = try await second.value
+        XCTAssertEqual(refreshed.accessToken, "new-access")
+        XCTAssertEqual(secondToken, "new-access")
+        let finalRequestCount = await transport.requestCount()
+        XCTAssertEqual(finalRequestCount, 1)
+        XCTAssertEqual(try store.load()?.accessToken, "new-access")
     }
 
     func testLogoutPreventsLateRefreshFromRestoringCredentials() async throws {
@@ -243,13 +255,33 @@ private final class EchoGoogleAuthorizer: GoogleAuthorizing {
 private final class MemoryNativeSessionStore: NativeSessionStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var session: NativeSession?
+    private var loadCount = 0
+    private var loadWaiters: [(threshold: Int, continuation: CheckedContinuation<Void, Never>)] = []
 
     init(session: NativeSession?) {
         self.session = session
     }
 
     func load() throws -> NativeSession? {
-        lock.withLock { session }
+        let waiters = lock.withLock { () -> [(threshold: Int, continuation: CheckedContinuation<Void, Never>)] in
+            loadCount += 1
+            let ready = loadWaiters.filter { $0.threshold <= loadCount }
+            loadWaiters.removeAll { $0.threshold <= loadCount }
+            return ready
+        }
+        waiters.forEach { $0.continuation.resume(returning: ()) }
+        return lock.withLock { session }
+    }
+
+    func waitUntilLoadCount(_ threshold: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let alreadyLoaded = lock.withLock { () -> Bool in
+                if loadCount >= threshold { return true }
+                loadWaiters.append((threshold: threshold, continuation: continuation))
+                return false
+            }
+            if alreadyLoaded { continuation.resume(returning: ()) }
+        }
     }
 
     func save(_ session: NativeSession) throws {
@@ -316,27 +348,17 @@ private actor ScriptedHTTPTransport: HTTPTransport {
     }
 }
 
-private actor DelayedRefreshTransport: HTTPTransport {
-    private var count = 0
-
-    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        count += 1
-        try await Task.sleep(for: .milliseconds(50))
-        return try tokenResponse(for: request)
-    }
-
-    func requestCount() -> Int {
-        count
-    }
-}
-
 private actor GatedRefreshTransport: HTTPTransport {
     private var refreshStarted = false
+    private var refreshCount = 0
+    private var released = false
     private var startWaiter: CheckedContinuation<Void, Never>?
     private var refreshWaiter: CheckedContinuation<Void, Never>?
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         if request.url?.path == "/auth/native/refresh" {
+            refreshCount += 1
+            if released { return try tokenResponse(for: request) }
             refreshStarted = true
             startWaiter?.resume()
             startWaiter = nil
@@ -361,8 +383,13 @@ private actor GatedRefreshTransport: HTTPTransport {
     }
 
     func completeRefresh() {
+        released = true
         refreshWaiter?.resume()
         refreshWaiter = nil
+    }
+
+    func requestCount() -> Int {
+        refreshCount
     }
 }
 

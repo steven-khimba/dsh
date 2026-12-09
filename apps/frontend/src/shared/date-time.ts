@@ -42,9 +42,33 @@ export function localDateTimeInputIso(
   return instant.toISOString();
 }
 
+/** Display date (en-IE) for an ISO instant or Date in this browser's time zone. */
+export function formatDisplayDate(value: string | Date): string {
+  const instant = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(instant.getTime())
+    ? new Intl.DateTimeFormat('en-IE', { dateStyle: 'medium' }).format(instant)
+    : '';
+}
+
+/** Display date and time (en-IE) for an ISO instant or Date in this browser's time zone. */
+export function formatDisplayDateTime(value: string | Date): string {
+  const instant = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(instant.getTime())
+    ? new Intl.DateTimeFormat('en-IE', { dateStyle: 'medium', timeStyle: 'short' }).format(instant)
+    : '';
+}
+
+/** Display time (en-IE) for an ISO instant or Date in this browser's time zone. */
+export function formatDisplayTime(value: string | Date): string {
+  const instant = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(instant.getTime())
+    ? new Intl.DateTimeFormat('en-IE', { timeStyle: 'short' }).format(instant)
+    : '';
+}
+
 /** Calendar date at an instant in a workspace's configured IANA time zone. */
 export function dateInTimeZone(date: Date, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat('en-GB', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+  const parts = new Intl.DateTimeFormat('en-IE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
   const year = parts.find(part => part.type === 'year')?.value;
   const month = parts.find(part => part.type === 'month')?.value;
   const day = parts.find(part => part.type === 'day')?.value;
