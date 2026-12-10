@@ -24,8 +24,10 @@ const REQUIRED_ENTRIES = new Set([
   '@deepseek-ai/dsh-client-ui-sidebar', '@dsh-office/hosted-office',
   '@dsh-office/estate-agents', '@deepseek-ai/dsh-client-ui-directory-picker-browse',
 ]);
-const REQUIRED_CHUNKS = new Set([
-  'client.terminal.js', 'client.pdf.js', 'client.excel.js', 'client.frontmatter-fields.js',
+const REQUIRED_CHUNKS = new Set(['client.terminal.js', 'client.pdf.js', 'client.excel.js', 'client.frontmatter-fields.js']);
+const REQUIRED_REACT_CHUNKS = new Set([
+  'client.react.js', 'client.react-jsx-runtime.js', 'client.react-dom.js',
+  'client.react-dom-client.js', 'client.react-virtual.js', 'client.rolldown-runtime.js',
 ]);
 
 /** @typedef {{ id: string, url: string }} BootEntry */
@@ -60,6 +62,23 @@ export function rewriteWorkspaceShellResources(html, resources) {
   output = output.replace('</head>', `<script data-dsh-static-transport>${transport}</script></head>`);
   if (!output.includes('data-dsh-static-transport')) throw new Error('Workspace shell static transport was not installed.');
   return output;
+}
+
+/**
+ * Find every package-relative client chunk named by one generated factory.
+ * Harness factories use both eager `deps`/`provides` references and lazy
+ * `require.async()` calls, so discovery must follow every quoted reference.
+ * @param {string} source
+ */
+export function referencedClientChunks(source) {
+  const pattern = /[`'"]\.\/(client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js)[`'"]/gu;
+  return [...new Set([...source.matchAll(pattern)].map(match => match[1]))];
+}
+
+/** @param {string} source */
+export function registeredClientChunks(source) {
+  const pattern = /\bchunk\s*:\s*[`'"](client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js)[`'"]/gu;
+  return [...new Set([...source.matchAll(pattern)].map(match => match[1]))];
 }
 
 /** @param {BootEntry} row @param {string} fileName */
@@ -319,14 +338,16 @@ export async function exportWorkspaceShell({ root = resolve('.') } = {}) {
       if (!bytes.length || !bytes.includes(Buffer.from('window.__ModuleLoader__.load'))) throw new Error(`Workspace shell resource ${source} is not a client bundle.`);
       return { source, bytes };
     });
-    const chunkPattern = /require\.async\([`'"]\.\/(client\.[A-Za-z0-9][A-Za-z0-9._-]*\.js)[`'"]\)/gu;
     /** @type {ChunkBundle[]} */
     const chunks = [];
     for (const row of graph.entries) {
       const entry = rawBundles.find(bundle => bundle.source === row.url);
       if (!entry) throw new Error(`Workspace shell did not fetch the individual bundle for ${row.id}.`);
-      const queue = [...new Set([...entry.bytes.toString('utf8').matchAll(chunkPattern)].map(match => match[1]))];
-      const seen = new Set();
+      const entrySource = entry.bytes.toString('utf8');
+      // Some package entries concatenate their own chunk factories. Those are
+      // already registered when the entry executes and have no separate URL.
+      const seen = new Set(registeredClientChunks(entrySource));
+      const queue = referencedClientChunks(entrySource).filter(fileName => !seen.has(fileName));
       while (queue.length) {
         const fileName = queue.shift();
         if (!fileName) continue;
@@ -340,11 +361,18 @@ export async function exportWorkspaceShell({ root = resolve('.') } = {}) {
           throw new Error(`Workspace shell chunk ${source} did not register its expected filename.`);
         }
         chunks.push({ source, bytes, owner: row.id, fileName });
-        for (const match of bytes.toString('utf8').matchAll(chunkPattern)) if (!seen.has(match[1])) queue.push(match[1]);
+        const chunkSource = bytes.toString('utf8');
+        for (const registered of registeredClientChunks(chunkSource)) seen.add(registered);
+        for (const dependency of referencedClientChunks(chunkSource)) if (!seen.has(dependency)) queue.push(dependency);
       }
     }
     const chunkNames = new Set(chunks.map(chunk => chunk.fileName));
     for (const fileName of REQUIRED_CHUNKS) if (!chunkNames.has(fileName)) throw new Error(`Workspace shell did not discover required lazy chunk ${fileName}.`);
+    for (const fileName of REQUIRED_REACT_CHUNKS) {
+      if (!chunks.some(chunk => chunk.owner === '@deepseek-ai/dsh-client-ui-react' && chunk.fileName === fileName)) {
+        throw new Error(`Workspace shell did not discover required React chunk ${fileName}.`);
+      }
+    }
     const packageAssetPattern = /\bplugins\/(?:@[^/`'"]+\/[^/`'"]+|[^/`'"]+)\/assets\/[A-Za-z0-9%+_.@/-]+/gu;
     const packageAssetSources = [...new Set([...rawBundles, ...chunks].flatMap(bundle => [...bundle.bytes.toString('utf8').matchAll(packageAssetPattern)].map(match => match[0])))];
     const packageAssets = await mapLimit(packageAssetSources, 4, async source => {

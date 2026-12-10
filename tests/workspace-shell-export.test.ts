@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 import {
   exportWorkspaceShell,
   parseWorkspaceBootGraph,
+  referencedClientChunks,
+  registeredClientChunks,
   rewriteWorkspaceShellResources,
   validateWorkspaceShellDocument,
 } from '../scripts/export-workspace-shell.mjs';
@@ -61,6 +63,20 @@ describe('native workspace shell export', () => {
     expect(rewritten).toContain('data-dsh-static-transport');
     expect(rewritten.match(/\/office-assets\/native\/build\/plugin-deadbeef\.js/gu)).toHaveLength(2);
     expect(parseWorkspaceBootGraph(rewritten).batches[0]!.url).toBe('plugins/??all/client.js&rev=123456789abc');
+  });
+
+  it('discovers eager factory dependencies as well as lazy client chunks', () => {
+    const source = `window.__ModuleLoader__.load({
+      deps:["./client.react.js",'./client.react-dom.js'],
+      factory:require=>require("./client.react.js"),
+      lazy:require.async('./client.frontmatter-fields.js'),
+      ignored:'./server.js'
+    })`;
+    expect(referencedClientChunks(source)).toEqual([
+      'client.react.js', 'client.react-dom.js', 'client.frontmatter-fields.js',
+    ]);
+    expect(registeredClientChunks(`${source};window.__ModuleLoader__.load({chunk:'client.react.js'})`))
+      .toEqual(['client.react.js']);
   });
 
   it('rejects a native directory-picker advertisement or changed index-injection contract', () => {

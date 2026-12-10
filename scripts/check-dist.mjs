@@ -114,7 +114,17 @@ export async function auditFrontend(root) {
     }
     for (const fileName of ['client.terminal.js', 'client.pdf.js', 'client.excel.js', 'client.frontmatter-fields.js']) {
       if (!shellManifest.resources?.some(resource => resource.kind === 'chunk' && resource.source.includes(`/${fileName}?rev=`))) {
-        errors.push(`Native workspace shell is missing lazy chunk ${fileName}.`);
+        errors.push(`Native workspace shell is missing required chunk ${fileName}.`);
+      }
+    }
+    for (const fileName of [
+      'client.react.js', 'client.react-jsx-runtime.js', 'client.react-dom.js',
+      'client.react-dom-client.js', 'client.react-virtual.js', 'client.rolldown-runtime.js',
+    ]) {
+      if (!shellManifest.resources?.some(resource => resource.kind === 'chunk'
+        && resource.source.startsWith('plugins/@deepseek-ai/dsh-client-ui-react/')
+        && resource.source.includes(`/${fileName}?rev=`))) {
+        errors.push(`Native workspace shell is missing required chunk ${fileName}.`);
       }
     }
     for (const match of shell.matchAll(/<(?:script\b[^>]*\bsrc|link\b[^>]*\bhref)="(\/office-assets\/native\/[^"?#]+)"/gu)) {

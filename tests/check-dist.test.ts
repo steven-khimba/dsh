@@ -58,7 +58,7 @@ describe('dist freshness gate', () => {
     expect(errors.some(error => error.includes('packages/hosted-office/dist/index.js does not load'))).toBe(true);
   });
 
-  it.each(['retired-source', 'duplicate-react', 'public-internals', 'retired-directory'])('rejects frontend architecture drift: %s', async mutation => {
+  it.each(['retired-source', 'duplicate-react', 'public-internals', 'retired-directory', 'missing-native-chunk'])('rejects frontend architecture drift: %s', async mutation => {
     const root = await fixture();
     const output = join(root, 'dist/frontend');
     const metadata = join(root, 'dist/frontend-build');
@@ -74,15 +74,20 @@ describe('dist freshness gate', () => {
     const plugin = 'window.__ModuleLoader__.load({});';
     const pluginPath = `${nativePrefix}/plugin-test.js`;
     await writeFile(join(output, pluginPath), plugin);
-    const chunks = ['client.terminal.js', 'client.pdf.js', 'client.excel.js', 'client.frontmatter-fields.js'].map(name => ({
-      kind: 'chunk', source: `plugins/@scope/test/${name}?rev=123456789abc`,
+    const chunks = [
+      'client.terminal.js', 'client.pdf.js', 'client.excel.js', 'client.frontmatter-fields.js',
+      'client.react.js', 'client.react-jsx-runtime.js', 'client.react-dom.js',
+      'client.react-dom-client.js', 'client.react-virtual.js', 'client.rolldown-runtime.js',
+    ].map(name => ({
+      kind: 'chunk', source: `plugins/${name.startsWith('client.react') || name === 'client.rolldown-runtime.js'
+        ? '@deepseek-ai/dsh-client-ui-react' : '@scope/test'}/${name}?rev=123456789abc`,
       asset: `${nativePrefix}/${name}`, sha256: createHash('sha256').update(`/* ${name} */`).digest('hex'), bytes: `/* ${name} */`.length,
       body: `/* ${name} */`,
     }));
     for (const chunk of chunks) await writeFile(join(output, chunk.asset), chunk.body);
     const shell = `<html><head><base href="/"><script src="${pluginPath}"></script><script>globalThis["__DSH_DIRECTORY_PICKER_BACKEND__"] = {"kind":"browse"}</script><script data-dsh-static-transport></script><script type="application/json">{"recovery":{"generationReadyTimeoutMs":150000}}</script></head></html>`;
     await writeFile(join(output, 'workspace-shell.html'), shell);
-    await writeFile(join(metadata, 'workspace-shell.json'), JSON.stringify({
+    const shellManifest = {
       version: 1, shell: '/workspace-shell', shellSha256: createHash('sha256').update(shell).digest('hex'),
       assetPrefix: nativePrefix, release: { version: 'test', commit: 'test' }, profileHash: 'a'.repeat(64),
       graphRev: '123456789abc', graphHash: 'b'.repeat(64),
@@ -91,12 +96,17 @@ describe('dist freshness gate', () => {
         { kind: 'plugin', source: 'plugins/test', asset: pluginPath, sha256: createHash('sha256').update(plugin).digest('hex'), bytes: plugin.length },
         ...chunks.map(({ body: _body, ...chunk }) => chunk),
       ],
-    }));
+    };
+    await writeFile(join(metadata, 'workspace-shell.json'), JSON.stringify(shellManifest));
     await expect(auditFrontend(root)).resolves.toEqual([]);
     if (mutation === 'retired-source') inputs.account.inputs = { 'apps/gateway/public/app.js': {} };
     if (mutation === 'duplicate-react') inputs.workspace.inputs = { 'node_modules/react/index.js': {} };
     if (mutation === 'public-internals') await writeFile(join(output, 'workspace.js'), '/* internal */');
     if (mutation === 'retired-directory') await mkdir(join(root, 'apps/gateway/public'), { recursive: true });
+    if (mutation === 'missing-native-chunk') {
+      shellManifest.resources = shellManifest.resources.filter(resource => !resource.source.includes('/client.react.js?rev='));
+      await writeFile(join(metadata, 'workspace-shell.json'), JSON.stringify(shellManifest));
+    }
     await writeFile(join(metadata, 'metafile.json'), JSON.stringify(inputs));
     expect(await auditFrontend(root)).not.toEqual([]);
   });
