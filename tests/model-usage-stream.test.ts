@@ -8,6 +8,27 @@ const observedUsage = (inputTokens: number, outputTokens: number, cacheReadToken
 });
 
 describe('OpenRouter stream usage diagnostics', () => {
+  it('normalises mixed SSE line endings even when CRLF is split between chunks', async () => {
+    const encoder = new TextEncoder();
+    const diagnostics: ModelStreamDiagnostic[] = [];
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of [
+          'event: message_start\r\ndata: {"type":"message_start","message":{"usage":{"input_tokens":3,"cache_read_input_tokens":null}}}\n\r',
+          '\nevent: message_delta\rdata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}\r\n',
+          '\revent: message_stop\r',
+          '\ndata: {"type":"message_stop"}\r\n\r',
+          '\n',
+        ]) controller.enqueue(encoder.encode(chunk));
+        controller.close();
+      },
+    });
+
+    const output = await new Response(normaliseOpenRouterSse(source, event => diagnostics.push(event))).text();
+    expect(output).not.toContain('cache_read_input_tokens');
+    expect(diagnostics).toEqual([observedUsage(3, 2), { type: 'stream_completed' }]);
+  });
+
   it('reports safe hosted-tool outcomes without changing the visible model stream', async () => {
     const captured = readFileSync('tests/fixtures/openrouter-web-stream.txt');
     const diagnostics: ModelStreamDiagnostic[] = [];

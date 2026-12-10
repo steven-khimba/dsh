@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { boundedBody, sha256Hex } from './security.js';
+import { boundedBody, verifyBlob } from './security.js';
 import { cacheEircodeAddress, croRegisteredOfficeSource, readCachedEircodeAddress, readFreshCroAddress, readImportedEircodeAddress } from './eircode-address-cache.js';
 import { searchCroEircode } from './eircode-cro.js';
 import { hasEircodeLookupMiss, recordEircodeLookupMiss, type EircodeMissStore } from './eircode-lookup-misses.js';
@@ -137,7 +137,7 @@ async function readSalesShard(
     throw new Error('Register shard unavailable');
   }
   const bytes = await boundedBody(new Response(object.body), metadata.bytes);
-  if (bytes.length !== metadata.bytes || await sha256Hex(bytes) !== metadata.sha256) throw new Error('Register shard checksum mismatch');
+  if (!await verifyBlob(bytes, metadata.bytes, metadata.sha256)) throw new Error('Register shard checksum mismatch');
   const lines = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes).trimEnd().split(/\r?\n/u);
   if (lines[0] !== propertyPriceRegisterCsvHeader || lines.length !== metadata.records + 1) throw new Error('Unexpected register shard format');
   return lines.slice(1).map((line, index) => registerRow(line, index + 1));
@@ -156,7 +156,7 @@ async function readEircodeIndex(
     throw new Error('Register Eircode index unavailable');
   }
   const bytes = await boundedBody(new Response(object.body), metadata.bytes);
-  if (bytes.length !== metadata.bytes || await sha256Hex(bytes) !== metadata.sha256) throw new Error('Register Eircode index checksum mismatch');
+  if (!await verifyBlob(bytes, metadata.bytes, metadata.sha256)) throw new Error('Register Eircode index checksum mismatch');
   const lines = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes).trimEnd().split('\n');
   if (lines[0] !== propertyPriceRegisterEircodeIndexHeader || lines.length !== metadata.records + 1) {
     throw new Error('Unexpected register Eircode index format');
@@ -410,7 +410,7 @@ async function countySales(county: Check['county'], candidates: Candidate[], man
       throw new Error('Register shard unavailable');
     }
     const bytes = await boundedBody(new Response(object.body), metadata.bytes);
-    if (bytes.length !== metadata.bytes || await sha256Hex(bytes) !== metadata.sha256) {
+    if (!await verifyBlob(bytes, metadata.bytes, metadata.sha256)) {
       throw new Error('Register shard checksum mismatch');
     }
     const csv = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);

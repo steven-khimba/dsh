@@ -39,6 +39,34 @@ function queueFileOperation(operation: () => Promise<void>): Promise<void> {
   fileOperations = work.catch(() => {});
   return work;
 }
+/** Reject empty/backslash/dot/control path segments in a workspace-relative path. */
+export function assertSafeWorkspaceRelativePath(name: string, makeError: () => Error): void {
+  if (!name || name.includes('\\')
+    || name.split('/').some(part => part === '' || part === '.' || part === '..'
+      || [...part].some(character => character.charCodeAt(0) <= 31))) {
+    throw makeError();
+  }
+}
+
+/**
+ * Lexically resolve a readable workspace-relative path and its real root.
+ * Symlink/identity policy stays with callers, which compare the canonical
+ * target before passing it to captureStableFile.
+ */
+export async function resolveWorkspaceFile(
+  requested: string,
+  options: { root?: string; outsideMessage?: string } = {},
+): Promise<{ root: string; target: string; rootReal: string }> {
+  // Deployment normally supplies an absolute root, but callers historically
+  // accepted a relative OFFICE_WORKSPACE_ROOT and normalised it here. Keep the
+  // returned root and every containment comparison in the same absolute form.
+  const root = resolve(options.root ?? workspaceRoot());
+  const target = resolve(root, requested);
+  if (!target.startsWith(`${root}${sep}`)) throw new Error(options.outsideMessage ?? 'File is outside workspace');
+  const rootReal = await realpath(root);
+  return { root, target, rootReal };
+}
+
 export function fileTarget(row: Pick<Artifact, 'filename' | 'kind'>): string {
   const attachment = row.kind === 'attachment';
   const visualization = row.kind === 'visualization';
@@ -49,8 +77,7 @@ export function fileTarget(row: Pick<Artifact, 'filename' | 'kind'>): string {
   }
   const name = attachment ? row.filename.slice('__attachments__/'.length)
     : visualization ? row.filename.slice('__visualizations__/'.length) : row.filename;
-  const unsafePart = (part: string) => !part || part === '.' || part === '..' || [...part].some(character => character.charCodeAt(0) <= 31);
-  if (!name || name.includes('\\') || name.split('/').some(unsafePart)) throw new Error('Unsafe saved file path');
+  assertSafeWorkspaceRelativePath(name, () => new Error('Unsafe saved file path'));
   const root = attachment ? attachmentRoot() : visualization ? visualizationRoot() : workspaceRoot();
   const target = resolve(root, name);
   if (!target.startsWith(resolve(root) + sep)) throw new Error('File is outside workspace');

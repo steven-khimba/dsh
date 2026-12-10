@@ -221,6 +221,9 @@ describe('estate agents private-workspace bridge',()=>{
     expect((await call(env,'/estate-agents/properties/%2E%2E%2Fother')).status).toBe(400);
     expect((await call(env,'/estate-agents/campaigns/campaign%3A1')).status).toBe(400);
     expect((await call(env,'/estate-agents/jobs/job%2E1')).status).toBe(400);
+    expect((await call(env,'/estate-agents/properties/%')).status).toBe(400);
+    expect((await call(env,'/estate-agents/campaigns/%')).status).toBe(400);
+    expect((await call(env,'/estate-agents/jobs/%')).status).toBe(400);
   });
 
   it('passes pagination through the private bridge without exposing full property facts',async()=>{

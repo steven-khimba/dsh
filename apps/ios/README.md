@@ -70,6 +70,15 @@ documents the versioned endpoints.
    TestFlight group. Verify installation and sign-in from TestFlight before
    treating the release as complete. [Apple build upload](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
 
+## TLS pinning
+
+Bearer-token traffic to `*.khimba.ai` is SPKI-pinned in
+`Core/Networking/TLSPinning.swift` (leaf + WE1 intermediate + GTS Root R4
+backup pins, accepted if any presented-chain key matches). Before the
+intermediate/root pins approach expiry, recapture the live chain with
+`openssl s_client -showcerts`, recompute the SPKI SHA-256 pins, and update
+`TLSPinningTests` expectations. Non-DSH hosts keep default trust handling.
+
 ## Physical iPhone checks
 
 Use the signed-in build for account access, navigation and RoomPlan checks.

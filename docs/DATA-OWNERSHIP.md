@@ -48,7 +48,7 @@ metadata on the assistant event that observed them. They follow the same
 workspace access, retention and deletion rules as that conversation. Existing
 events remain readable without a migration or backfill.
 
-## Workspace voice and opted-in transcripts
+## Workspace voice and always-saved transcripts
 
 The authorised user’s private workspace owns the live voice session. Its
 temporary Harness session can read an authorised source conversation and the
@@ -70,19 +70,22 @@ It uses the usual session, event and prompt receipt stores and follows conversat
 access, deletion and retention. The workspace records the admission before waiting
 for the runtime. An expiring Durable Object recovery entry contains only conversation,
 request and authority references and retry state. It rechecks the bound authority
-before it submits the same request ID to Harness. The temporary voice transcript
-continues to require its own opt-in. The saved brief includes the details needed
+before it submits the same request ID to Harness. Transcription has no separate
+per-call opt-in (see below). The saved brief includes the details needed
 for the requested work. No recording is retained. The draft conversation can read
 authorised facts and produce private artefacts. CRM and other connected services
 remain authoritative for their records and changes. This adds no table or backfill.
 
-When the user explicitly starts live voice with transcription enabled, the
-workspace owner writes the provider's completed user and assistant transcription
-segments asynchronously into a distinct ordinary private conversation in the
-existing `office_sessions` and `office_events` store. This write does not block
-audio playback. The session records whether capture completed or was incomplete;
-an interrupted segment is also marked incomplete. Calls started without that
-opt-in retain no transcript. When the caller asks about earlier chats or calls,
+When a user starts live voice in an organisation where it is enabled and
+after accepting the current AI disclosure, the workspace owner always writes
+the provider's completed user and assistant transcription segments
+asynchronously into a distinct ordinary private conversation in the existing
+`office_sessions` and `office_events` store; there is no per-call transcription
+opt-in or opt-out. This write does not block audio playback. The session
+records whether capture completed or was incomplete; an interrupted segment
+is also marked incomplete. If live voice is disabled for the organisation or
+the current AI disclosure has not been accepted, no live voice session starts
+and no transcript is created. When the caller asks about earlier chats or calls,
 the workspace owner can return bounded excerpts from the caller's private saved
 conversations to the live voice model. A spoken reference such as “my last call”
 selects the history to look up. Reads require the current live voice lease and
@@ -102,11 +105,11 @@ trace archive; workspace deletion removes all of them. Where `TRACE_ARCHIVE` is
 configured, the transcript uses the same private EU archive and deletion fences
 as other private conversations. No raw audio is archived. Transcript completion
 is persisted before workspace runtime shutdown. If process loss still abandons a
-bounded capture, a later opted-in call can convert its stored segments into an
+bounded capture, a later live voice call can convert its stored segments into an
 incomplete conversation once it is older than the maximum call and drain window.
 Recovery records an explicit reason and never represents the capture as complete.
 
-Voice can use the existing workspace storage for the opted-in transcript and bounded coordination metadata,
+Voice can use the existing workspace storage for the saved transcript and bounded coordination metadata,
 such as a quota or a content-free operation receipt. Any such state is scoped to
 the workspace principal, expires with its coordination purpose and contains no
 recording, model prompt or tool payload. No schema migration or new table is

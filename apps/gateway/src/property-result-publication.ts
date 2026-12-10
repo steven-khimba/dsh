@@ -4,7 +4,7 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { z } from 'zod';
 import { audit, privateWorkspace } from './db.js';
 import { getCrmScope } from './crm-access.js';
-import { base64url, boundedBody, boundedJson as parseBoundedJson, bytesToBase64, decodeJsonBytes, now, requireSameOrigin, seal, sha256Hex, unseal, gatewayIdentifier } from './security.js';
+import { base64url, boundedBody, boundedJson as parseBoundedJson, bytesToBase64, decodeJsonBytes, fileDisposition, now, requireSameOrigin, seal, sha256Hex, unseal, gatewayIdentifier, verifyBlob } from './security.js';
 import type { AppBindings, Env, WorkspaceRecord } from './types.js';
 
 const identifier = gatewayIdentifier(128);
@@ -170,7 +170,7 @@ async function safePrivatePreview(response: Response, encodedFilename: string, d
     throw new HTTPException(502, { message: 'The private preview metadata is invalid.' });
   }
   const bytes = await boundedBody(response, maximumSharedDocumentBytes);
-  if (bytes.byteLength !== expectedBytes || await sha256Hex(bytes) !== expectedDigest) {
+  if (!await verifyBlob(bytes, expectedBytes, expectedDigest)) {
     throw new HTTPException(409, { message: 'The private file changed before it could be previewed.' });
   }
   const mediaType = contentType.split(';', 1)[0]!.trim().toLowerCase();
@@ -179,7 +179,7 @@ async function safePrivatePreview(response: Response, encodedFilename: string, d
   const headers: Record<string, string> = {
     'content-type': safeInline ? contentType : 'application/octet-stream',
     'content-length': String(bytes.byteLength),
-    'content-disposition': `${safeInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    'content-disposition': fileDisposition(safeInline ? 'inline' : 'attachment', filename),
     'content-security-policy': "default-src 'none'; sandbox",
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY',
@@ -369,7 +369,7 @@ async function sharePropertyResult(
   }
   const metadata = propertyResultMetadata(privateResult);
   const bytes = await boundedBody(privateResult, maximumSharedDocumentBytes);
-  if (bytes.byteLength !== metadata.bytes || await sha256Hex(bytes) !== metadata.digest) {
+  if (!await verifyBlob(bytes, metadata.bytes, metadata.digest)) {
     throw new HTTPException(409, { message: 'The private file changed before it could be shared.' });
   }
   await verifyPreviewTicket(env, workspace.id, input.previewTicket,
@@ -437,7 +437,7 @@ async function sharePrivatePropertyFile(
     throw new HTTPException(409, { message: 'The selected private file version changed before it could be shared.' });
   }
   const bytes = await boundedBody(privateFile, maximumSharedDocumentBytes);
-  if (bytes.byteLength !== metadata.bytes || await sha256Hex(bytes) !== metadata.digest) {
+  if (!await verifyBlob(bytes, metadata.bytes, metadata.digest)) {
     throw new HTTPException(409, { message: 'The selected private file bytes changed before they could be shared.' });
   }
   await verifyPreviewTicket(env, workspace.id, input.previewTicket,

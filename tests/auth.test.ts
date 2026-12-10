@@ -123,7 +123,7 @@ describe('Reagent Google sign-in',()=>{
     const authorize = new URL(`${f.env.APP_ORIGIN}/oidc/authorize`);
     authorize.search = new URLSearchParams({
       client_id: 'signudoc', redirect_uri: 'https://sign.example.com/api/auth/callback/sso',
-      response_type: 'code', state: 'state-1', nonce: 'nonce-1',
+      response_type: 'code', scope: 'openid email profile', state: 'state-1', nonce: 'nonce-1',
       code_challenge: 'a'.repeat(43), code_challenge_method: 'S256',
     }).toString();
     const pending = await app.fetch(new Request(authorize), f.env);

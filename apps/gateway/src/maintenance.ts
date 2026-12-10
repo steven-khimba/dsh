@@ -44,7 +44,6 @@ export async function runScheduledMaintenance(event: ScheduledController, env: E
     env.DB.prepare(`UPDATE sessions SET previous_refresh_hash=NULL,refresh_request_id=NULL,
       refresh_recovery_until=NULL,refresh_recovery_payload=NULL WHERE token_kind='ios' AND refresh_recovery_until<=?`).bind(now()),
     env.DB.prepare('DELETE FROM oauth_states WHERE expires_at<?').bind(now()),
-    env.DB.prepare('DELETE FROM workspace_tickets WHERE expires_at<?').bind(now()),
     env.DB.prepare('DELETE FROM workspace_sessions WHERE expires_at<?').bind(now()),
   ]), failures);
   await runMaintenancePhase('expired_invitations', () => env.DB.prepare('DELETE FROM invitations WHERE expires_at<? AND redeemed_at IS NULL').bind(now()).run(), failures);

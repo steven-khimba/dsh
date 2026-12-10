@@ -2,7 +2,6 @@ import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { membership, privateWorkspace } from './db.js';
-import { validateSharedTodoEmail } from './email.js';
 import { nativeCreateBody } from './native-conversation-create.js';
 import { nativeError } from './native-errors.js';
 import { nativeWorkspaceAccessActive } from './native-prompt.js';
@@ -57,14 +56,12 @@ function context(c: Context<AppBindings>, stub: DurableObjectStub<Workspace>, pa
     verifySource: async (index, revision) => {
       const source = task.sources[index];
       if (!source) throw new HTTPException(409, { message: 'The To-Do changed.' });
-      const verifiedEmail = source.type === 'email' && source.parentId?.startsWith('shared:');
-      if (verifiedEmail && source.parentId) await validateSharedTodoEmail(c, source.parentId.slice('shared:'.length), source.id);
       const url = new URL(`https://office.internal${path}/sources/${index}`);
       url.searchParams.set('revision', String(revision));
       url.searchParams.set('type', source.type);
       url.searchParams.set('id', source.id);
       if (source.parentId !== undefined) url.searchParams.set('parentId', source.parentId);
-      const response = await stub.todoRequest(new Request(url), undefined, undefined, verifiedEmail ? [source] : []);
+      const response = await stub.todoRequest(new Request(url), undefined, undefined, principal.sessionHash);
       if (!response.ok) {
         await response.body?.cancel();
         const status = response.status === 403 || response.status === 404 || response.status === 409 ? response.status : 503;

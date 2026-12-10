@@ -39,11 +39,11 @@ const authorizeQuery = z.object({
 interface CodePayload {
   userId: string; organisationId: string; sessionHash: string;
   nonce?: string; clientId: string; redirectUri: string;
-  codeChallenge: string; authTime: number;
+  codeChallenge: string; authTime: number; scopes?: string[];
 }
 
 interface AccessPayload {
-  userId: string; organisationId: string;
+  userId: string; organisationId: string; scopes?: string[];
 }
 
 const supportedScopes = new Set(['openid', 'email', 'profile']);
@@ -94,8 +94,10 @@ async function sameSecret(given: string, expected: string): Promise<boolean> {
 
 async function signIdToken(settings: OidcSettings, claims: CodePayload & { email: string; name: string }): Promise<string> {
   const key = await importJWK(settings.signingKey, 'RS256');
+  const scopes = new Set(claims.scopes ?? ['openid', 'email', 'profile']);
   return new SignJWT({
-    email: claims.email, email_verified: true, name: claims.name,
+    ...(scopes.has('email') ? { email: claims.email, email_verified: true } : {}),
+    ...(scopes.has('profile') ? { name: claims.name } : {}),
     ...(claims.nonce === undefined ? {} : { nonce: claims.nonce }), auth_time: claims.authTime,
   })
     .setProtectedHeader({ alg: 'RS256', kid: String(settings.signingKey.kid), typ: 'JWT' })
@@ -166,7 +168,7 @@ oidcProvider.get('/authorize', async c => {
   };
   if (responseType !== 'code') return c.redirect(redirect({ error: 'unsupported_response_type', state }), 303);
   const requestedScopes = (scope ?? '').split(/\s+/u).filter(Boolean);
-  if (requestedScopes.some(value => !supportedScopes.has(value))) {
+  if (!requestedScopes.includes('openid') || requestedScopes.some(value => !supportedScopes.has(value))) {
     return c.redirect(redirect({ error: 'invalid_scope', state }), 303);
   }
   if (!challenge || !pkceChallenge.test(challenge) || method !== 'S256') {
@@ -188,6 +190,7 @@ oidcProvider.get('/authorize', async c => {
   const payload: CodePayload = {
     userId: principal.userId, organisationId: principal.organisationId, sessionHash: principal.sessionHash,
     nonce, clientId, redirectUri, codeChallenge: challenge, authTime: sessionRow?.created_at ?? now(),
+    scopes: [...new Set(requestedScopes)],
   };
   await c.env.DB.prepare('INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at) VALUES(?,?,?,?,?)')
     .bind(await hash(code), codePurpose, principal.sessionHash,
@@ -231,13 +234,14 @@ oidcProvider.post('/token', async c => {
   }
   const idToken = await signIdToken(settings, { ...stored, userId: user.id, email: user.email, name: user.name });
   const accessToken = randomToken();
-  const accessPayload: AccessPayload = { userId: user.id, organisationId: stored.organisationId };
+  const scopes = stored.scopes ?? ['openid', 'email', 'profile'];
+  const accessPayload: AccessPayload = { userId: user.id, organisationId: stored.organisationId, scopes };
   await c.env.DB.prepare('INSERT INTO oauth_states(state_hash,purpose,session_hash,payload,expires_at) VALUES(?,?,?,?,?)')
     .bind(await hash(accessToken), accessPurpose, stored.sessionHash,
       await seal(accessPayload, accessPurpose, c.env.TOKEN_ENCRYPTION_KEYS), now() + accessLifetime).run();
   c.header('Cache-Control', 'no-store');
   return c.json({ access_token: accessToken, token_type: 'Bearer', expires_in: accessLifetime,
-    id_token: idToken, scope: 'openid email profile' });
+    id_token: idToken, scope: scopes.join(' ') });
 });
 
 oidcProvider.get('/userinfo', async c => {
@@ -246,13 +250,18 @@ oidcProvider.get('/userinfo', async c => {
   const row = await c.env.DB.prepare('SELECT payload,session_hash FROM oauth_states WHERE state_hash=? AND purpose=? AND expires_at>?')
     .bind(await hash(header.slice(7)), accessPurpose, now()).first<{ payload: string; session_hash: string | null }>();
   if (!row?.session_hash) return c.json({ error: 'invalid_token' }, 401);
-  const { userId, organisationId } = await unseal<AccessPayload>(row.payload, accessPurpose, c.env.TOKEN_ENCRYPTION_KEYS);
+  const { userId, organisationId, scopes: storedScopes } = await unseal<AccessPayload>(row.payload, accessPurpose, c.env.TOKEN_ENCRYPTION_KEYS);
   if (!organisationId || !(await sessionAndMembershipLive(c.env, row.session_hash, userId, organisationId))) {
     return c.json({ error: 'invalid_token' }, 401);
   }
   const user = await c.env.DB.prepare('SELECT id,email,name FROM users WHERE id=?')
     .bind(userId).first<{ id: string; email: string; name: string }>();
   if (!user) return c.json({ error: 'invalid_token' }, 401);
+  const scopes = new Set(storedScopes ?? ['openid', 'email', 'profile']);
   c.header('Cache-Control', 'no-store');
-  return c.json({ sub: user.id, email: user.email, email_verified: true, name: user.name });
+  return c.json({
+    sub: user.id,
+    ...(scopes.has('email') ? { email: user.email, email_verified: true } : {}),
+    ...(scopes.has('profile') ? { name: user.name } : {}),
+  });
 });

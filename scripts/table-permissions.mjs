@@ -8,7 +8,7 @@ const SOURCE_ROOTS = ['db', 'apps', 'packages', 'runtime', 'scripts'];
 const SOURCE_EXTENSIONS = new Set(['.sql', '.ts', '.js', '.mjs', '.mts', '.py']);
 const IGNORED_DIRECTORIES = new Set(['node_modules', '.git', '.data', 'dist', 'coverage', '__pycache__']);
 const IGNORED_FILES = new Set(['scripts/table-permissions.mjs']);
-const EXPECTED_REGISTER_FINGERPRINT = '2922a568255ed99670d0d2c21212f7ff72342a1a9e49c16a277bacf9a4f3ef9c';
+const EXPECTED_REGISTER_FINGERPRINT = 'e53e126c2ceb60aeb64b41ca2d06725cbe2216c43905e847a07b1b5c6a6cac3d';
 
 function normaliseName(value) {
   return value.normalize('NFKC').toLocaleLowerCase('en-US');

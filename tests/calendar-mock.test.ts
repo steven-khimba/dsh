@@ -283,6 +283,37 @@ describe('private mock calendar owner', () => {
     expect(await deniedScope.json()).toMatchObject({ error: { code: 'calendar_access_denied' } });
   });
 
+  it('keeps hidden source events without using the visible event budget', async () => {
+    const storage = memoryStorage();
+    const personalOnly: MockCalendarPreset = { sources: [DEFAULT_MOCK_CALENDAR_PRESET.sources[0]!] };
+    const body = { calendarId: 'mock-google-primary', title: 'Viewing', start: '2026-11-18T09:00:00Z', end: '2026-11-18T10:00:00Z' };
+    const range = '/events?start=2026-11-01T00:00:00Z&end=2026-12-01T00:00:00Z';
+    for (let index = 0; index < 16; index += 1) {
+      expect((await call(storage, '/events', 'POST', body)).status).toBe(201);
+    }
+    expect((await call(storage, '/events', 'POST', body)).status).toBe(409);
+    for (let index = 0; index < 2; index += 1) {
+      expect((await call(storage, '/events', 'POST', body, personalOnly)).status).toBe(201);
+    }
+    expect((await call(storage, '/events', 'POST', body, personalOnly)).status).toBe(409);
+    const restored = await call(storage, range);
+    expect(restored.status).toBe(200);
+    const { events } = await restored.json() as { events: { calendarId: string }[] };
+    expect(events).toHaveLength(22);
+    expect(events.filter(item => item.calendarId === 'mock-outlook-team')).toHaveLength(2);
+    expect((await call(storage, '/events', 'POST', body)).status).toBe(409);
+
+    const bothWritable = { sources: DEFAULT_MOCK_CALENDAR_PRESET.sources.map(source => ({ ...source, readOnly: false })) };
+    const writable = await call(storage, range, 'GET', undefined, bothWritable);
+    const { events: writableEvents } = await writable.json() as { events: { id: string; calendarId: string }[] };
+    const agencyEvent = writableEvents.find(item => item.calendarId === 'mock-outlook-team')!;
+    const move = await call(storage, `/events/${agencyEvent.id}`, 'PATCH', {
+      expectedRevision: 1, calendarId: 'mock-google-primary',
+    }, bothWritable);
+    expect(move.status).toBe(409);
+    expect(await move.json()).toMatchObject({ error: { code: 'calendar_full' } });
+  });
+
   it('exposes the same owner to the authenticated account route and authorised runtime only', async () => {
     const { env, db, stub, grants } = await environment();
     const storage = memoryStorage();

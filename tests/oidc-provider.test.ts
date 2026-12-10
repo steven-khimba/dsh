@@ -178,6 +178,28 @@ describe('OIDC provider', () => {
     expect(location.searchParams.get('error')).toBe('invalid_scope');
   });
 
+  it('requires openid and returns only claims covered by the granted scopes', async () => {
+    const f = await fixture();
+    const missingOpenid = await authorize(f, { scope: 'email profile' });
+    expect(new URL(missingOpenid.headers.get('location')!).searchParams.get('error')).toBe('invalid_scope');
+
+    const authorizeResponse = await authorize(f, { scope: 'openid' });
+    const code = new URL(authorizeResponse.headers.get('location')!).searchParams.get('code')!;
+    const tokenResponse = await exchange(f, code);
+    expect(tokenResponse.status).toBe(200);
+    const token = await tokenResponse.json() as { id_token: string; access_token: string; scope: string };
+    expect(token.scope).toBe('openid');
+    const { payload } = await jwtVerify(token.id_token, publicKey, {
+      issuer: 'https://office.example.com/oidc', audience: 'signudoc',
+    });
+    expect(payload.email).toBeUndefined();
+    expect(payload.name).toBeUndefined();
+    const userinfo = await app.fetch(new Request('https://office.example.com/oidc/userinfo', {
+      headers: { authorization: `Bearer ${token.access_token}` },
+    }), f.env);
+    expect(await userinfo.json()).toEqual({ sub: 'alice' });
+  });
+
   it('serves discovery in shared workspace routing', async () => {
     const f = await fixture();
     f.env.WORKSPACE_ROUTING = 'shared';

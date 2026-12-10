@@ -13,11 +13,11 @@ describe('security boundaries', () => {
     expect(await sha256Hex(bytes)).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
   });
   it.each(['attachment', 'inline'] as const)('serves private files with %s disposition and protective headers', async disposition => {
-    const response = privateFileResponse(new Response('abc').body!, { content_type: 'text/plain', bytes: 3, filename: 'café.txt' }, disposition);
+    const response = privateFileResponse(new Response('abc').body!, { content_type: 'text/plain', bytes: 3, filename: "café's (plan)*.txt" }, disposition);
     expect(await response.text()).toBe('abc');
     expect(response.headers.get('content-type')).toBe('text/plain');
     expect(response.headers.get('content-length')).toBe('3');
-    expect(response.headers.get('content-disposition')).toBe(`${disposition}; filename*=UTF-8''caf%C3%A9.txt`);
+    expect(response.headers.get('content-disposition')).toBe(`${disposition}; filename*=UTF-8''caf%C3%A9%27s%20%28plan%29%2A.txt`);
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     expect(response.headers.get('cache-control')).toBe('private, no-store');
   });
@@ -30,6 +30,12 @@ describe('security boundaries', () => {
     const old = Buffer.alloc(32, 2).toString('base64url'); const current = Buffer.alloc(32, 3).toString('base64url');
     const value = await seal({ token: 'x' }, 'a', JSON.stringify({ old }));
     expect(await unseal(value,'a',JSON.stringify({ current, old }))).toEqual({ token:'x' });
+  });
+  it('can seal and reopen a large JSON record without exceeding the JavaScript argument limit', async () => {
+    const keys = JSON.stringify({ v1: Buffer.alloc(32, 4).toString('base64url') });
+    const record = { text: 'grá '.repeat(60_000) };
+    const encrypted = await seal(record, 'test-record', keys);
+    expect(await unseal(encrypted, 'test-record', keys)).toEqual(record);
   });
   it('requires exact request origin for mutations', () => {
     expect(() => requireSameOrigin(new Request('https://office.test', { headers: { origin:'https://evil.test' } }), 'https://office.test')).toThrow();

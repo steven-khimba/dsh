@@ -22,7 +22,7 @@ export function positiveIntParam(maxDigits: number) {
 }
 export const randomToken = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 export function base64url(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  return bytesToBase64(bytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 export function unbase64url(s: string): Uint8Array<ArrayBuffer> {
   if (!/^[A-Za-z0-9_-]+$/.test(s)) throw new Error('Invalid encoding');
@@ -39,11 +39,16 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
+export function fileDisposition(disposition: 'attachment' | 'inline', filename: string): string {
+  const encoded = encodeURIComponent(filename.replace(/[\uD800-\uDFFF]/gu, '\ufffd'))
+    .replace(/['()*]/gu, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${disposition}; filename*=UTF-8''${encoded}`;
+}
 export function privateFileResponse(body: ReadableStream, file: { content_type: string; bytes: number; filename: string }, disposition: 'attachment' | 'inline'): Response {
   return new Response(body, { headers: {
     'content-type': file.content_type,
     'content-length': String(file.bytes),
-    'content-disposition': `${disposition}; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
+    'content-disposition': fileDisposition(disposition, file.filename),
     'x-content-type-options': 'nosniff',
     'cache-control': 'private, no-store',
   } });
@@ -79,14 +84,14 @@ export function canonicalJson(value: unknown): unknown {
 export function canonicalJsonString(value: unknown): string {
   return JSON.stringify(canonicalJson(value));
 }
-/**
- * Non-throwing exact-bytes verification: length plus SHA-256 hex digest.
- * Callers keep their own error mapping (503 Response, HTTPException, job
- * failure). Dual-format (hex/base64url) digest checks stay local to CRM
- * boundary code that must accept both encodings.
- */
+/** Digest-only SHA-256 hex check (for callers with no expected length). */
+export async function verifyDigest(bytes: Uint8Array, expectedDigestHex: string): Promise<boolean> {
+  return await sha256Hex(bytes) === expectedDigestHex;
+}
+
+/** Verify the exact byte length and SHA-256 hex digest. */
 export async function verifyBlob(bytes: Uint8Array, expectedBytes: number, expectedDigestHex: string): Promise<boolean> {
-  return bytes.length === expectedBytes && await sha256Hex(bytes) === expectedDigestHex;
+  return bytes.length === expectedBytes && await verifyDigest(bytes, expectedDigestHex);
 }
 
 /** JSON response with no-store caching (shared routes). */
@@ -123,7 +128,8 @@ export function requireSameOrigin(request: Request, expected: string): void {
 export function safeFilename(name: string): string {
   const unsafe = [...name].some(character => {
     const code = character.charCodeAt(0);
-    return code <= 31 || code === 127 || character === '/' || character === '\\';
+    const loneSurrogate = character.length === 1 && code >= 0xD800 && code <= 0xDFFF;
+    return loneSurrogate || code <= 31 || code === 127 || character === '/' || character === '\\';
   });
   if (!name || name.length > 180 || unsafe || name === '.' || name === '..') throw new HTTPException(400, { message: 'Invalid filename' });
   return name;
@@ -178,7 +184,7 @@ export function decodeJsonBytes(bytes: Uint8Array): unknown {
 export async function boundedJson(response: Response | Request, maximum: number): Promise<unknown> {
   const bytes = await boundedBody(response, maximum);
   try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)) as unknown;
+    return decodeJsonBytes(bytes);
   } catch {
     throw new HTTPException(400, { message: 'Request body must be valid JSON' });
   }

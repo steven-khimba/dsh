@@ -8,14 +8,14 @@ import type { PropertySessionBinding } from './workspace-store.js';
 import { boundedBody, integerLimit, now, hash, safeFilename, sha256Hex, privateFileResponse, boundedJson } from './security.js';
 import { handleMcp } from './mcp.js';
 import { consumeModelRequest } from './db.js';
-import { effectiveModelRequestSummary, modelConnection, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from './model.js';
+import { effectiveModelRequestSummary, modelConnection, modelProviderHeaders, modelRequestBody, normaliseOpenRouterSse, withPropertyWorkContext, type ModelStreamDiagnostic } from './model.js';
 import { RequestUsageRecorder, utcDay, type TokenUsageSample } from './model-usage.js';
 import { createModelTerminalLogger } from './model-terminal.js';
 import { markUnreferencedWorkspaceAttachments } from './workspace-attachments.js';
 import { handleEstateRuntimeRequest, isValuationRegisterPath } from './estate-runtime-bridge.js';
 import { CurrentPropertyWorkUnavailable, currentPropertyWorkModelContext, handleCrmRuntimeRequest } from './crm-integration.js';
 import { estateDemoMail } from './email-mock.js';
-import { validateRuntimeSharedTodoEmail } from './email.js';
+import { validateSharedTodoEmail } from './email.js';
 import { DEFAULT_MOCK_CALENDAR_PRESET, handleMockCalendarRequest, MOCK_CALENDAR_STORAGE_KEY } from './calendar-mock.js';
 import { guardedTodoStore, handleTodoRequest } from './todo.js';
 import { validateTodoSources, type TodoSource } from './todo-sources.js';
@@ -366,7 +366,7 @@ export class Workspace extends WorkspacePropertyRuntime {
     this.todoRunVersion += 1;
     this.todoSessionVersions.clear();
   }
-  async todoRequest(request: Request, actor?: TodoActor, runVersion?: TodoRunFence, verifiedSources: TodoSource[] = []): Promise<Response> {
+  async todoRequest(request: Request, actor?: TodoActor, runVersion?: TodoRunFence, accountSessionHash?: string): Promise<Response> {
     const workspace = await this.record();
     if (this.stopping || this.deleting || this.maintenanceOperations) return new Response('Workspace is unavailable', { status: 409 });
     const dispatch = async (): Promise<Response> => {
@@ -398,8 +398,10 @@ export class Workspace extends WorkspacePropertyRuntime {
     const unlink = /^\/todo\/tasks\/([0-9a-f-]+)\/conversations\/([0-9a-f-]+)\/unlink$/iu.exec(path);
     if (unlink?.[1] && unlink[2] && request.method === 'POST' && !actor) return handleTodoConversationUnlink(request, store, unlink[1], unlink[2]);
     return handleTodoRequest(request, store, sources => validateTodoSources(this.env, { userId: workspace.user_id, organisationId: workspace.organisation_id }, sources, source => {
-      if (!actor && source.type === 'email' && verifiedSources.some(item => item.type === source.type && item.id === source.id && item.parentId === source.parentId)) return Promise.resolve(true);
-      if (actor && source.type === 'email' && source.parentId?.startsWith('shared:')) return this.validateRuntimeTodoSharedEmail(workspace, actor, source, runVersion);
+      if (source.type === 'email' && source.parentId?.startsWith('shared:')) {
+        if (actor) return this.validateRuntimeTodoSharedEmail(workspace, actor, source, runVersion);
+        if (accountSessionHash) return validateSharedTodoEmail(this.env, { userId: workspace.user_id, organisationId: workspace.organisation_id, sessionHash: accountSessionHash, email: '', name: '' }, source.parentId.slice('shared:'.length), source.id).then(() => true);
+      }
       return resolveTodoWorkspaceSource(source, {
       calendarRequest: input => this.calendarRequest(input), artifact: id => this.artifact(id), store: this.store,
       });
@@ -417,7 +419,7 @@ export class Workspace extends WorkspacePropertyRuntime {
       : this.nativeWorkspaceAuthorised(sessionHash);
     if (!await authorised() || !this.todoRunFenceMatches(actor.sessionId, runVersion) || this.stopping || this.deleting
       || this.store.currentTurnPromptId(actor.rootSessionId) !== requestId) return false;
-    await validateRuntimeSharedTodoEmail(this.env, { userId: workspace.user_id, organisationId: workspace.organisation_id, sessionHash, email: '', name: '' }, source.parentId.slice('shared:'.length), source.id);
+    await validateSharedTodoEmail(this.env, { userId: workspace.user_id, organisationId: workspace.organisation_id, sessionHash, email: '', name: '' }, source.parentId.slice('shared:'.length), source.id);
     const stillAuthorised = await authorised();
     return stillAuthorised && this.todoRunFenceMatches(actor.sessionId, runVersion) && !this.stopping && !this.deleting && this.store.currentTurnPromptId(actor.rootSessionId) === requestId;
   }
@@ -866,8 +868,8 @@ export class Workspace extends WorkspacePropertyRuntime {
     const requestSignal = voiceRun ? AbortSignal.any([request.signal, voiceRun.lifetime.signal]) : request.signal;
     let binding: PropertySessionBinding | null;
     try { binding = await this.activePropertySessionContext(claimedSessionId); }
-    catch (error) { console.log('DEBUG binding failed', error); return new Response('Model requests require the active private conversation', { status: 403 }); }
-    if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) { console.log('DEBUG epoch mismatch', epoch, await this.ctx.storage.get('epoch')); return new Response('Stale runtime', { status: 403 }); }
+    catch { return new Response('Model requests require the active private conversation', { status: 403 }); }
+    if (epoch !== await this.ctx.storage.get('epoch') || this.stopping) return new Response('Stale runtime', { status: 403 });
     let currentPropertyWork;
     // Admission still requires the root's live lease. This specialist only
     // needs public research criteria, so do not append the parent's CRM data.
@@ -914,9 +916,7 @@ export class Workspace extends WorkspacePropertyRuntime {
     console.log(JSON.stringify({ event: 'model_request_effective', diagnosticId, sessionRef, effective }));
     const controller = new AbortController(); this.inflight.add(controller);
     const signal = AbortSignal.any([requestSignal, controller.signal, AbortSignal.timeout(180000)]);
-    const headers = new Headers({ 'Content-Type': 'application/json', 'anthropic-version': '2023-06-01' });
-    if (connection.provider === 'openrouter') headers.set('Authorization', `Bearer ${connection.apiKey}`);
-    else headers.set('x-api-key', connection.apiKey);
+    const headers = new Headers(modelProviderHeaders(connection));
     const beta = request.headers.get('anthropic-beta'); if (beta && /^[a-zA-Z0-9,._-]{1,300}$/.test(beta)) headers.set('anthropic-beta', beta);
     const observed: { hostedToolSummary?: Extract<ModelStreamDiagnostic, { type: 'hosted_tool_summary' }>; citations?: number } = {};
     const onUsage = (usage: TokenUsageSample) => usageRecorder.observe(usage);

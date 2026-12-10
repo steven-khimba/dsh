@@ -70,6 +70,19 @@ Use `production` to verify the production target. This read-only command checks 
 
 `scripts/deploy.mjs` generates the selected environment's Wrangler configuration and checks DSH-owned D1 tables and their attached objects against `db/schema.sql` before uploading the Worker and Linux/amd64 images. The schema check reads metadata only. CRM's separately migrated directory/coordination objects share this database and remain under their own schema owner; see [Data ownership](DATA-OWNERSHIP.md). An unexpected column, index or trigger on a DSH-owned table still blocks deployment, as does the retired property master. The image build context is the repository root. `.dockerignore` excludes secrets, local data, tests and deployment settings.
 
+### Workspace ticket/session merge migration
+
+Databases created before 2026-12-09 carry separate `workspace_tickets` and
+`workspace_sessions` tables. Apply
+`db/operations/merge-workspace-tickets-into-sessions.sql` once per existing
+database as one D1 batch **before** deploying code that reads the merged `kind`-discriminated
+`workspace_sessions` shape (the deploy schema check will otherwise report the
+missing `kind` column and the retired `workspace_tickets` table). Outstanding
+60-second tickets survive the copy as `kind='ticket'` rows and remain
+usable once. Schedule a maintenance window for the migration and deploy the
+updated Worker immediately afterwards. Workspace launch and ticket exchange
+fail on the previous Worker once the migration has dropped the old table.
+
 ### Eircode lookup
 
 The gateway Worker queries `opendata.cro.ie` on a Property Price Register miss
@@ -307,8 +320,9 @@ gateway directly. Keep the last verified compatible Worker version for rollback.
 Use synthetic audio and local provider fixtures for release testing.
 Cover microphone permission, interruption, backgrounding and Bluetooth where
 the local fixture supports device playback. Verify transcript disclosure,
-ordered speakers, partial-capture status, deletion and omission of history
-when transcription is disabled. Use the fixture to check To-Do handoffs and
+ordered speakers, partial-capture status and deletion, and that disabling
+live voice for an organisation prevents new calls and transcripts
+(transcription itself has no per-call opt-out). Use the fixture to check To-Do handoffs and
 call closure while accepted work settles. On the deployed service, inspect
 capabilities and existing authorised history without starting a test call.
 Clear the organisation allowlist to disable new connections.

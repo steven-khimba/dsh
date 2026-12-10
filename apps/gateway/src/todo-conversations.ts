@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { readNativeWorkSummary } from './native-conversation-summary.js';
-import { positiveIntParam, boundedJson } from './security.js';
+import { positiveIntParam, boundedJson, jsonPrivate } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptReferencesOrInvalid, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
 import { visitTodoRecords, type TodoRecords } from './todo-records.js';
@@ -13,7 +13,7 @@ const storedReceiptSchema = z.object({
   taskId: z.uuid(), sessionId: z.uuid(), expectedRevision: z.number().int().positive(), createdAt: z.number(),
   state: z.enum(['reserved', 'linked']).optional(),
 }).strict();
-const response = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'private, no-store' } });
+const response = jsonPrivate;
 
 const linkedConversationQuery = z.strictObject({
   expectedWorkspaceId: z.string().regex(/^[a-f0-9]{32}$/u),

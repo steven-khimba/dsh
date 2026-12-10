@@ -1,5 +1,6 @@
+import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { boundedJson } from './security.js';
+import { boundedJson, jsonPrivate } from './security.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptState, TODO_PROACTIVE_RETENTION } from './todo-receipts.js';
 import { todoTaskCapacityReached, visitTodoRecords } from './todo-records.js';
@@ -22,13 +23,13 @@ const input = z.discriminatedUnion('operation', [
   z.object({ operation: z.literal('create'), requestId: z.uuid(), title: z.string().trim().min(1).max(200), notes: z.string().max(10000).optional() }).strict(),
   z.object({ operation: z.literal('update'), requestId: z.uuid(), taskId: z.uuid(), expectedRevision: z.number().int().positive(), title: z.string().trim().min(1).max(200).optional(), notes: z.string().max(10000).optional(), status: z.enum(['todo', 'in_progress', 'waiting', 'done']).optional(), checklist: todoChecklist.optional() }).strict(),
 ]);
-const reply = (value: unknown, code = 200) => Response.json(value, { status: code, headers: { 'cache-control': 'private, no-store' } });
+const reply = jsonPrivate;
 const fail = (message: string, status: number, code?: string) => reply({ error: { message, ...(code ? { code } : {}) } }, status);
 function matchesNativeReceipt(url: URL, receipt: Receipt): boolean {
   return url.searchParams.get('expectedTaskId') === receipt.taskId
     && url.searchParams.get('expectedAfterRevision') === String(receipt.afterRevision);
 }
-async function body(req: Request) { return await boundedJson(req, 128 * 1024) as unknown; }
+function body(req: Request) { return boundedJson(req, 128 * 1024); }
 const timeZone = z.string().min(1).max(128).refine(value => {
   try { new Intl.DateTimeFormat('en-IE', { timeZone: value }); return true; }
   catch { return false; }
@@ -166,7 +167,8 @@ export async function handleTodoProactiveRequest(req: Request, store: WorkspaceS
     });
     return fail('To-Do operation not found.', 404);
   } catch (error) {
-    if (error instanceof z.ZodError || error instanceof SyntaxError) return fail('The To-Do request is invalid.', 400);
+    if (error instanceof z.ZodError || (error instanceof HTTPException && error.status === 400)) return fail('The To-Do request is invalid.', 400);
+    if (error instanceof HTTPException) return fail(error.message, error.status);
     return fail('To-Do is temporarily unavailable.', 500);
   }
 }

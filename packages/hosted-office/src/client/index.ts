@@ -23,7 +23,7 @@ import {
   type PropertyWorkSidebarController,
 } from './property-work-sidebar.js';
 import { parseWorkspaceScreen, workspacePanelDestination, workspaceScreenHref } from './workspace-route.js';
-import { frameCoalescer } from './frame-coalescer.js';
+import { frameCoalescer, observeDomMutations } from './frame-coalescer.js';
 import { createMobileBackStore } from './mobile-back.js';
 import { collapseMobileGuide } from './mobile-guide.js';
 import { createComposerVoiceAction } from './composer-voice.js';
@@ -400,10 +400,9 @@ moduleWindow.__ModuleLoader__.load({
         callback => requestAnimationFrame(callback),
         handle => { cancelAnimationFrame(handle); },
       );
-      const observer = new MutationObserver(() => { queuedUpdate.schedule(); });
-      observer.observe(document.body, { childList: true, subtree: true });
+      const disconnect = observeDomMutations(document.body, { childList: true, subtree: true }, () => { queuedUpdate.schedule(); });
       const unsubscribe = contextStore.subscribe(update);
-      return () => { observer.disconnect(); queuedUpdate.dispose(); unsubscribe(); };
+      return () => { disconnect(); queuedUpdate.dispose(); unsubscribe(); };
     }
 
     function installMobileGuideGuard(ctx: ClientContext): () => void {
@@ -413,12 +412,11 @@ moduleWindow.__ModuleLoader__.load({
         collapseMobileGuide(ctx.sidebarRight, officeContext?.agencyExperience === true && mobile.matches && visibleGuide !== null);
       };
       const queued = frameCoalescer(update, callback => requestAnimationFrame(callback), handle => { cancelAnimationFrame(handle); });
-      const observer = new MutationObserver(() => { queued.schedule(); });
-      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-sidebar-right-panel'] });
+      const disconnect = observeDomMutations(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-sidebar-right-panel'] }, () => { queued.schedule(); });
       const unsubscribe = contextStore.subscribe(update);
       mobile.addEventListener('change', update);
       update();
-      return () => { observer.disconnect(); queued.dispose(); unsubscribe(); mobile.removeEventListener('change', update); };
+      return () => { disconnect(); queued.dispose(); unsubscribe(); mobile.removeEventListener('change', update); };
     }
 
     function installNativeMobileBack(ctx: ClientContext): () => void {
@@ -448,13 +446,12 @@ moduleWindow.__ModuleLoader__.load({
         }
       };
       const queued = frameCoalescer(update, callback => requestAnimationFrame(callback), handle => { cancelAnimationFrame(handle); });
-      const observer = new MutationObserver(() => { queued.schedule(); });
-      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'inert', 'disabled', 'aria-disabled', 'open', 'class', 'data-office-native-back'] });
+      const disconnect = observeDomMutations(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'inert', 'disabled', 'aria-disabled', 'open', 'class', 'data-office-native-back'] }, () => { queued.schedule(); });
       const unsubscribePanel = ctx.layout.panelInfo.subscribe(update);
       const unsubscribeContext = contextStore.subscribe(update);
       mobile.addEventListener('change', update);
       update();
-      return () => { observer.disconnect(); queued.dispose(); unsubscribePanel(); unsubscribeContext(); mobile.removeEventListener('change', update); previousButton?.removeAttribute('data-office-native-back-active'); if (previousPanel) mobileBack.set(previousPanel, undefined); };
+      return () => { disconnect(); queued.dispose(); unsubscribePanel(); unsubscribeContext(); mobile.removeEventListener('change', update); previousButton?.removeAttribute('data-office-native-back-active'); if (previousPanel) mobileBack.set(previousPanel, undefined); };
     }
 
     function installOfficeTitle(): () => void {
@@ -465,9 +462,7 @@ moduleWindow.__ModuleLoader__.load({
       update();
       const title = document.querySelector('title');
       if (title === null) return () => undefined;
-      const observer = new MutationObserver(update);
-      observer.observe(title, { childList: true, characterData: true, subtree: true });
-      return () => observer.disconnect();
+      return observeDomMutations(title, { childList: true, characterData: true, subtree: true }, update);
     }
 
     return {

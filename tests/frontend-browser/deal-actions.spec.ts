@@ -171,7 +171,7 @@ test("staff create a single-use portal invitation without sending its raw code t
   const value = await field.inputValue();
   const [requestId, code] = value.split(".");
   expect(requestId).toBe("72e9a1a0-b6c1-416e-8b48-10226b160a6f");
-  expect(code).toMatch(/^[a-f0-9]{64}$/u);
+  expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/u);
   expect((await calls(page)).find(call => call.operation === "buyer_evidence.portal.invite")).toMatchObject({
     input: { requestId, siteId: "proof-website", recipientEmail: "buyer@example.test",
       invitationDigest: createHash("sha256").update(code ?? "").digest("hex") },

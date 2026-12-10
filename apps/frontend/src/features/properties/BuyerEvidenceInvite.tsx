@@ -1,12 +1,8 @@
 import { useRef, useState } from "react";
 import { registerText, type PropertyRegisterClient, type RegisterRecord } from "../../adapters/property-register-client.js";
-import { sha256Hex } from "../../shared/crypto.js";
+import { randomToken, sha256Hex } from "../../shared/crypto.js";
 import { formText, Status } from "./internal.js";
 import { useRegisterMutation } from "./register-controls.js";
-
-function hex(bytes: Uint8Array) {
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-}
 
 export function BuyerEvidenceInvite({ operation, refresh, request }: {
   readonly operation: PropertyRegisterClient;
@@ -32,7 +28,7 @@ export function BuyerEvidenceInvite({ operation, refresh, request }: {
       const email = formText(input, "recipient").toLowerCase();
       const previous = pending.current;
       const token = previous?.siteId === siteId && previous.email === email ? previous.token
-        : hex(crypto.getRandomValues(new Uint8Array(32)));
+        : randomToken();
       pending.current = { siteId, email, token };
       mutation.run("buyer_evidence.portal.invite", async () => ({
         requestId: request.id, expectedRevision: request.revision, siteId, recipientEmail: email,

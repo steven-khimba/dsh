@@ -113,15 +113,6 @@ export abstract class WorkspacePropertyRuntime extends WorkspaceSigningRuntime {
     await this.record();
     return this.store.sessionBinding(sessionId);
   }
-  async activePropertySessionContext(claimedSessionId: string): Promise<PropertySessionBinding | null> {
-    await this.record();
-    const sessionId = z.string().min(1).max(256).parse(claimedSessionId);
-    return this.ctx.storage.transaction(async tx => {
-      const active = await tx.get<{ sessionId: string }>('run');
-      if (!active) throw new Error('There is no active workspace task');
-      return this.store.activeSessionBinding(active.sessionId, sessionId);
-    });
-  }
   async listPropertySessions(propertyId: string, instructionId?: string) {
     await this.record();
     return this.store.listPropertySessions(propertyId, instructionId);

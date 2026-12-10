@@ -574,7 +574,7 @@ describe('standalone CRM DSH consumer boundary', () => {
 
     const failedAcknowledgement = await acknowledge();
     expect({ status: failedAcknowledgement.status, body: await failedAcknowledgement.json() }).toEqual({
-      status: 503, body: { error: 'The estate brochure renderer is unavailable.' },
+      status: 503, body: { error: { code: 'unavailable', message: 'The estate brochure renderer is unavailable.' } },
     });
     expect(db.raw.prepare('SELECT COUNT(*) AS total FROM dsh_brochure_files').get()).toEqual({ total: acknowledgement.artifacts.length });
     expect(db.raw.prepare('SELECT COUNT(*) AS total FROM dsh_brochure_reservations').get()).toEqual({ total: 1 });

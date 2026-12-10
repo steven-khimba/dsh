@@ -420,9 +420,9 @@ describe('gateway authorisation', () => {
       intent: 'account', section: 'calendar', destination: `#${screen}`,
     }), env);
     expect(launch.status).toBe(200);
-    expect(JSON.parse(String(db.raw.prepare('SELECT launch_intent FROM workspace_tickets ORDER BY rowid DESC').get()?.launch_intent)))
+    expect(JSON.parse(String(db.raw.prepare("SELECT launch_intent FROM workspace_sessions WHERE kind='ticket' ORDER BY rowid DESC").get()?.launch_intent)))
       .toEqual({ intent: 'account', section: 'calendar', destination: `#${screen}` });
-    expect(db.raw.prepare('SELECT COUNT(*) AS count FROM workspace_sessions').get()).toEqual({ count: 0 });
+    expect(db.raw.prepare("SELECT COUNT(*) AS count FROM workspace_sessions WHERE kind='session'").get()).toEqual({ count: 0 });
     expect(stub.warm).toHaveBeenCalledOnce();
     expect(stub.launch).not.toHaveBeenCalled();
   });
@@ -451,7 +451,7 @@ describe('gateway authorisation', () => {
       intent: 'account', section: 'calendar', destination: `#${screen}`,
     }), env);
     expect(launch.status).toBe(200);
-    expect(JSON.parse(String(db.raw.prepare('SELECT launch_intent FROM workspace_tickets ORDER BY rowid DESC').get()?.launch_intent)))
+    expect(JSON.parse(String(db.raw.prepare("SELECT launch_intent FROM workspace_sessions WHERE kind='ticket' ORDER BY rowid DESC").get()?.launch_intent)))
       .toEqual({ intent: 'account', section: 'calendar', destination: `#${screen}` });
     expect(stub.warm).toHaveBeenCalledOnce();
     expect(stub.launch).not.toHaveBeenCalled();
@@ -465,9 +465,16 @@ describe('gateway authorisation', () => {
     expect(new URL(url).origin).toBe(env.APP_ORIGIN);
     expect(new URL(url).pathname).toBe('/__office/enter');
 
+    const ticket = new URL(url).searchParams.get('ticket')!;
+    const asCookie = await app.fetch(new Request(`${env.APP_ORIGIN}/api/remote.mux`, {
+      headers: { cookie: `__Host-office_session=alice; __Host-office_workspace=${ticket}` },
+    }), env);
+    expect(asCookie.status).toBe(401);
     expect((await app.fetch(new Request(url, { headers: { cookie: '__Host-office_session=bob' } }), env)).status).toBe(401);
-    const entered = await app.fetch(new Request(url, { headers: { cookie: '__Host-office_session=alice' } }), env);
-    expect(entered.status).toBe(303);
+    const enter = () => app.fetch(new Request(url, { headers: { cookie: '__Host-office_session=alice' } }), env);
+    const attempts = await Promise.all([enter(), enter()]);
+    expect(attempts.map(result => result.status).sort()).toEqual([303, 401]);
+    const entered = attempts.find(result => result.status === 303)!;
     const workspaceCookie = entered.headers.get('set-cookie')!.split(';')[0]!;
     const runtimeAPI = new Request(`${env.APP_ORIGIN}/api/remote.mux`, { headers: { cookie: `__Host-office_session=alice; ${workspaceCookie}` } });
     expect((await app.fetch(runtimeAPI, env)).status).toBe(200);

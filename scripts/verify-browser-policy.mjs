@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   assertBrowserPolicyUnpatched, patchBrowserPolicy,
 } from '../runtime/patch-browser-policy.mjs';
@@ -20,13 +21,19 @@ const WebSocket = /** @type {WebSocketConstructor} */ (require('ws'));
 const gatewayPath = require.resolve('@deepseek-ai/dsh-api-gateway');
 const connectionPath = require.resolve('@deepseek-ai/dsh-client-connection');
 const authenticationPath = require.resolve('@deepseek-ai/dsh-host-authentication-token');
-const policyPaths = { gatewayPath, connectionPath, authenticationPath };
+const installedPolicyPaths = { gatewayPath, connectionPath, authenticationPath };
 const runtimePort = 8187;
 const fixturePort = 8897;
 const runtimeBase = `http://127.0.0.1:${runtimePort}`;
 const dataParent = resolve('.data');
 await mkdir(dataParent, { recursive: true });
 const dataRoot = await mkdtemp(resolve(dataParent, 'browser-policy-'));
+const policyRoot = resolve(dataRoot, 'policy-bundles');
+const policyPaths = {
+  gatewayPath: resolve(policyRoot, 'gateway.mjs'),
+  connectionPath: resolve(policyRoot, 'connection.mjs'),
+  authenticationPath: resolve(policyRoot, 'authentication.mjs'),
+};
 const receiptPath = resolve(dataParent, 'browser-policy-receipt.json');
 /** @type {CapturedChild | undefined} */
 let smoke;
@@ -50,6 +57,11 @@ async function startSmoke(env) {
       OFFICE_SMOKE_DATA: dataRoot,
       OFFICE_BRIDGE_PORT: String(runtimePort),
       OFFICE_SMOKE_GATEWAY_PORT: String(fixturePort),
+      DSH_BROWSER_POLICY_GATEWAY_PATH: policyPaths.gatewayPath,
+      DSH_BROWSER_POLICY_CONNECTION_PATH: policyPaths.connectionPath,
+      DSH_BROWSER_POLICY_AUTHENTICATION_PATH: policyPaths.authenticationPath,
+      NODE_OPTIONS: [env.NODE_OPTIONS, `--import=${pathToFileURL(resolve('scripts/browser-policy-fixture.mjs')).href}`]
+        .filter(Boolean).join(' '),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   }));
@@ -114,7 +126,11 @@ async function rawRpc(method, args = { request: {} }) {
     body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args } }),
     signal: AbortSignal.timeout(30_000),
   });
-  const envelope = /** @type {RpcEnvelope} */ (await response.json());
+  const raw = await response.text();
+  assert.equal(response.status, 200, `${method} returned ${response.status}: ${raw.slice(0, 1000)}`);
+  let envelope;
+  try { envelope = /** @type {RpcEnvelope} */ (JSON.parse(raw)); }
+  catch { throw new Error(`${method} returned a non-JSON response: ${raw.slice(0, 1000)}`); }
   assert.equal(envelope.rpcId, rpcId);
   return envelope;
 }
@@ -211,12 +227,18 @@ async function verifyDeniedEventAndChat() {
   await closeMux(socket);
 }
 
-await assertBrowserPolicyUnpatched(policyPaths);
+await assertBrowserPolicyUnpatched(installedPolicyPaths);
 const [originalGateway, originalConnection, originalAuthentication] = await Promise.all([
   readFile(gatewayPath), readFile(connectionPath), readFile(authenticationPath),
 ]);
 
 try {
+  await mkdir(policyRoot);
+  await Promise.all([
+    writeFile(policyPaths.gatewayPath, originalGateway),
+    writeFile(policyPaths.connectionPath, originalConnection),
+    writeFile(policyPaths.authenticationPath, originalAuthentication),
+  ]);
   await patchBrowserPolicy(policyPaths);
   const proofEnv = { ...process.env, DSH_ENABLE_BROWSER_PRODUCT_POLICY: '1' };
 
@@ -242,7 +264,7 @@ try {
     });
   } finally { await closeMux(statusMux.socket); }
 
-  for (const endpoint of ['session/openWorkspacePath']) {
+  for (const endpoint of ['schedule/view']) {
     const denied = await rawRpc(endpoint);
     assert.equal(denied.result?.ok, false);
     assert.equal(denied.result?.error?.code, 'remote-access/denied');
@@ -286,7 +308,7 @@ try {
   const deniedMux = await openMux();
   const deniedStreamId = crypto.randomUUID();
   deniedMux.socket.send(JSON.stringify({
-    type: 'open', streamId: deniedStreamId, endpoint: 'session/openWorkspacePath', payload: { args: {} },
+    type: 'open', streamId: deniedStreamId, endpoint: 'schedule/view', payload: { args: {} },
   }));
   const deniedFrame = await deniedMux.reader.next(frame => frame.streamId === deniedStreamId);
   assert.equal(deniedFrame.type, 'error');
@@ -299,15 +321,15 @@ try {
   await verifyEventGeneration();
   await verifyEventGeneration();
 
-  // This controlled proof variant changes only the temporary installed event
-  // set. The checked-in product manifest remains unchanged, and finally below
-  // restores the pinned package bytes even when the proof fails.
+  // This controlled proof variant changes only the temporary policy bundle's
+  // event set. The checked-in product manifest and installed package bytes remain
+  // unchanged because every proof mutation targets the isolated bundle copy.
   await stopSmoke();
-  const defaultPatchedGateway = await readFile(gatewayPath, 'utf8');
+  const defaultPatchedGateway = await readFile(policyPaths.gatewayPath, 'utf8');
   const eventLiteral = '"api-session/added"';
   assert.equal(defaultPatchedGateway.split(eventLiteral).length - 1, 1,
     'The controlled event proof must replace exactly one injected policy entry');
-  await writeFile(gatewayPath, defaultPatchedGateway.replace(eventLiteral, '"api-session/added-proof-denied"'));
+  await writeFile(policyPaths.gatewayPath, defaultPatchedGateway.replace(eventLiteral, '"api-session/added-proof-denied"'));
   await startSmoke(proofEnv);
   await verifyDeniedEventAndChat();
 
@@ -316,9 +338,9 @@ try {
     realHarness: true,
     recoverySuite: true,
     allowedUnary: 'session/create',
-    deniedUnary: ['session/openWorkspacePath'],
+    deniedUnary: ['schedule/view'],
     unknownUnary: { endpoint: 'unregisteredProduct/mutate', status: 404 },
-    deniedMux: 'session/openWorkspacePath',
+    deniedMux: 'schedule/view',
     allowedEmail: 'drafts:list',
     deniedEmail: hiddenEmailRequests.map(([path, { action }]) => `${path.slice('/api/dsh-email/'.length)}:${action}`),
     eventRecovery: { event: 'api-session/added', generations: 2 },
@@ -334,14 +356,10 @@ try {
   console.log(JSON.stringify(receipt));
 } finally {
   await stopSmoke();
-  await Promise.all([
-    writeFile(gatewayPath, originalGateway),
-    writeFile(connectionPath, originalConnection),
-    writeFile(authenticationPath, originalAuthentication),
-  ]);
-  assert.deepEqual(await readFile(gatewayPath), originalGateway, 'Gateway bundle was not restored after the proof');
-  assert.deepEqual(await readFile(connectionPath), originalConnection, 'Connection bundle was not restored after the proof');
-  assert.deepEqual(await readFile(authenticationPath), originalAuthentication, 'Authentication bundle was not restored after the proof');
+  await assertBrowserPolicyUnpatched(installedPolicyPaths);
+  assert.deepEqual(await readFile(gatewayPath), originalGateway, 'Gateway bundle changed during the isolated proof');
+  assert.deepEqual(await readFile(connectionPath), originalConnection, 'Connection bundle changed during the isolated proof');
+  assert.deepEqual(await readFile(authenticationPath), originalAuthentication, 'Authentication bundle changed during the isolated proof');
   assert.ok(dataRoot.startsWith(`${dataParent}/browser-policy-`));
   await rm(dataRoot, { recursive: true, force: true });
 }

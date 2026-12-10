@@ -170,7 +170,7 @@ describe('office launch destinations', () => {
     const intent = { intent: 'new', prompt: 'Draft my confidential meeting notes' };
     const { origin, cookie, url } = await enter(env, intent);
     expect(url).not.toContain('confidential');
-    expect(db.raw.prepare('SELECT * FROM workspace_tickets').all()).toHaveLength(0);
+    expect(db.raw.prepare("SELECT * FROM workspace_sessions WHERE kind='ticket'").all()).toHaveLength(0);
     const request = () => new Request(`${origin}/office-launch-intent`, { method: 'POST', headers: { cookie, origin } });
     const first = await app.fetch(request(), env);
     const pending = await first.json() as { intent: unknown; receipt: string };

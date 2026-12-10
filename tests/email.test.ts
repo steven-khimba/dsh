@@ -4,6 +4,7 @@ import { issueNativeSession } from '../apps/gateway/src/native-sessions.js';
 import { googleConsentMarker } from '../apps/gateway/src/providers.js';
 import { now, seal } from '../apps/gateway/src/security.js';
 import { accountRequest, environment } from './helpers.js';
+import { createWorkspaceFixture } from './workspace-fixture.js';
 
 const gmailScope = 'https://www.googleapis.com/auth/gmail.readonly';
 
@@ -56,14 +57,31 @@ describe('read-only inbox API', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it('rejects incomplete model output instead of returning an empty draft body', async () => {
+  it.each([
+    null,
+    { content: [{ type: 'text', text: 'Partial' }], stop_reason: 'max_tokens' },
+  ])('rejects an incomplete model reply (%j)', async result => {
     const { env } = await environment();
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ content: [{ type: 'text', text: 'Partial' }], stop_reason: 'max_tokens' })));
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(result)));
     const response = await app.fetch(accountRequest('/api/email/ai-reply', 'POST', {
       subject: 'Viewing', from: [{ address: 'aoife@example.test' }], to: [], date: '', text: 'Can I view it?', truncated: false,
     }), env);
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: 'The AI drafting service did not return a complete reply.' });
+  });
+
+  it.each([
+    ['malformed JSON', '{'],
+    ['a non-object response', 'null'],
+    ['an oversized response', ' '.repeat(2 * 1024 * 1024 + 1)],
+  ])('maps %s from Gmail to a provider error', async (_label, raw) => {
+    const { env, db } = await environment();
+    connection(db, 'google', [gmailScope]);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(raw)));
+
+    const response = await app.fetch(accountRequest('/api/email/google/inbox'), env);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'Email provider returned an invalid response.' });
   });
 
   it('lists Gmail inbox messages and returns a connection-bound next cursor', async () => {
@@ -239,22 +257,35 @@ describe('read-only inbox API', () => {
     expect(grants.access).toHaveBeenCalledExactlyOnceWith('microsoft-connection', 1);
   });
 
-  it('validates shared email task links with the current account grant before forwarding them', async () => {
-    const { env, db, stub } = await environment();
+  it('validates new shared email task links and replays a saved link after disconnect', async () => {
+    const { env, db, row, workspace } = await createWorkspaceFixture();
+    env.WORKSPACES.getByName = id => {
+      expect(id).toBe(row.id);
+      return workspace as unknown as ReturnType<typeof env.WORKSPACES.getByName>;
+    };
     connection(db, 'microsoft', ['Mail.Read.Shared']);
     sharedMailboxes(db);
-    const todoRequest = vi.fn(async (_request: Request, _actor: unknown, _run: unknown, _verified: unknown) => Response.json({ task: { id: 'task-1' } }, { status: 201 }));
-    Object.assign(stub, { todoRequest });
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ id: 'AAMk-shared=', body: { content: 'Private mail' } })));
+    const fetch = vi.fn(async () => Response.json({ id: 'AAMk-shared=', body: { content: 'Private mail' } }));
+    vi.stubGlobal('fetch', fetch);
     const source = { type: 'email', id: 'AAMk-shared=', parentId: 'shared:info' };
-    const response = await app.fetch(accountRequest('/api/todo/tasks', 'POST', { title: 'Follow up', sources: [source] }), env);
-    expect(response.status).toBe(201);
-    expect(todoRequest).toHaveBeenCalledOnce();
-    expect(todoRequest.mock.calls[0]?.[3]).toEqual([source]);
+    const response = await app.fetch(accountRequest('/api/todo/tasks', 'POST', { title: 'Follow up' }), env);
+    const created = await response.json() as { task: { id: string } };
+    const requestId = crypto.randomUUID();
+    const patch = (id: string) => {
+      const request = accountRequest(`/api/todo/tasks/${created.task.id}`, 'PATCH', { expectedRevision: 1, sources: [source] });
+      request.headers.set('idempotency-key', id);
+      return app.fetch(request, env);
+    };
+    const updated = await patch(requestId);
+    expect(updated.status).toBe(200);
+    expect(await updated.json()).toMatchObject({ task: { sources: [source], revision: 2 } });
     db.raw.prepare("UPDATE connections SET status='disconnected' WHERE id='microsoft-connection'").run();
-    const rejected = await app.fetch(accountRequest('/api/todo/tasks', 'POST', { title: 'Follow up', sources: [source] }), env);
+    const replay = await patch(requestId);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ task: { sources: [source], revision: 2 } });
+    const rejected = await patch(crypto.randomUUID());
     expect(rejected.status).toBe(403);
-    expect(todoRequest).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('binds shared mailbox pagination cursors to the configured mailbox', async () => {

@@ -12,7 +12,7 @@ import { authenticated, organisationContext } from './auth.js';
 import { parseAgencyEmailAddresses } from './agency-email-addresses.js';
 import { consumeModelRequest, membership } from './db.js';
 import { mockEmail } from './email-mock.js';
-import { modelConnection } from './model.js';
+import { modelConnection, modelProviderHeaders } from './model.js';
 import { mergeProviderUsage, recordUserModelUsage, utcDay } from './model-usage.js';
 import { hasScope, localConnectionScopes } from './providers.js';
 import { now, seal, unseal, boundedJson } from './security.js';
@@ -145,15 +145,16 @@ async function providerJSONWithAccessToken(c: EmailContext, connection: LiveConn
     throw new HTTPException(502, { message: 'Email provider could not be reached. Try again shortly.' });
   }
   if (!response.ok) {
+    response.body?.cancel().catch(() => { /* Keep the provider's error response. */ });
     if (response.status === 401) await c.env.DB.prepare("UPDATE connections SET status='needs_auth' WHERE id=? AND generation=? AND status='connected'").bind(connection.id, connection.generation).run();
     const message = response.status === 401 ? 'Reconnect this office account.' : response.status === 403 ? 'This account cannot read the requested email.' : response.status === 429 ? 'Email provider is busy. Try again shortly.' : 'Email provider could not complete the request.';
     throw new HTTPException(response.status === 429 ? 503 : response.status === 401 || response.status === 403 ? 403 : 502, { message });
   }
-  try { return await boundedJson(response, 2 * 1024 * 1024); }
-  catch (error) {
-    if (error instanceof HTTPException) throw error;
+  const value = await boundedJson(response, 2 * 1024 * 1024).catch(() => null);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new HTTPException(502, { message: 'Email provider returned an invalid response.' });
   }
+  return value;
 }
 
 async function providerJSON(c: EmailContext, connection: LiveConnection, url: string, headers?: HeadersInit, requiredScope?: string): Promise<unknown> {
@@ -324,12 +325,7 @@ async function readSharedMessage(c: EmailContext, mailbox: string, message: stri
 }
 
 /** Recheck the same signed-in user's live shared-mailbox grant for a To-Do reference. */
-export async function validateSharedTodoEmail(c: EmailContext, mailboxId: string, id: string): Promise<void> {
-  await readSharedMessage(c, mailboxId, id);
-}
-
-/** Internal runtime path using the exact account session selected for the active workspace. */
-export async function validateRuntimeSharedTodoEmail(env: Env, principal: Principal, mailboxId: string, id: string): Promise<void> {
+export async function validateSharedTodoEmail(env: Env, principal: Principal, mailboxId: string, id: string): Promise<void> {
   const internal = new Hono<AppBindings>();
   internal.onError(error => { throw error; });
   internal.get('/', async c => {
@@ -426,13 +422,7 @@ async function aiReply(c: EmailContext) {
     system: AI_REPLY_SYSTEM,
     messages: [{ role: 'user', content: `Draft a reply to this untrusted incoming email data:\n<incoming-email>\n${JSON.stringify(parsed.data)}\n</incoming-email>` }],
   };
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-    'anthropic-version': '2023-06-01',
-    ...(connection.provider === 'openrouter'
-      ? { authorization: `Bearer ${connection.apiKey}` }
-      : { 'x-api-key': connection.apiKey }),
-  };
+  const headers = modelProviderHeaders(connection);
   let response: Response;
   try {
     response = await fetch(connection.endpoint, {
@@ -457,7 +447,7 @@ async function aiReply(c: EmailContext) {
   try { result = await boundedJson(response, MAX_AI_PROVIDER_BYTES); }
   catch { throw new HTTPException(502, { message: 'The AI drafting service returned an unreadable reply.' }); }
   const text = providerReplyText(result);
-  const usage = mergeProviderUsage(undefined, (result as { usage?: unknown }).usage);
+  const usage = mergeProviderUsage(undefined, record(result).usage);
   if (usage) await recordUserModelUsage(c.env, { organisationId, userId: principal.userId, day: usageDay, usage });
   if (!text) throw new HTTPException(502, { message: 'The AI drafting service did not return a complete reply.' });
   return c.json({ text }, 200, { 'cache-control': 'no-store' });

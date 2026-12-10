@@ -1,3 +1,4 @@
+import { observeDomMutations } from './frame-coalescer.js';
 import {
   createDraftController, purgeExpiredLocalDrafts,
   type DraftController, type DraftIdentity, type DraftRequestOptions, type DraftSnapshot, type DraftStatus,
@@ -235,13 +236,12 @@ export function installNativeDraftRecovery(
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(refresh);
   };
-  const observer = new MutationObserver(schedule);
-  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-conversation-session'] });
+  const disconnectObserver = observeDomMutations(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-conversation-session'] }, schedule);
   const unsubscribeIdentity = subscribeIdentity?.(schedule);
   const unsubscribeSessions = context.sessions.list.subscribe(schedule);
   schedule();
   return () => {
-    observer.disconnect();
+    disconnectObserver();
     unsubscribeIdentity?.();
     unsubscribeSessions();
     cancelAnimationFrame(frame);

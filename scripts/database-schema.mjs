@@ -2,6 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { command } from './config.mjs';
+import tablePermissions from '../docs/table-permissions.json' with { type: 'json' };
+
+const retiredTables = new Set(tablePermissions.retiredTables);
 
 export const schemaMetadataQuery = `
 SELECT type AS kind, tbl_name AS table_name, name, NULL AS declared_type,
@@ -125,8 +128,10 @@ export function assertDatabaseSchema(schema, actual) {
   const requiredKeys = new Set(required.map(key));
   const ownedTables = new Set(required.filter(row => row.kind === 'table').map(row => row.name));
   const problems = [];
-  if ([...present.values()].some(row => row.kind === 'table' && row.name === 'estate_properties')) {
-    problems.push('retired estate_properties table remains; delete the incompatible database state before deployment');
+  for (const name of retiredTables) {
+    if ([...present.values()].some(row => row.kind === 'table' && row.name === name)) {
+      problems.push(`retired ${name} table remains; delete the incompatible database state before deployment`);
+    }
   }
   for (const row of required) {
     const found = present.get(key(row));

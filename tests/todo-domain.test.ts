@@ -184,6 +184,21 @@ describe('private to-do storage', () => {
     expect((await api(store, `/tasks/${created.task.id}`, 'PATCH', { ...input, title: 'Different' }, requestId)).status).toBe(409);
   });
 
+  it('replays a committed source update after the owner becomes unavailable', async () => {
+    const store = new WorkspaceStore(database().storage as never);
+    const created = await (await api(store, '/tasks', 'POST', { title: 'Follow up' })).json() as { task: { id: string } };
+    const requestId = crypto.randomUUID();
+    const edit = () => new Request(`http://office.internal/todo/tasks/${created.task.id}`, {
+      method: 'PATCH', headers: { 'idempotency-key': requestId },
+      body: JSON.stringify({ expectedRevision: 1, sources: [{ type: 'property', id: 'linked-property' }] }),
+    });
+    const first = await handleTodoRequest(edit(), store, async () => {});
+    expect(first.status).toBe(200);
+    const retry = await handleTodoRequest(edit(), store);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual(await first.json());
+  });
+
   it('rejects a write if its agent run ends while source validation is pending', async () => {
     const store = new WorkspaceStore(database().storage as never);
     let live = true;

@@ -48,10 +48,14 @@ it('gates native live voice to the current private pilot workspace and disclosed
   const policy = await (await request(preference, { headers })).json() as { consented: boolean; disclosure: { version: string; data: string } };
   expect(policy.consented).toBe(true);
   expect(policy.disclosure.data).toMatch(/microphone audio.*OpenAI/u);
-  expect(policy.disclosure.version).toMatch(/^reagent-ai-v3:/u);
+  expect(policy.disclosure.version).toMatch(/^reagent-ai-v4:/u);
   expect(policy.disclosure.data).toMatch(/privately saved.*review and delete/u);
   expect(policy.disclosure.data).toMatch(/raw audio is not saved/u);
   expect((await consent(policy.disclosure.version)).status).toBe(200);
+  expect(db.raw.prepare('SELECT updated_at,native_ai_consented_at FROM user_preferences WHERE user_id=?').get('alice'))
+    .toMatchObject({ updated_at: expect.any(Number), native_ai_consented_at: expect.any(Number) });
+  expect(db.raw.prepare('SELECT updated_at FROM user_preferences WHERE user_id=?').get('alice'))
+    .not.toEqual({ updated_at: 0 });
   expect(await (await request(capability, { headers })).json()).toEqual({
     enabled: true, consentRequired: false, supportsGreeting: true, transcriptionEnabled: true, valuationJobs: true, focusedCaptureEnabled: true,
   });

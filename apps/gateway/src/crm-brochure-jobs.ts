@@ -188,7 +188,7 @@ async function finishPreparedBrochure(env: Env, row: Reservation): Promise<Reser
 
 function renderResponse(value: unknown, status = 200): Response {
   const parsed = dshBrochureRenderResponseSchema.safeParse(value);
-  return parsed.success ? json(parsed.data, status) : json({ error: 'The estate renderer returned an invalid job result.' }, 502);
+  return parsed.success ? json(parsed.data, status) : json({ error: { code: 'bad_gateway', message: 'The estate renderer returned an invalid job result.' } }, 502);
 }
 
 async function brochureResult(env: Env, row: Reservation): Promise<Response> {
@@ -572,7 +572,7 @@ export async function processCrmBrochureJobs(env: Env): Promise<void> {
 
 async function acknowledgeBrochure(env: Env, agencyId: string, jobId: string, input: BrochureAcknowledgement): Promise<Response> {
   let row = await reservation(env, agencyId, jobId, true);
-  if (!row) return json({ error: 'Job not found.' }, 404);
+  if (!row) return json({ error: { code: 'not_found', message: 'Job not found.' } }, 404);
   const snapshot = JSON.parse(row.snapshot_json) as Record<string, unknown>;
   const existing = storedAcknowledgement(row);
   if (existing) {
@@ -627,17 +627,17 @@ async function acknowledgeBrochure(env: Env, agencyId: string, jobId: string, in
 
 async function brochure(request: Request, env: Env, schedule: (task: Promise<unknown>) => void): Promise<Response> {
   const agencyId = identifier.safeParse(request.headers.get('x-crm-agency-id'));
-  if (!agencyId.success) return json({ error: 'Forbidden.' }, 403);
+  if (!agencyId.success) return json({ error: { code: 'forbidden', message: 'Forbidden.' } }, 403);
   try {
     const url = new URL(request.url);
-    if (url.search) return json({ error: 'Not found.' }, 404);
+    if (url.search) return json({ error: { code: 'not_found', message: 'Not found.' } }, 404);
     if (request.method === 'POST' && url.pathname === '/crm/brochures/render') {
       const bytes = await boundedBody(request, 72 * 1024 * 1024);
       const input = brochureRequest.parse(decodeJsonBytes(bytes));
-      if (input.marketing.source.agencyId !== agencyId.data) return json({ error: 'Forbidden.' }, 403);
+      if (input.marketing.source.agencyId !== agencyId.data) return json({ error: { code: 'forbidden', message: 'Forbidden.' } }, 403);
       const requestDigest = await sha256(canonicalJsonString(input)), existing = await reservation(env, agencyId.data, input.idempotencyKey);
       const legacyDigest = existing ? await sha256(JSON.stringify(legacyCanonical(input))) : requestDigest;
-      if (existing && existing.request_digest !== requestDigest && existing.request_digest !== legacyDigest) return json({ error: 'This idempotency key belongs to another render request.' }, 409);
+      if (existing && existing.request_digest !== requestDigest && existing.request_digest !== legacyDigest) return json({ error: { code: 'conflict', message: 'This idempotency key belongs to another render request.' } }, 409);
       const current = await startBrochure(env, agencyId.data, input, existing?.request_digest ?? requestDigest);
       if (['queued','retry'].includes(current.status)) schedule(env.ESTATE_JOBS.getByName(current.job_id).enqueueCrm(current.agency_id, current.job_id));
       return await brochureResult(env, current);
@@ -651,30 +651,30 @@ async function brochure(request: Request, env: Env, schedule: (task: Promise<unk
     const match = /^\/crm\/brochures\/jobs\/([^/]+)$/u.exec(url.pathname);
     if (request.method === 'GET' && match) {
       let row = await reservation(env, agencyId.data, decodeURIComponent(match[1]!), true);
-      if (!row) return json({ error: 'Job not found.' }, 404);
+      if (!row) return json({ error: { code: 'not_found', message: 'Job not found.' } }, 404);
       row = await finishPreparedBrochure(env, row);
       if (['queued','retry','running'].includes(row.status)) schedule(env.ESTATE_JOBS.getByName(row.job_id).enqueueCrm(row.agency_id, row.job_id));
       return await brochureResult(env, row);
     }
-    return json({ error: 'Not found.' }, 404);
+    return json({ error: { code: 'not_found', message: 'Not found.' } }, 404);
   } catch (error) {
-    if (error instanceof URIError) return json({ error: 'The CRM brochure request is invalid.' }, 400);
-    if (error instanceof z.ZodError || error instanceof SyntaxError || error instanceof TypeError) return json({ error: 'Invalid CRM brochure render request.' }, 400);
-    if (error instanceof HTTPException && error.status === 413) return json({ error: 'The CRM brochure request exceeds the renderer limit.' }, 413);
+    if (error instanceof URIError) return json({ error: { code: 'invalid_request', message: 'The CRM brochure request is invalid.' } }, 400);
+    if (error instanceof z.ZodError || error instanceof SyntaxError || error instanceof TypeError) return json({ error: { code: 'invalid_request', message: 'Invalid CRM brochure render request.' } }, 400);
+    if (error instanceof HTTPException && error.status === 413) return json({ error: { code: 'payload_too_large', message: 'The CRM brochure request exceeds the renderer limit.' } }, 413);
     if (error instanceof BrochureActorInactive) return json({ error: error.message }, 403);
     if (error instanceof BrochureStorageQuotaExceeded) return json({ error: error.message }, 507);
     if (error instanceof BrochurePreparationIncomplete) return json({ error: error.message }, 503);
     if (error instanceof BrochureAcknowledgementConflict) return json({ error: error.message }, 409);
     if (error instanceof CataloguePhotoError) return json({ status: 'failed', jobId: null, error: error.message });
-    if (error instanceof Error && error.message === 'idempotency conflict') return json({ error: 'This idempotency key belongs to another render request.' }, 409);
-    return json({ error: 'The estate brochure renderer is unavailable.' }, 503);
+    if (error instanceof Error && error.message === 'idempotency conflict') return json({ error: { code: 'conflict', message: 'This idempotency key belongs to another render request.' } }, 409);
+    return json({ error: { code: 'unavailable', message: 'The estate brochure renderer is unavailable.' } }, 503);
   }
 }
 
 /** CRM-to-DSH private named entrypoint backed by DSH's existing estate campaign jobs. */
 export class CrmEstateBridge extends WorkerEntrypoint<Env> {
   async fetch(request: Request): Promise<Response> {
-    if (!await bridgeCallerAuthorised(request, this.env)) return json({ error: 'Bridge caller is not authenticated.' }, 401);
+    if (!await bridgeCallerAuthorised(request, this.env)) return json({ error: { code: 'unauthenticated', message: 'Bridge caller is not authenticated.' } }, 401);
     return brochure(request, this.env, task => this.ctx.waitUntil(task));
   }
 }

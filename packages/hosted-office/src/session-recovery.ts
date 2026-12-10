@@ -49,11 +49,14 @@ export class SessionRecoveryGuard {
 
     // A malformed provider response cannot execute tools because the agent loop
     // validates and settles the whole assistant attempt before tool dispatch.
-    // Retry the same step once so previously completed steps remain durable and
-    // are not replayed. Keep this separate from transport recovery, whose two-
-    // retry policy must remain unchanged.
+    // The harness surface for an unparseable assistant attempt is either
+    // MALFORMED_RESPONSE (provider-level) or INVALID_TOOL_ARGUMENTS
+    // (unterminated tool-call JSON). Retry the same step once for both so
+    // previously completed steps remain durable and are not replayed. Keep
+    // this separate from transport recovery, whose two-retry policy must
+    // remain unchanged.
     ctx.on('agent/request-error', async ({ agent, turn, step, failure, signal }, next) => {
-      if (failure.code !== 'MALFORMED_RESPONSE') return next();
+      if (failure.code !== 'MALFORMED_RESPONSE' && failure.code !== 'INVALID_TOOL_ARGUMENTS') return next();
       const retried = this.malformedRetry.get(agent);
       if (signal.aborted || (retried?.turn === turn && retried.step === step)) return next();
       this.malformedRetry.set(agent, { turn, step });

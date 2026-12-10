@@ -4,7 +4,7 @@ import type { Env } from './types.js';
 import { boundedBody, canonicalJsonString, integerLimit, randomToken, sha256Hex, verifyBlob, boundedJson, decodeJsonBytes } from './security.js';
 import { consumeModelRequest, privateWorkspace } from './db.js';
 import { mergeProviderUsage, recordUserModelUsage, utcDay } from './model-usage.js';
-import { modelConnection } from './model.js';
+import { modelConnection, modelProviderHeaders } from './model.js';
 import { estateVoiceBroker } from './estate-voice.js';
 import { videoOutputFormat } from './estate-exports.js';
 import { deleteEstateStorageObject } from './estate-storage-cleanup.js';
@@ -226,7 +226,7 @@ export class EstateContainer extends Container<Env> {
       } else {
         const connection = modelConnection(this.env); if (!connection) return new Response('Copy model is not configured', { status: 503 });
         endpoint = connection.endpoint;
-        headers = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', ...(connection.provider === 'openrouter' ? { authorization: `Bearer ${connection.apiKey}` } : { 'x-api-key': connection.apiKey }) };
+        headers = modelProviderHeaders(connection);
         body = { model: connection.upstreamModel, max_tokens: maxTokens, stream: false, system: input.system, messages: [{ role: 'user', content: input.prompt }] };
       }
       console.log(JSON.stringify({ event: 'estate_provider_request', jobId, kind: input.kind, budget: maxTokens }));

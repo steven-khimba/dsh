@@ -118,6 +118,8 @@ app.use('*', async (c, next) => {
     : `default-src 'self'; script-src 'self'; style-src 'self' ${criticalAppearanceCspSource}; img-src 'self' data: https://mediaserver.4pm.ie https://coonan.com; media-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-src ${frameSources}; frame-ancestors ${ancestor}; base-uri 'none'; form-action 'self'`);
   if (c.env.ENVIRONMENT !== 'local') c.header('Strict-Transport-Security', 'max-age=31536000');
 });
+// Intentional unauthenticated deployment attestation: release verification
+// (deploy gate + Workers Builds) relies on the harness pin and release ID.
 app.get('/health', c => c.json({ status: 'ok', service: 'dsh-office', harness: upstreamVersion.npmVersion,
   setupRequired: c.env.SETUP_ONLY === 'true', releaseId: c.env.RELEASE_ID ?? 'local' }));
 app.use('*', async (c, next) => {
@@ -329,7 +331,7 @@ app.post('/api/workspace/launch', async c => {
   if (input.intent === 'account') await stub.warm();
   else await stub.launch();
   const ticket = randomToken();
-  await c.env.DB.prepare('INSERT INTO workspace_tickets(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)')
+  await c.env.DB.prepare("INSERT INTO workspace_sessions(token_hash,kind,workspace_id,session_hash,expires_at,launch_intent) VALUES(?, 'ticket', ?,?,?,?)")
     .bind(await hash(ticket), w.id, p.sessionHash, now() + 60, Object.keys(launchIntent).length ? JSON.stringify(launchIntent) : null).run();
   return c.json({ url: `${workspaceOrigin(c.env, w.id)}/__office/enter?ticket=${ticket}` });
 });
@@ -492,7 +494,7 @@ async function openSharedWorkspace(request: Request, env: Env): Promise<Response
   const agencyExperience = organisation.enabled === 1 && agencyExperienceEnabled(env, principal.organisationId);
   const section = agencyExperience ? 'today' : crmAccess.crmScope != null || organisation.enabled === 1 ? 'properties' : 'work';
   const launchIntent = JSON.stringify({ intent: 'account', section, destination: `#${section}` });
-  await env.DB.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)')
+  await env.DB.prepare("INSERT INTO workspace_sessions(token_hash,kind,workspace_id,session_hash,expires_at,launch_intent) VALUES(?, 'session', ?,?,?,?)")
     .bind(await hash(token), workspace.id, principal.sessionHash, now() + 8 * 3600, launchIntent).run();
   return new Response(null, { status: 303, headers: {
     location: `/${url.search}`, 'set-cookie': workspaceCookie(env, token), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
@@ -534,11 +536,16 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
   if (url.pathname === '/__office/enter') {
     const ticket = url.searchParams.get('ticket'); if (!ticket) return new Response('Invitation link expired', { status: 401 });
     if (!workspaceId && !sharedAccountToken) return new Response('Sign in to open this workspace.', { status: 401 });
-    const row = workspaceId
-      ? await env.DB.prepare(`DELETE FROM workspace_tickets WHERE token_hash=? AND workspace_id=? AND expires_at>? RETURNING workspace_id,session_hash,launch_intent`).bind(await hash(ticket), workspaceId, now()).first<{ workspace_id: string; session_hash: string; launch_intent: string | null }>()
-      : await env.DB.prepare(`DELETE FROM workspace_tickets WHERE token_hash=? AND session_hash=? AND expires_at>? RETURNING workspace_id,session_hash,launch_intent`).bind(await hash(ticket), await hash(sharedAccountToken!), now()).first<{ workspace_id: string; session_hash: string; launch_intent: string | null }>();
-    if (!row) return new Response('Workspace link expired. Open it from your account again.', { status: 401 });
-    const token = randomToken(); await env.DB.prepare('INSERT INTO workspace_sessions(token_hash,workspace_id,session_hash,expires_at,launch_intent) VALUES(?,?,?,?,?)').bind(await hash(token), row.workspace_id, row.session_hash, now() + 8 * 3600, row.launch_intent).run();
+    const token = randomToken();
+    const [workspaceSessionHash, ticketHash, binding] = await Promise.all([
+      hash(token), hash(ticket), workspaceId ?? hash(sharedAccountToken!),
+    ]);
+    const timestamp = now();
+    // Exchange the credential and its kind atomically, retaining the workspace and launch intent.
+    const result = await env.DB.prepare(`UPDATE workspace_sessions SET token_hash=?,kind='session',expires_at=?
+      WHERE kind='ticket' AND token_hash=? AND ${workspaceId ? 'workspace_id' : 'session_hash'}=? AND expires_at>?`)
+      .bind(workspaceSessionHash, timestamp + 8 * 3600, ticketHash, binding, timestamp).run();
+    if (result.meta.changes !== 1) return new Response('Workspace link expired. Open it from your account again.', { status: 401 });
     return new Response(null, { status: 303, headers: { location: local ? '/workspace/' : '/', 'set-cookie': workspaceCookie(env, token), 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
   }
   if (url.pathname.startsWith('/__bridge') || url.pathname.startsWith('/__office')) return new Response('Open your workspace from DSH Office.', { status: 401 });
@@ -558,7 +565,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     u.email AS user_email,u.name AS user_name FROM workspace_sessions ws JOIN sessions s ON s.token_hash=ws.session_hash
     JOIN workspaces w ON w.id=ws.workspace_id JOIN memberships m ON m.organisation_id=w.organisation_id AND m.user_id=w.user_id
     JOIN organisations o ON o.id=w.organisation_id JOIN users u ON u.id=w.user_id
-    WHERE ws.token_hash=? ${workspaceId ? 'AND ws.workspace_id=?' : 'AND s.token_hash=?'} AND ws.expires_at>? AND s.expires_at>? AND w.deleted_at IS NULL
+    WHERE ws.kind='session' AND ws.token_hash=? ${workspaceId ? 'AND ws.workspace_id=?' : 'AND s.token_hash=?'} AND ws.expires_at>? AND s.expires_at>? AND w.deleted_at IS NULL
     AND s.user_id=w.user_id AND s.organisation_id=w.organisation_id AND m.status='active' AND o.deleted_at IS NULL`;
   const statement = env.DB.prepare(query);
   const allowed = workspaceId
@@ -663,7 +670,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     const requested = z.object({ receipt: z.string().min(8).max(256) }).strict().parse(await boundedJson(request, 4_096));
     const receipt = await hash(`office-launch-intent:${cookie}`);
     if (requested.receipt !== receipt) return Response.json({ error: { code: 'conflict', message: 'This launch belongs to a different workspace session.' } }, { status: 409, headers });
-    const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
+    const row = await env.DB.prepare("SELECT launch_intent FROM workspace_sessions WHERE kind='session' AND token_hash=? AND workspace_id=?")
       .bind(await hash(cookie), workspaceId).first<{ launch_intent: string | null }>();
     const intent = z.object({
       intent: z.literal('valuation'), valuationId: valuationIdSchema, valuationRevision: z.number().int().positive(),
@@ -728,7 +735,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
       if (requested.receipt !== expectedReceipt) {
         return Response.json({ error: { code: 'conflict', message: 'This launch belongs to a different workspace session.' } }, { status: 409 });
       }
-      const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
+      const row = await env.DB.prepare("SELECT launch_intent FROM workspace_sessions WHERE kind='session' AND token_hash=? AND workspace_id=?")
         .bind(tokenHash, workspaceId).first<{ launch_intent: string | null }>();
       const intent = z.object({
         intent: z.literal('property'), propertyId: propertyContextId, instructionId: propertyContextId.optional(),
@@ -814,7 +821,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
     // A receipt belongs to this browser session even if another launch replaces its cookie.
     const receipt = await hash(`office-launch-intent:${cookie}`);
     if (request.method === 'POST') {
-      const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
+      const row = await env.DB.prepare("SELECT launch_intent FROM workspace_sessions WHERE kind='session' AND token_hash=? AND workspace_id=?")
         .bind(tokenHash, workspaceId).first<{ launch_intent: string | null }>();
       if (!row?.launch_intent) return Response.json({ intent: null }, { headers });
       const stored = storedLaunchIntent(row.launch_intent);
@@ -834,10 +841,10 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
       }
       const claimed = JSON.stringify({ ...intent, [launchClaimField]: { id: requestedClaim, expiresAt: timestamp + launchClaimSeconds } });
       const result = await env.DB.prepare(`UPDATE workspace_sessions SET launch_intent=?
-        WHERE token_hash=? AND workspace_id=? AND launch_intent=?`)
+        WHERE kind='session' AND token_hash=? AND workspace_id=? AND launch_intent=?`)
         .bind(claimed, tokenHash, workspaceId, row.launch_intent).run();
       if (result.meta.changes === 1) return Response.json({ intent, receipt, claimed: true }, { headers });
-      const latest = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
+      const latest = await env.DB.prepare("SELECT launch_intent FROM workspace_sessions WHERE kind='session' AND token_hash=? AND workspace_id=?")
         .bind(tokenHash, workspaceId).first<{ launch_intent: string | null }>();
       if (!latest?.launch_intent) return Response.json({ intent: null }, { headers });
       const latestStored = storedLaunchIntent(latest.launch_intent);
@@ -857,7 +864,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
       if (request.headers.get('x-office-launch-receipt') !== receipt) {
         return Response.json({ error: { code: 'conflict', message: 'This launch belongs to a different workspace session.' } }, { status: 409, headers });
       }
-      const row = await env.DB.prepare('SELECT launch_intent FROM workspace_sessions WHERE token_hash=? AND workspace_id=?')
+      const row = await env.DB.prepare("SELECT launch_intent FROM workspace_sessions WHERE kind='session' AND token_hash=? AND workspace_id=?")
         .bind(tokenHash, workspaceId).first<{ launch_intent: string | null }>();
       if (!row?.launch_intent) return new Response(null, { status: 204, headers });
       const activeClaim = storedLaunchIntent(row.launch_intent)[launchClaimField];
@@ -866,7 +873,7 @@ async function workspaceRequest(request: Request, env: Env, workspaceId?: string
         return Response.json({ error: { code: 'conflict', message: 'This launch is being restored in another browser tab.' } }, { status: 409, headers });
       }
       const result = await env.DB.prepare(`UPDATE workspace_sessions SET launch_intent=NULL
-        WHERE token_hash=? AND workspace_id=? AND launch_intent=?`)
+        WHERE kind='session' AND token_hash=? AND workspace_id=? AND launch_intent=?`)
         .bind(tokenHash, workspaceId, row.launch_intent).run();
       if (result.meta.changes !== 1) {
         return Response.json({ error: { code: 'conflict', message: 'The workspace launch changed before it could be acknowledged.' } }, { status: 409, headers });

@@ -5,7 +5,7 @@ import { crmBrochureArtifact, crmDocumentContent, crmDraftBrochure } from './crm
 import { crmPropertyGet } from './crm-property-store.js';
 import { membership, privateWorkspace } from './db.js';
 import { checkNativeConversationResult, exactNativeConversationResult } from './native-workspace-results.js';
-import { base64url, boundedBody, boundedJson, bytesToBase64, hash, now, requireSameOrigin, seal, sha256Hex, unseal, gatewayIdentifier } from './security.js';
+import { base64url, boundedBody, boundedJson, bytesToBase64, fileDisposition, hash, now, requireSameOrigin, seal, sha256Hex, unseal, gatewayIdentifier } from './security.js';
 import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 
 const maximumBytes = 20 * 1024 * 1024;
@@ -480,7 +480,7 @@ async function previewOriginal(
   const exact = await requireMatchingPreviewBytes(env, principal, workspace, payload, audience);
   return new Response(exact.bytes, { headers: {
     'content-type': payload.contentType, 'content-length': String(exact.bytes.byteLength),
-    'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(payload.filename)}`,
+    'content-disposition': fileDisposition('attachment', payload.filename),
     'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff',
     'content-security-policy': "default-src 'none'; sandbox",
     'x-office-organisation': principal.organisationId ?? '',

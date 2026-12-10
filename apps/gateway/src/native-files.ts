@@ -6,9 +6,7 @@ import { privateWorkspace } from './db.js';
 import { handleNativeDocumentPreviewRequest } from './document-previews.js';
 import { nativeError } from './native-errors.js';
 import { nativeWorkspaceAccessActive, readNativeWorkspaceAccess } from './native-prompt.js';
-import {
-  boundedBody, decodeURIComponentHeader, now, safeFilename, seal, sha256Hex, unseal,
-} from './security.js';
+import { boundedBody, decodeURIComponentHeader, fileDisposition, now, safeFilename, seal, unseal, verifyBlob } from './security.js';
 import type { AppBindings, Env, Principal, WorkspaceRecord } from './types.js';
 import { isValidUsdzArchive } from './usdz.js';
 
@@ -140,7 +138,7 @@ nativeFiles.post('/roomplan', async c => {
     return nativeError(401, 'Sign in to continue');
   }
   const bytes = await boundedBody(c.req.raw, maximumRoomPlanEvidenceBytes);
-  if (bytes.length !== declaredBytes.data || await sha256Hex(bytes) !== declaredDigest.data) {
+  if (!await verifyBlob(bytes, declaredBytes.data, declaredDigest.data)) {
     return nativeError(409, 'The RoomPlan file changed before it was saved');
   }
   if (!isValidUsdzArchive(bytes)) {
@@ -229,7 +227,7 @@ nativeFiles.get('/:fileId/content', async c => {
   return new Response(response.body, { headers: {
     'content-type': contentType,
     'content-length': String(query.data.bytes),
-    'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    'content-disposition': fileDisposition('attachment', filename),
     'cache-control': 'private, no-store',
     'content-security-policy': "default-src 'none'; sandbox",
     'x-content-type-options': 'nosniff',

@@ -3,7 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet, crmPropertyInvalidate } from './crm-property-store.js';
 import { deleteEstateStorageObject } from './estate-storage-cleanup.js';
-import { boundedBody, boundedJson, decodeURIComponentHeader, integerLimit, now, safeFilename, sha256Hex } from './security.js';
+import { boundedBody, boundedJson, decodeURIComponentHeader, integerLimit, now, safeFilename, sha256Hex, verifyDigest } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 export const voiceMaximumBytes = 50 * 1024 * 1024;
@@ -183,7 +183,7 @@ async function writeChunk(c: Context<AppBindings>, org: string, userId: string) 
   if (expectedChunks !== null && index >= expectedChunks) throw new HTTPException(400, { message: 'Recording chunk is out of range.' });
   const expected = z.string().regex(/^[a-f0-9]{64}$/).parse(c.req.header('x-chunk-sha256'));
   const bytes = await boundedBody(c.req.raw, chunkMaximumBytes);
-  if (!bytes.length || await sha256Hex(bytes) !== expected) {
+  if (!bytes.length || !await verifyDigest(bytes, expected)) {
     throw new HTTPException(400, { message: 'The recording chunk did not pass its checksum.' });
   }
   const ts = now();

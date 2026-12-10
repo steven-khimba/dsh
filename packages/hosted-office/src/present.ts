@@ -3,9 +3,9 @@ import '@deepseek-ai/dsh-tool-present/types';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
-import { relative, resolve, sep } from 'node:path';
+import { relative, sep } from 'node:path';
 import { gateway } from './client.js';
-import { captureStableFile, isSavedArtifactId } from './files.js';
+import { captureStableFile, isSavedArtifactId, resolveWorkspaceFile } from './files.js';
 import { RemotePersistence } from './persistence.js';
 import { contentTypeForFilename } from './file-content-type.js';
 
@@ -29,7 +29,6 @@ interface ExactPresentedArtifact {
 
 const exactPresentationLimit = 20 * 1024 * 1024;
 
-const workspaceRoot = () => resolve(process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace');
 export function exactPresentationByteLimit(configured = process.env.OFFICE_MAX_FILE_BYTES) {
   const parsed = Number(configured ?? 52428800);
   if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 52428800) throw new Error('Invalid Office file limit');
@@ -39,11 +38,10 @@ const maximumBytes = () => exactPresentationByteLimit();
 
 async function captureFile(input: { path: string; description?: string }, signal: AbortSignal) {
   signal.throwIfAborted();
-  const root = workspaceRoot();
-  const rootReal = await realpath(root);
+  const { root, target, rootReal } = await resolveWorkspaceFile(input.path, {
+    outsideMessage: `Cannot present ${input.path}: file is outside the workspace`,
+  });
   if (rootReal !== root) throw new Error('Workspace root must not be a link');
-  const target = resolve(root, input.path);
-  if (!target.startsWith(`${root}${sep}`)) throw new Error(`Cannot present ${input.path}: file is outside the workspace`);
   const targetReal = await realpath(target);
   if (targetReal !== target || !targetReal.startsWith(`${rootReal}${sep}`)) {
     throw new Error(`Cannot present ${input.path}: linked files are not allowed`);

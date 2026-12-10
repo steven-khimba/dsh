@@ -107,6 +107,9 @@ export async function refreshNativeSession(env: Env, token: string, requestId: s
 
     if (row.refresh_hash !== refreshHash) {
       if (row.refresh_request_id !== requestId) {
+        // Deliberate (owner-confirmed): a superseded refresh token replayed
+        // under a different request is treated as theft and the device
+        // session is deleted, forcing re-authentication on that device.
         await env.DB.prepare(`DELETE FROM sessions WHERE token_kind='ios' AND token_hash=?
           AND previous_refresh_hash=? AND refresh_recovery_until>?`)
           .bind(row.token_hash, refreshHash, now()).run();

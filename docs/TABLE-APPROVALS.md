@@ -233,3 +233,19 @@ the organisation-wide daily request quota counter. Existing D1 databases run
 `db/operations/add-model-usage-user-daily.sql` before deployment; no historical
 usage can be backfilled because earlier requests carried no user or token
 attribution. This approval covers only the named table and its index.
+
+### 2026-12-09 — Merge workspace tickets into workspace sessions
+
+Exact user approval: **“Whether to merge workspace_tickets and workspace_sessions,
+which needs table approval - yes tables are approved.”**
+
+Approved scope: retire the `workspace_tickets` table by merging its rows into
+the existing approved `workspace_sessions` table, distinguished by a new
+`kind` column (`'ticket'` for one-time launch tickets, `'session'` for browser
+workspace sessions). No new table name is introduced. The merged table keeps
+the existing columns and foreign keys (`workspace_id` → `workspaces`,
+`session_hash` → `sessions` ON DELETE CASCADE) and the existing expiry
+cleanup. It is owned by the gateway workspace routing/lifecycle surface.
+Existing D1 databases run `db/operations/merge-workspace-tickets-into-sessions.sql`
+(copy ticket rows, then drop `workspace_tickets`) before deploying code that
+reads the merged shape. No other table is included.

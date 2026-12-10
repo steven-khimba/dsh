@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools';
 import type { UserQuestionService } from '@deepseek-ai/dsh-user-questions';
-import { captureStableFile } from './files.js';
+import { assertSafeWorkspaceRelativePath, captureStableFile, resolveWorkspaceFile } from './files.js';
 import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { relative, resolve, sep } from 'node:path';
@@ -16,7 +16,6 @@ import { boundedJson, gateway } from './client.js';
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type UserQuestions = Pick<UserQuestionService, 'ask'>;
 
-const workspaceRoot = () => resolve(process.env.OFFICE_WORKSPACE_ROOT ?? '/workspace');
 const defaultMaximumBytes = 20 * 1024 * 1024;
 
 const output = {
@@ -70,15 +69,16 @@ async function signingRequest(path: string, options: {
 /** Read one PDF from the private workspace with the same path rules as saved files. */
 export async function readWorkspacePdf(requested: string, signal: AbortSignal): Promise<{ name: string; bytes: Buffer; digest: string }> {
   const trimmed = requested.trim();
-  if (trimmed === '' || trimmed.includes('\\') || trimmed.split('/').some(part => part === '' || part === '.' || part === '..')
-    || [...trimmed].some(character => character.charCodeAt(0) <= 31)) {
-    throw new Error('Use a saved workspace PDF path, such as NDA.pdf.');
+  assertSafeWorkspaceRelativePath(trimmed, () => new Error('Use a saved workspace PDF path, such as NDA.pdf.'));
+  const { root, target, rootReal } = await resolveWorkspaceFile(trimmed, {
+    outsideMessage: 'That file is outside the workspace.',
+  });
+  const targetReal = await realpath(target);
+  const expectedTargetReal = resolve(rootReal, relative(root, target));
+  if (targetReal !== expectedTargetReal || !targetReal.startsWith(`${rootReal}${sep}`)) {
+    throw new Error('Linked workspace files cannot be sent for signature.');
   }
-  const root = workspaceRoot();
-  const target = resolve(root, trimmed);
-  if (!target.startsWith(`${root}${sep}`)) throw new Error('That file is outside the workspace.');
-  const rootReal = await realpath(root);
-  const bytes = await captureStableFile(target, rootReal, signingLimit(), 'Signing document', signal);
+  const bytes = await captureStableFile(targetReal, rootReal, signingLimit(), 'Signing document', signal);
   if (bytes.length < 5 || bytes.subarray(0, 5).toString('latin1') !== '%PDF-') {
     throw new Error('Only PDF documents can be sent for signature.');
   }

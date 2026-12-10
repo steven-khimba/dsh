@@ -35,7 +35,6 @@
     "login_identities_ios_rebuild": {"role": "snapshot", "sources": ["db/operations/upgrade-login-identities-ios.sql"]},
     "user_preferences": {"role": "service", "sources": ["db/schema.sql"]},
     "workspaces": {"role": "service", "sources": ["db/schema.sql"]},
-    "workspace_tickets": {"role": "service", "sources": ["db/schema.sql"]},
     "workspace_sessions": {"role": "service", "sources": ["db/schema.sql"]},
     "connections": {"role": "service", "sources": ["db/schema.sql"]},
     "model_usage": {"role": "snapshot", "sources": ["db/schema.sql"]},

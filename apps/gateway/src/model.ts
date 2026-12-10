@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { modelSseFrames } from './model-sse.js';
 import { mergeProviderUsage, type TokenUsageSample } from './model-usage.js';
 import type { Env } from './types.js';
 
@@ -42,11 +43,21 @@ export function modelConnection(env: ModelEnv): ModelConnection | undefined {
   return undefined;
 }
 
+/** Anthropic-wire headers for a configured provider connection (OpenRouter bearer or DeepSeek x-api-key). */
+export function modelProviderHeaders(connection: ModelConnection): Record<string, string> {
+  return {
+    'content-type': 'application/json',
+    'anthropic-version': '2023-06-01',
+    ...(connection.provider === 'openrouter'
+      ? { authorization: `Bearer ${connection.apiKey}` }
+      : { 'x-api-key': connection.apiKey }),
+  };
+}
+
 export function modelConfigured(env: ModelEnv): boolean {
   return modelConnection(env) !== undefined;
 }
 
-const MAX_OPENROUTER_SSE_FRAME_CHARS = 4 * 1024 * 1024;
 const MAX_OPENROUTER_CITATIONS = 20;
 const MAX_OPENROUTER_OUTPUT_TEXT_CHARS = 256 * 1024;
 const MAX_REPORTED_SERVER_TOOL_CALLS = 10_000;
@@ -418,38 +429,24 @@ function normaliseOpenRouterEvent(frame: string, state: OpenRouterSseState): str
 export function normaliseOpenRouterSse(source: ReadableStream<Uint8Array>, onDiagnostic?: ModelStreamDiagnosticSink, upstreamModel = '', onUsage?: (usage: TokenUsageSample) => void): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
-  let buffered = '';
+  const frames = modelSseFrames();
   const state: OpenRouterSseState = {
     upstreamModel, serverToolIndexes: new Set(), blockIndexes: new Set(), citations: new Map(), outputText: '', sourcesInjected: false,
     hostedToolStarts: { web_search: 0, web_fetch: 0 }, clientToolInputs: new Map(), thinkingSignatureDeltas: new Map(),
     malformedToolInputs: 0,
     summaryEmitted: false, activityMarkersInjected: false, stopped: false, onDiagnostic, onUsage,
   };
-  const drain = (controller: TransformStreamDefaultController<Uint8Array>) => {
-    while (true) {
-      const boundary = /\r\n\r\n|\n\n|\r\r/.exec(buffered);
-      if (!boundary) break;
-      if (boundary.index > MAX_OPENROUTER_SSE_FRAME_CHARS) {
-        throw new Error('Model provider SSE frame exceeds the permitted size');
-      }
-      const frame = buffered.slice(0, boundary.index);
-      const separator = boundary[0];
-      buffered = buffered.slice(boundary.index + separator.length);
+  const drain = (text: string, controller: TransformStreamDefaultController<Uint8Array>, final = false) => {
+    if (!frames(text, (frame, separator) => {
       for (const normalised of normaliseOpenRouterEvent(frame, state)) controller.enqueue(encoder.encode(normalised + separator));
-    }
-    if (buffered.length > MAX_OPENROUTER_SSE_FRAME_CHARS) throw new Error('Model provider SSE frame exceeds the permitted size');
+    }, final)) throw new Error('Model provider SSE frame exceeds the permitted size');
   };
   return source.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      buffered += decoder.decode(chunk, { stream: true });
-      drain(controller);
+      drain(decoder.decode(chunk, { stream: true }), controller);
     },
     flush(controller) {
-      buffered += decoder.decode();
-      drain(controller);
-      if (buffered) {
-        for (const normalised of normaliseOpenRouterEvent(buffered, state)) controller.enqueue(encoder.encode(normalised));
-      }
+      drain(decoder.decode(), controller, true);
       if (!state.stopped) {
         if (state.usage) emitDiagnostic(state, { type: 'usage_observed', usage: state.usage });
         emitDiagnostic(state, {

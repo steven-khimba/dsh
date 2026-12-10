@@ -245,7 +245,9 @@ try {
     'One malformed response may be retried, while the second must end the turn');
   assert.equal(malformedCapEvents.filter(event => event.type === 'tool/call' && event.data.name === 'bash').length, 1);
   assert.equal(malformedCapEvents.filter(event => event.type === 'tool/result').length, 1);
-  assert.equal(malformedCapEvents.find(event => event.type === 'turn/end')?.data.reason?.error?.code, 'MALFORMED_RESPONSE');
+  // The harness classifies unterminated tool-call JSON as INVALID_TOOL_ARGUMENTS;
+  // the contract asserted here is one retry, then a terminal error turn.
+  assert.equal(malformedCapEvents.find(event => event.type === 'turn/end')?.data.reason?.error?.code, 'INVALID_TOOL_ARGUMENTS');
   assert.equal(await readFile(resolve(dataRoot, 'workspace', 'recovery-malformed-cap-side-effect.txt'), 'utf8'), 'malformed-cap-once\n');
 
   const cancelled = await rpc('session/create', { cwd: resolve(dataRoot, 'workspace') });

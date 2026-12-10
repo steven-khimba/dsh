@@ -3,7 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { crmPropertyGet } from './crm-property-store.js';
 import { privateWorkspace } from './db.js';
-import { boundedBody, now, decodeJsonBytes } from './security.js';
+import { boundedBody, now, decodeJsonBytes, jsonPrivate } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 
 type DraftIdentity = Pick<Principal, 'userId' | 'organisationId'>;
@@ -65,7 +65,7 @@ type DraftRow = {
 };
 
 const privateHeaders = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' };
-const json = (value: unknown, status = 200) => Response.json(value, { status, headers: privateHeaders });
+const json = jsonPrivate;
 
 export function deletedChatDraftResponse(): Response {
   return json({ code: 'conversation_deleted', error: 'This conversation was deleted.' }, 410);

@@ -22,6 +22,13 @@ function harness() {
 }
 
 describe('proactive To-Do owner', () => {
+  it('classifies invalid preference bodies as request errors', async () => {
+    const store = new WorkspaceStore(database().storage as never);
+    const preference = (body: string) => handleTodoProactiveRequest(new Request('https://office.invalid/todo/preferences', { method: 'PATCH', body }), store);
+    expect((await preference('{')).status).toBe(400);
+    expect((await preference(' '.repeat(128 * 1024 + 1))).status).toBe(413);
+  });
+
   it('pages eligible receipts at the same timestamp across storage batches', async () => {
     const { call, data } = harness();
     const ids = Array.from({ length: 104 }, (_, index) =>

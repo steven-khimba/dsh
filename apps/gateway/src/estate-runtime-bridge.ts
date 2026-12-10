@@ -5,7 +5,7 @@ import { estateAgentRequestForPrincipal, estateCampaignInputBudget, estateProper
 import { crmPropertyGet, crmPropertyList, type CrmPropertyRow } from './crm-property-store.js';
 import type { PropertyWorkBinding } from './property-work-scope.js';
 import { checkPropertyPriceRegister, lookupEircode, searchPropertyPriceRegister } from './property-price-register.js';
-import { boundedJson, canonicalJsonString, gatewayIdentifier, now, sha256Hex } from './security.js';
+import { boundedJson, canonicalJsonString, gatewayIdentifier, now, sha256Hex, jsonNoStore } from './security.js';
 import type { Env, Principal, WorkspaceRecord } from './types.js';
 
 const propertyIdentifier = gatewayIdentifier(128);
@@ -39,11 +39,15 @@ interface EstateDto {
 }
 const actionUrl=(env:Env)=>`${env.APP_ORIGIN.replace(/\/$/u,'')}${env.WORKSPACE_ROUTING==='shared'?'/account':'/'}#properties`;
 const principal=(workspace:WorkspaceRecord):Principal=>({userId:workspace.user_id,organisationId:workspace.organisation_id,email:'',name:'',sessionHash:''});
-const jsonResponse=(body:unknown,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store'}});
+const jsonResponse = jsonNoStore;
 interface EstateRuntimeConversation {sessionId:string;binding:PropertyWorkBinding|null}
 function decodedPathIdentifier(value:string):string{
   try{return propertyIdentifier.parse(decodeURIComponent(value));}
   catch(error){if(error instanceof z.ZodError)throw error;throw new HTTPException(400,{message:'Property id is invalid.'});}
+}
+function decodedInternalIdentifier(value:string):string{
+  try{return internalIdentifier.parse(decodeURIComponent(value));}
+  catch(error){if(error instanceof z.ZodError)throw error;throw new HTTPException(400,{message:'Resource id is invalid.'});}
 }
 
 async function routed(env:Env,workspace:WorkspaceRecord,path:string):Promise<{response:Response;body:EstateDto}>{
@@ -234,17 +238,17 @@ async function handleEstateRuntimeRequestUnsafe(request:Request,env:Env,workspac
   const propertyMatch=/^\/estate-agents\/properties\/([^/]+)(?:\/(readiness|campaigns))?$/.exec(path);
   if(propertyMatch&&request.method==='GET'&&propertyMatch[2]!=='campaigns'){
     const enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
-    return readiness(env,workspace,decodeURIComponent(propertyMatch[1]!),enabled.body);
+    return readiness(env,workspace,decodedPathIdentifier(propertyMatch[1]!),enabled.body);
   }
   if(propertyMatch&&propertyMatch[2]==='campaigns'&&request.method==='POST'){
     return jsonResponse({error:'Open the property in Properties to create its brochure.',code:'property_page_required',actionUrl:deepLink},403);
   }
   const campaignMatch=/^\/estate-agents\/campaigns\/([^/]+)$/.exec(path);
-  if(campaignMatch&&request.method==='GET')return campaign(env,workspace,decodeURIComponent(campaignMatch[1]!));
+  if(campaignMatch&&request.method==='GET')return campaign(env,workspace,decodedInternalIdentifier(campaignMatch[1]!));
   const jobMatch=/^\/estate-agents\/jobs\/([^/]+)$/.exec(path);
   if(jobMatch&&request.method==='GET'){
     const enabled=await requireEnabled(env,workspace);if('blocked'in enabled)return enabled.blocked;
-    const id=internalIdentifier.parse(decodeURIComponent(jobMatch[1]!)),result=await routed(env,workspace,`/jobs/${encodeURIComponent(id)}`);if(!result.response.ok)return errorResult(env,result.response,result.body);
+    const id=decodedInternalIdentifier(jobMatch[1]!),result=await routed(env,workspace,`/jobs/${encodeURIComponent(id)}`);if(!result.response.ok)return errorResult(env,result.response,result.body);
     const job=result.body.job;if(!job||job.type!=='campaign_render'||typeof job.targetId!=='string')return jsonResponse({error:'Campaign job not found',code:'not_found',actionUrl:deepLink},404);
     const base={id:job.id,status:job.status,attempts:job.attempts,error:job.error??null,campaignId:job.targetId};
     if(job.status!=='succeeded')return jsonResponse({job:base,actionUrl:deepLink});

@@ -4,6 +4,7 @@
  * (via runtime/email-demo-transport.mjs). No provider calls, no persistence.
  */
 import { Hono } from 'hono';
+import { jsonNoStore } from './security.js';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { membership } from './db.js';
@@ -99,7 +100,7 @@ const demoRows = messages.map(message => ({
  * an email provider or persists mailbox state.
  */
 export function estateDemoMail(request: Request): Response {
-  const reply = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
+  const reply = jsonNoStore;
   if (request.method !== 'GET') return reply({ error: 'The estate agency demo is read-only. No email was sent or changed.' }, 405);
   const url = new URL(request.url);
   const user = demoUser;

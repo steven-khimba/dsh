@@ -1,14 +1,10 @@
 import { useCallback, useRef, useState } from "react";
 import { registerObject, registerRecords, registerText, type PropertyRegisterClient, type RegisterRecord } from "../../adapters/property-register-client.js";
-import { sha256Hex } from "../../shared/crypto.js";
+import { randomToken, sha256Hex } from "../../shared/crypto.js";
 import { formText, Status } from "./internal.js";
 import { useRegisterMutation, useRegisterResource } from "./register-controls.js";
 
 type Props = { readonly tenancy: RegisterRecord; readonly operation: PropertyRegisterClient };
-
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-}
 
 export function TenantPortalAccess(props: Props) {
   const [open, setOpen] = useState(false);
@@ -47,7 +43,7 @@ function TenantInvitations({ tenancy, operation }: Props) {
       const previous = draft.current;
       const identity = previous?.tenantPartyId === tenantPartyId && previous.siteId === siteId && previous.recipientEmail === recipientEmail
         ? previous : { tenantPartyId, siteId, recipientEmail, invitationId: crypto.randomUUID(),
-          token: hex(crypto.getRandomValues(new Uint8Array(32))) };
+          token: randomToken() };
       draft.current = identity;
       mutation.run("tenant_portal.invite", async () => ({
         tenancyId: tenancy.id, tenancyRevision: tenancy.revision, tenantPartyId, siteId, recipientEmail, invitationId: identity.invitationId,

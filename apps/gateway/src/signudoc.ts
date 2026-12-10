@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { HTTPException } from 'hono/http-exception';
 import { auditCompletedMutation, membership } from './db.js';
 import { boundedBody, integerLimit, boundedJson, decodeJsonBytes } from './security.js';
 import type { Env, Role } from './types.js';
@@ -171,9 +172,59 @@ function envelopeOrganisation(value: unknown): string | undefined {
   return typeof organisation === 'string' && organisation !== '' ? organisation : undefined;
 }
 
-function envelopeBelongsToOrganisation(value: unknown, organisationId: string): boolean {
-  const organisation = envelopeOrganisation(value);
-  return organisation === undefined || organisation === organisationId;
+function envelopeIdOf(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const id = (value as Record<string, unknown>).id;
+  const parsed = envelopeId.safeParse(id);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function verifiedEnvelopeView(value: unknown, expectedId?: string): Record<string, unknown> {
+  const id = envelopeIdOf(value);
+  if (!id || expectedId !== undefined && id !== expectedId) {
+    throw Object.assign(new Error('SignuDoc returned a mismatched envelope'), {
+      signudocResponse: failure('signing_failed', 'SignuDoc returned an invalid envelope response.', 502),
+    });
+  }
+  return envelopeView(value);
+}
+
+/**
+ * The upstream install is shared across organisations behind one API key, so
+ * provenance must be positive: a server-side creation stamp, or the creation
+ * audit record written by this gateway when the envelope was created.
+ */
+async function auditProvenance(env: Env, ids: string[]): Promise<Map<string, string>> {
+  const unique = [...new Set(ids)];
+  const proven = new Map<string, string>();
+  for (let offset = 0; offset < unique.length; offset += 100) {
+    const chunk = unique.slice(offset, offset + 100);
+    const placeholders = chunk.map(() => '?').join(',');
+    const rows = await env.DB.prepare(
+      `SELECT target_id, organisation_id FROM audit_events
+       WHERE action IN ('signudoc.envelope.created', 'signudoc.envelope.sent')
+         AND target_id IN (${placeholders}) ORDER BY created_at ASC, id ASC`,
+    ).bind(...chunk).all<{ target_id: string | null; organisation_id: string | null }>();
+    for (const row of rows.results) {
+      if (row.target_id && row.organisation_id && !proven.has(row.target_id)) proven.set(row.target_id, row.organisation_id);
+    }
+  }
+  return proven;
+}
+
+function envelopeMatchesOrganisation(value: unknown, organisationId: string, provenOrg: string | undefined): boolean {
+  const stamped = envelopeOrganisation(value);
+  if (stamped !== undefined) {
+    return stamped === organisationId && (provenOrg === undefined || provenOrg === organisationId);
+  }
+  return provenOrg === organisationId;
+}
+
+async function envelopeBelongsToActor(env: Env, value: unknown, actor: SignudocActor): Promise<boolean> {
+  const id = envelopeIdOf(value);
+  if (!id) return false;
+  const proven = (await auditProvenance(env, [id])).get(id);
+  return envelopeMatchesOrganisation(value, actor.organisationId, proven);
 }
 
 /** Trim an upstream envelope to the facts the tool reports. */
@@ -237,28 +288,34 @@ export async function handleSignudocRequest(env: Env, actor: SignudocActor, requ
   }
   try {
     if (path === '/envelopes' && request.method === 'POST') return await createEnvelope(env, actor, settings, request);
-    if (path === '/envelopes' && request.method === 'GET') return await listEnvelopes(actor, settings, request);
+    if (path === '/envelopes' && request.method === 'GET') return await listEnvelopes(env, actor, settings, request);
     const match = /^\/envelopes\/([^/]+)(?:\/(void|remind))?$/u.exec(path);
     if (match) {
       const id = envelopeId.parse(decodeURIComponent(match[1]!));
       if (match[2] === undefined && request.method === 'GET') {
         const raw = await upstream(settings, `/api/v1/envelopes/${id}`, { method: 'GET' });
-        if (!envelopeBelongsToOrganisation(raw, actor.organisationId)) return failure('envelope_unavailable', 'The envelope was not found in SignuDoc.', 404);
-        return Response.json(envelopeView(raw), { headers: { 'cache-control': 'no-store' } });
+        if (envelopeIdOf(raw) !== id || !await envelopeBelongsToActor(env, raw, actor)) {
+          return failure('envelope_unavailable', 'The envelope was not found in SignuDoc.', 404);
+        }
+        return Response.json(verifiedEnvelopeView(raw, id), { headers: { 'cache-control': 'no-store' } });
       }
       if (match[2] === 'void' && request.method === 'POST') {
         const body = voidBody.parse(await readJson(request));
         const current = await upstream(settings, `/api/v1/envelopes/${id}`, { method: 'GET' });
-        if (!envelopeBelongsToOrganisation(current, actor.organisationId)) return failure('envelope_unavailable', 'The envelope was not found in SignuDoc.', 404);
-        const envelope = envelopeView(await upstream(settings, `/api/v1/envelopes/${id}/void`, {
+        if (envelopeIdOf(current) !== id || !await envelopeBelongsToActor(env, current, actor)) {
+          return failure('envelope_unavailable', 'The envelope was not found in SignuDoc.', 404);
+        }
+        const envelope = verifiedEnvelopeView(await upstream(settings, `/api/v1/envelopes/${id}/void`, {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-        }));
+        }), id);
         await auditCompletedMutation(env, 'signudoc.envelope.voided', actor, id);
         return Response.json(envelope, { headers: { 'cache-control': 'no-store' } });
       }
       if (match[2] === 'remind' && request.method === 'POST') {
         const current = await upstream(settings, `/api/v1/envelopes/${id}`, { method: 'GET' });
-        if (!envelopeBelongsToOrganisation(current, actor.organisationId)) return failure('envelope_unavailable', 'The envelope was not found in SignuDoc.', 404);
+        if (envelopeIdOf(current) !== id || !await envelopeBelongsToActor(env, current, actor)) {
+          return failure('envelope_unavailable', 'The envelope was not found in SignuDoc.', 404);
+        }
         await upstream(settings, `/api/v1/envelopes/${id}/remind`, { method: 'POST' });
         await auditCompletedMutation(env, 'signudoc.envelope.reminded', actor, id);
         return Response.json({ ok: true, envelopeId: id }, { headers: { 'cache-control': 'no-store' } });
@@ -269,6 +326,9 @@ export async function handleSignudocRequest(env: Env, actor: SignudocActor, requ
   } catch (error) {
     const mapped = (error as { signudocResponse?: Response }).signudocResponse;
     if (mapped) return mapped;
+    if (error instanceof HTTPException && error.status === 413) {
+      return failure('request_too_large', 'The signing request is too large.', 413);
+    }
     if (error instanceof z.ZodError) return failure('invalid_request', 'The signing request was not valid.', 400);
     if (error instanceof SyntaxError) return failure('invalid_request', 'The signing request was not readable.', 400);
     throw error;
@@ -290,7 +350,12 @@ async function createEnvelope(env: Env, actor: SignudocActor, settings: Signudoc
     const total = await boundedBody(request, settings.maxFileBytes + 256 * 1024);
     form = await new Request(request.url, { method: 'POST', headers: { 'content-type': request.headers.get('content-type') ?? '' }, body: total }).formData();
   }
-  catch { return failure('invalid_request', 'The signing request was not readable.', 400); }
+  catch (error) {
+    if (error instanceof HTTPException && error.status === 413) {
+      return failure('file_too_large', 'The document and signing details exceed the signing limit.', 413);
+    }
+    return failure('invalid_request', 'The signing request was not readable.', 400);
+  }
   const file = form.get('file');
   const details = form.get('data');
   if (typeof file !== 'object' || file === null || typeof details !== 'string') {
@@ -322,7 +387,7 @@ async function createEnvelope(env: Env, actor: SignudocActor, settings: Signudoc
   body.append('file', new Blob([bytes], { type: 'application/pdf' }), parsed.filename);
   body.append('data', JSON.stringify(payload));
   const idempotencyKey = header(request, 'idempotency-key');
-  const envelope = envelopeView(await upstream(settings, '/api/v1/envelopes', {
+  const envelope = verifiedEnvelopeView(await upstream(settings, '/api/v1/envelopes', {
     method: 'POST',
     ...(idempotencyKey === undefined ? {} : { headers: { 'idempotency-key': idempotencyKey.slice(0, 200) } }),
     body,
@@ -334,7 +399,7 @@ async function createEnvelope(env: Env, actor: SignudocActor, settings: Signudoc
   return Response.json(envelope, { headers: { 'cache-control': 'no-store' } });
 }
 
-async function listEnvelopes(actor: SignudocActor, settings: SignudocSettings, request: Request): Promise<Response> {
+async function listEnvelopes(env: Env, actor: SignudocActor, settings: SignudocSettings, request: Request): Promise<Response> {
   const query = listQuery.parse(Object.fromEntries(new URL(request.url).searchParams));
   const search = new URLSearchParams();
   if (query.status !== undefined) search.set('status', query.status);
@@ -344,8 +409,12 @@ async function listEnvelopes(actor: SignudocActor, settings: SignudocSettings, r
   const value = await upstream(settings, `/api/v1/envelopes${suffix}`, { method: 'GET' });
   const list = Array.isArray((value as { data?: unknown }).data) ? (value as { data: unknown[] }).data : [];
   const next = (value as { nextCursor?: unknown }).nextCursor;
+  const listedIds = list.map(envelopeIdOf).filter((id): id is string => id !== undefined);
+  const proven = await auditProvenance(env, listedIds);
   return Response.json({
-    envelopes: list.filter(envelope => envelopeBelongsToOrganisation(envelope, actor.organisationId)).map(envelopeView),
+    envelopes: list
+      .filter(envelope => envelopeMatchesOrganisation(envelope, actor.organisationId, proven.get(envelopeIdOf(envelope) ?? '')))
+      .map(envelopeView),
     nextCursor: typeof next === 'string' ? next : null,
   }, { headers: { 'cache-control': 'no-store' } });
 }

@@ -4,13 +4,12 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { membership, privateWorkspace } from './db.js';
 import { nativeError, nativeOwnerResponse } from './native-errors.js';
-import { hash, boundedJson } from './security.js';
+import { hash, boundedJson, jsonPrivate } from './security.js';
 import type { AppBindings } from './types.js';
 import type { WorkspaceStore } from './workspace-store.js';
 import type { TodoSource } from './todo-sources.js';
 import { todoSourceSchema } from './todo-sources.js';
 import { todoMessageSourceExists } from './todo-workspace-sources.js';
-import { validateSharedTodoEmail } from './email.js';
 import { pruneExpiredTodoReceipts, todoReceiptCount, todoReceiptReferencesOrInvalid, todoReceiptState, TODO_RECEIPT_RETENTION } from './todo-receipts.js';
 import { todoTaskCapacityReached, visitTodoRecords } from './todo-records.js';
 import { todoChecklist } from './todo-checklist.js';
@@ -37,7 +36,7 @@ const changeBase = fields.partial().extend({ expectedRevision: z.number().int().
 const changes = changeBase.refine(value => Object.keys(value).some(key => key !== 'expectedRevision'), 'At least one task field is required.');
 type Task = z.infer<typeof createFields> & { id: string; conversations: string[]; archived: boolean; revision: number; createdAt: string; updatedAt: string; order: number };
 class TodoError extends Error { constructor(readonly status: number, readonly code: string, message: string, readonly current?: unknown) { super(message); } }
-const reply = (body: unknown, statusCode = 200) => Response.json(body, { status: statusCode, headers: { 'cache-control': 'private, no-store' } });
+const reply = jsonPrivate;
 async function readBody(request: Request): Promise<unknown> {
   try { return await boundedJson(request, 128 * 1024); }
   catch { throw new TodoError(400, 'invalid_request', 'The request body is invalid or too large.'); }
@@ -83,6 +82,18 @@ function replayTodoCreation(records: TodoRecords, requestId: string, fingerprint
   const task = records.get(key(receipt.taskId));
   if (!task) throw new TodoError(409, 'task_deleted', 'This task was deleted.');
   return reply({ task: JSON.parse(task) as Task, boardRevision: Number(records.get('boardRevision') ?? '0') });
+}
+
+function replayTodoMutation(records: TodoRecords, requestId: string, fingerprint: string): Response | undefined {
+  const raw = records.get(`receipt:${requestId}`);
+  if (!raw) return undefined;
+  requireLiveReceipt(raw);
+  const receipt = JSON.parse(raw) as { fingerprint: string; taskId: string; boardRevision: number; deleted?: boolean };
+  if (receipt.fingerprint !== fingerprint) throw new TodoError(409, 'request_conflict', 'This request ID was already used.');
+  if (receipt.deleted) return reply({ boardRevision: receipt.boardRevision });
+  const task = records.get(key(receipt.taskId));
+  if (!task) throw new TodoError(409, 'task_deleted', 'This task was deleted.');
+  return reply({ task: JSON.parse(task) as Task, boardRevision: receipt.boardRevision });
 }
 
 // Ownership checks can await other services. Recheck local messages inside
@@ -137,16 +148,9 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
       const fingerprint = requestId ? await hash(`move:${id}:${JSON.stringify(input)}`) : undefined;
       return store.todoTransaction(records => {
         pruneExpiredTodoReceipts(records, requestId ? `receipt:${requestId}` : undefined);
-        if (requestId) {
-          const saved = records.get(`receipt:${requestId}`);
-          if (saved) {
-            requireLiveReceipt(saved);
-            const receipt = JSON.parse(saved) as { fingerprint: string; taskId: string; boardRevision: number };
-            if (receipt.fingerprint !== fingerprint) throw new TodoError(409, 'request_conflict', 'This request ID was already used.');
-            const task = records.get(key(receipt.taskId));
-            if (!task) throw new TodoError(409, 'task_deleted', 'This task was deleted.');
-            return reply({ task: JSON.parse(task) as Task, boardRevision: receipt.boardRevision });
-          }
+        if (requestId && fingerprint) {
+          const replay = replayTodoMutation(records, requestId, fingerprint);
+          if (replay) return replay;
           reserveReceipt(records);
         }
         const raw = records.get(key(id));
@@ -256,26 +260,22 @@ export async function handleTodoRequest(request: Request, store: WorkspaceStore,
         const body = await readBody(request);
         if (request.method === 'DELETE') z.object({ expectedRevision: z.number().int().positive() }).strict().parse(body);
         const input = (request.method === 'DELETE' ? changeBase : changes).parse(body);
-        if (input.sources?.length) {
-          if (!validateSources) throw new TodoError(503, 'source_validation_unavailable', 'Source linking is temporarily unavailable.');
-          await validateSources(input.sources);
-        }
         const requestId = request.headers.get('idempotency-key');
         if (requestId !== null && !z.uuid().safeParse(requestId).success) throw new TodoError(400, 'invalid_request_id', 'The request ID is invalid.');
         const fingerprint = requestId ? await hash(`${request.method}:${id}:${JSON.stringify(input)}`) : undefined;
+        if (input.sources?.length) {
+          if (requestId && fingerprint) {
+            const replay = store.todoTransaction(records => replayTodoMutation(records, requestId, fingerprint));
+            if (replay) return replay;
+          }
+          if (!validateSources) throw new TodoError(503, 'source_validation_unavailable', 'Source linking is temporarily unavailable.');
+          await validateSources(input.sources);
+        }
         return store.todoTransaction(records => {
           pruneExpiredTodoReceipts(records, requestId ? `receipt:${requestId}` : undefined);
-          if (requestId) {
-            const saved = records.get(`receipt:${requestId}`);
-            if (saved) {
-              requireLiveReceipt(saved);
-              const receipt = JSON.parse(saved) as { fingerprint: string; taskId: string; boardRevision: number; deleted?: boolean };
-              if (receipt.fingerprint !== fingerprint) throw new TodoError(409, 'request_conflict', 'This request ID was already used.');
-              if (receipt.deleted) return reply({ boardRevision: receipt.boardRevision });
-              const savedTask = records.get(key(receipt.taskId));
-              if (!savedTask) throw new TodoError(409, 'task_deleted', 'This task was deleted.');
-              return reply({ task: JSON.parse(savedTask) as Task, boardRevision: receipt.boardRevision });
-            }
+          if (requestId && fingerprint) {
+            const replay = replayTodoMutation(records, requestId, fingerprint);
+            if (replay) return replay;
             reserveReceipt(records);
           }
           const raw = records.get(key(id));
@@ -324,25 +324,11 @@ async function accountTodo(c: Context<AppBindings>, detail = false, creation: 'o
   if (detail) url.pathname = url.pathname.replace(/\/detail$/u, '');
   if (creation === 'message') url.pathname = '/todo/tasks';
   const stub = c.env.WORKSPACES.getByName(workspace.id);
-  let candidates: unknown = [];
-  if (['POST', 'PATCH'].includes(c.req.method) && /^\/todo\/tasks(?:\/[0-9a-f-]+)?$/iu.test(url.pathname)) {
-    const body: unknown = await readBody(c.req.raw.clone()).catch(() => null);
-    if (typeof body === 'object' && body !== null && 'sources' in body) candidates = body.sources;
-  }
-  const sourcePath = /^\/todo\/tasks\/([0-9a-f-]+)\/sources\/(\d+)$/iu.exec(url.pathname);
-  if (sourcePath?.[1] && sourcePath[2] && c.req.method === 'GET') {
-    const response = await stub.todoRequest(new Request(`https://office.internal/todo/tasks/${sourcePath[1]}`));
-    if (!response.ok) return response;
-    const value: unknown = await response.json();
-    const result = z.object({ task: z.object({ revision: z.number().int(), sources: z.array(todoSourceSchema) }) }).safeParse(value);
-    const expected = todoSourceSchema.safeParse({ type: url.searchParams.get('type'), id: url.searchParams.get('id'), ...(url.searchParams.has('parentId') ? { parentId: url.searchParams.get('parentId') } : {}) });
-    const reference = result.success ? result.data.task.sources[Number(sourcePath[2])] : undefined;
-    if (result.success && expected.success && result.data.task.revision === Number(url.searchParams.get('revision')) && reference
-      && reference.type === expected.data.type && reference.id === expected.data.id && reference.parentId === expected.data.parentId) candidates = [reference];
-  }
-  const verifiedSources: TodoSource[] = [];
-  const parsed = z.array(todoSourceSchema).max(20).safeParse(candidates);
   if (creation) {
+    const body = await readBody(c.req.raw.clone()).catch(() => null);
+    const parsed = z.array(todoSourceSchema).max(20).safeParse(
+      typeof body === 'object' && body !== null && 'sources' in body ? body.sources : [],
+    );
     const workspaceIDs = url.searchParams.getAll('expectedWorkspaceId');
     if (creation === 'message' || workspaceIDs.length || parsed.data?.some(candidate => candidate.type === 'message')) {
       const [expected] = workspaceIDs;
@@ -355,12 +341,7 @@ async function accountTodo(c: Context<AppBindings>, detail = false, creation: 'o
       return reply({ error: { code: 'invalid_request', message: 'Choose one conversation message to capture.' } }, 400);
     }
   }
-  if (parsed.success) for (const source of parsed.data) {
-    if (source.type !== 'email' || !source.parentId?.startsWith('shared:')) continue;
-    await validateSharedTodoEmail(c, source.parentId.slice('shared:'.length), source.id);
-    verifiedSources.push(source);
-  }
-  return stub.todoRequest(new Request(url, c.req.raw), undefined, undefined, verifiedSources);
+  return stub.todoRequest(new Request(url, c.req.raw), undefined, undefined, principal.sessionHash);
 }
 
 export const todo = new Hono<AppBindings>();

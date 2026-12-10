@@ -50,7 +50,6 @@ const expectedTables = [
   'user_preferences',
   'users',
   'workspace_sessions',
-  'workspace_tickets',
   'workspaces',
 ];
 const expectedIndexes = [
@@ -95,7 +94,6 @@ const expectedIndexes = [
   'sessions_ios_previous_refresh',
   'sessions_ios_refresh',
   'workspace_sessions_expiry',
-  'workspace_tickets_expiry',
 ];
 
 function freshDatabase() {
@@ -165,8 +163,7 @@ describe('greenfield database schema', () => {
       'previous_refresh_hash', 'refresh_request_id', 'refresh_recovery_until', 'refresh_recovery_payload', 'last_used_at']);
     expect(columns(raw, 'user_preferences')).toEqual(['user_id', 'appearance', 'updated_at', 'native_ai_consent_version', 'native_ai_consented_at']);
     expect(columns(raw, 'invitations')).toContain('redemption_id');
-    expect(columns(raw, 'workspace_tickets')).toContain('launch_intent');
-    expect(columns(raw, 'workspace_sessions')).toContain('launch_intent');
+    expect(columns(raw, 'workspace_sessions')).toEqual(['token_hash', 'workspace_id', 'session_hash', 'expires_at', 'launch_intent', 'kind']);
     expect(columns(raw, 'estate_jobs')).toContain('retry_of');
     expect(columns(raw, 'estate_brand_versions')).toContain('analysis_job_id');
     expect(columns(raw, 'estate_assets')).toEqual(expect.arrayContaining(['delete_requested_at', 'is_generated', 'generated_by_job_id']));
@@ -278,15 +275,15 @@ describe('greenfield database configuration', () => {
     expect(() => assertDatabaseSchema(schema, raw.prepare(schemaMetadataQuery).all().concat(rows))).not.toThrow();
   });
 
-  it('rejects an otherwise compatible database while the retired property master remains', () => {
+  it.each(['estate_properties', 'workspace_tickets'])('rejects an otherwise compatible database while retired table %s remains', retiredTable => {
     const raw = freshDatabase();
     const actual = raw.prepare(schemaMetadataQuery).all().concat({
-      kind: 'table', table_name: 'estate_properties', name: 'estate_properties',
+      kind: 'table', table_name: retiredTable, name: retiredTable,
       declared_type: null, required: null, primary_key: null, default_value: null,
-      definition: 'CREATE TABLE estate_properties (id TEXT PRIMARY KEY)',
+      definition: `CREATE TABLE ${retiredTable} (id TEXT PRIMARY KEY)`,
     });
     expect(() => assertDatabaseSchema(schema, actual))
-      .toThrow('retired estate_properties table remains; delete the incompatible database state before deployment');
+      .toThrow(`retired ${retiredTable} table remains; delete the incompatible database state before deployment`);
   });
 
   it('rejects a stale definition of a required database guard', () => {
@@ -437,5 +434,80 @@ describe('model usage operation', () => {
     expect(raw.prepare("SELECT requests,input_tokens,reasoning_tokens FROM model_usage_user_daily").get())
       .toEqual({ requests: 1, input_tokens: 10, reasoning_tokens: 5 });
     expect(() => raw.exec("INSERT INTO model_usage_user_daily VALUES('org-a','alice','2026-12-08',-1,0,0,0,0,0)")).toThrow();
+  });
+});
+
+describe('workspace tickets merge operation', () => {
+  const mergeOperation = readFileSync('db/operations/merge-workspace-tickets-into-sessions.sql', 'utf8');
+
+  it('retires workspace_tickets into kind-discriminated workspace_sessions rows', () => {
+    const raw = database().raw;
+    raw.exec(`PRAGMA foreign_keys=ON;
+      CREATE TABLE organisations(id TEXT PRIMARY KEY);
+      CREATE TABLE users(id TEXT PRIMARY KEY);
+      CREATE TABLE sessions(token_hash TEXT PRIMARY KEY);
+      CREATE TABLE workspaces(id TEXT PRIMARY KEY, organisation_id TEXT, user_id TEXT, created_at INTEGER, deleted_at INTEGER);
+      CREATE TABLE workspace_tickets (
+        token_hash TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+        session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        launch_intent TEXT
+      );
+      CREATE INDEX workspace_tickets_expiry ON workspace_tickets(expires_at);
+      CREATE TABLE workspace_sessions (
+        token_hash TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+        session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        launch_intent TEXT
+      );
+      CREATE INDEX workspace_sessions_expiry ON workspace_sessions(expires_at);
+      INSERT INTO organisations VALUES('org-a');
+      INSERT INTO users VALUES('alice');
+      INSERT INTO sessions VALUES('account-session');
+      INSERT INTO workspaces VALUES('ws-a','org-a','alice',1,NULL);
+      INSERT INTO workspace_sessions VALUES('session-grant','ws-a','account-session',9000,'{"intent":"account"}');
+      INSERT INTO workspace_tickets VALUES('ticket-grant','ws-a','account-session',100,'{"intent":"new"}');`);
+    raw.exec(`BEGIN IMMEDIATE;\n${mergeOperation}\nCOMMIT;`);
+    expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_tickets'").all()).toEqual([]);
+    expect(raw.prepare('SELECT token_hash,kind,launch_intent FROM workspace_sessions ORDER BY token_hash').all()).toEqual([
+      { token_hash: 'session-grant', kind: 'session', launch_intent: '{"intent":"account"}' },
+      { token_hash: 'ticket-grant', kind: 'ticket', launch_intent: '{"intent":"new"}' },
+    ]);
+    expect(raw.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='workspace_sessions_expiry'").all()).toHaveLength(1);
+    expect(() => raw.exec("INSERT INTO workspace_sessions(token_hash,kind,workspace_id,session_hash,expires_at) VALUES('bad','other','ws-a','account-session',1)")).toThrow();
+  });
+
+  it('rolls back without dropping a ticket when its token collides with an existing session', () => {
+    const raw = database().raw;
+    raw.exec(`PRAGMA foreign_keys=ON;
+      CREATE TABLE sessions(token_hash TEXT PRIMARY KEY);
+      CREATE TABLE workspaces(id TEXT PRIMARY KEY);
+      CREATE TABLE workspace_tickets (
+        token_hash TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+        session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        launch_intent TEXT
+      );
+      CREATE TABLE workspace_sessions (
+        token_hash TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id),
+        session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        launch_intent TEXT
+      );
+      INSERT INTO sessions VALUES('account-session');
+      INSERT INTO workspaces VALUES('ws-a');
+      INSERT INTO workspace_sessions VALUES('collision','ws-a','account-session',9000,NULL);
+      INSERT INTO workspace_tickets VALUES('collision','ws-a','account-session',100,'ticket-intent');`);
+
+    expect(() => raw.exec(`BEGIN IMMEDIATE;\n${mergeOperation}\nCOMMIT;`)).toThrow(/UNIQUE constraint failed/u);
+    raw.exec('ROLLBACK;');
+
+    expect(columns(raw, 'workspace_sessions')).toEqual(['token_hash', 'workspace_id', 'session_hash', 'expires_at', 'launch_intent']);
+    expect(raw.prepare('SELECT token_hash,launch_intent FROM workspace_tickets').all())
+      .toEqual([{ token_hash: 'collision', launch_intent: 'ticket-intent' }]);
   });
 });

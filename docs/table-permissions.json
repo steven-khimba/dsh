@@ -19,10 +19,10 @@
     "office_events", "office_metadata_quota", "office_prompt_receipts", "office_records",
     "office_sessions", "office_tombstones", "office_units", "organisation_logos",
     "organisations", "sessions", "user_preferences", "users", "workspace_sessions",
-    "workspace_tickets", "workspaces"
+    "workspaces"
   ],
   "retiredTables": [
-    "estate_assets_voice_new", "estate_jobs_voice_new", "estate_properties",
+    "estate_assets_voice_new", "estate_jobs_voice_new", "estate_properties", "workspace_tickets",
     "estate_voice_migration_brand_jobs", "estate_voice_migration_message_jobs",
     "google_login_transfers", "login_identities_google_only"
   ],

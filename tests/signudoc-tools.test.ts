@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readWorkspacePdf, signudocTools } from '../packages/hosted-office/src/signudoc-tools.js';
 
@@ -121,6 +121,21 @@ describe('SignuDoc tools', () => {
       .rejects.toThrow('saved workspace PDF path');
     await expect(readWorkspacePdf('missing.pdf', signal)).rejects.toThrow();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('resolves a relative workspace root before enforcing file containment', async () => {
+    process.env.OFFICE_WORKSPACE_ROOT = relative(process.cwd(), workspace);
+
+    const document = await readWorkspacePdf('NDA.pdf', signal);
+
+    expect(document.name).toBe('NDA.pdf');
+    expect(document.bytes.toString()).toBe(pdf);
+  });
+
+  it('rejects a linked workspace PDF', async () => {
+    await symlink('NDA.pdf', join(workspace, 'linked.pdf'));
+
+    await expect(readWorkspacePdf('linked.pdf', signal)).rejects.toThrow('Linked workspace files');
   });
 
   it('surfaces a broker refusal as a plain failure instead of a claimed send', async () => {

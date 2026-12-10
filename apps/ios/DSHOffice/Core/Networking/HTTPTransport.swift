@@ -82,4 +82,30 @@ private final class NoRedirectURLSessionDelegate: NSObject, URLSessionTaskDelega
   ) {
     completionHandler(nil)
   }
+
+  /// Server-trust challenges for DSH origins must pass both system
+  /// validation and SPKI pinning; all other hosts keep default handling.
+  func urlSession(
+    _: URLSession,
+    task _: URLSessionTask,
+    didReceive challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    let protectionSpace = challenge.protectionSpace
+    guard protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+      let trust = protectionSpace.serverTrust,
+      TLSPinningPolicy.isPinnedHost(protectionSpace.host)
+    else {
+      completionHandler(.performDefaultHandling, nil)
+      return
+    }
+    SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, protectionSpace.host as CFString))
+    var trustError: CFError?
+    let systemValid = SecTrustEvaluateWithError(trust, &trustError)
+    let pinned = TLSPinningPolicy.matches(chainPins: TLSPinningPolicy.chainPins(trust))
+    completionHandler(
+      systemValid && pinned ? .useCredential : .cancelAuthenticationChallenge,
+      systemValid && pinned ? URLCredential(trust: trust) : nil
+    )
+  }
 }

@@ -28,7 +28,7 @@ import { modelConfigured } from './model.js';
 import { registerEstateDraftMaterial } from './estate-draft-material.js';
 import { registerEstateVoice } from './estate-voice.js';
 import { estateWorkflow, estateWorkflowFilters, estateWorkflowMatches, estateWorkflowRows, type EstateWorkflowRow } from './estate-workflow.js';
-import { boundedBody, boundedJson, decodeURIComponentHeader, hash, integerLimit, now, safeFilename, sha256Hex, privateFileResponse, verifyBlob } from './security.js';
+import { boundedBody, boundedJson, decodeURIComponentHeader, fileDisposition, hash, integerLimit, now, safeFilename, sha256Hex, privateFileResponse, verifyBlob } from './security.js';
 import type { AppBindings, Env, Principal } from './types.js';
 import {
   abortSocialVideoAdmission, allowedContentTypes, assertCampaignPropertyCurrent,
@@ -839,7 +839,7 @@ async function streamCampaignVideo(c:Context<AppBindings>,env:Env,row:CampaignFi
   const bytes=range?range.length:row.bytes;
   return new Response(object.body,{status:range?206:200,headers:{
     'content-type':row.content_type,'content-length':String(bytes),
-    'content-disposition':`${disposition}; filename*=UTF-8''${encodeURIComponent(row.filename)}`,
+    'content-disposition':fileDisposition(disposition,row.filename),
     'x-content-type-options':'nosniff','cache-control':'private, no-store','accept-ranges':'bytes',
     ...(range?{'content-range':`bytes ${String(range.offset)}-${String(range.offset+bytes-1)}/${String(row.bytes)}`}:{})}});
 }

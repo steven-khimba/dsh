@@ -31,6 +31,10 @@ delete together with their upgrade scripts and tests:
 
 - `pause-*/resume-*.sql` — write guards installed around campaign/website
   rebuilds; see `docs/OPERATIONS.md`.
+- `merge-workspace-tickets-into-sessions.sql` — one-shot merge of the retired
+  `workspace_tickets` table into `workspace_sessions` (`kind='ticket'` rows);
+  apply once as one D1 batch per existing database before deploying the merged
+  code.
 - `add-eircode-address-cache.sql`, `add-estate-website-media.sql`,
   `add-estate-website-pages.sql`, `add-maintenance-indexes.sql` — additive
   objects for existing databases; canonical definitions also live in

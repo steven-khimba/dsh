@@ -105,22 +105,17 @@ CREATE TABLE workspaces (
 );
 CREATE UNIQUE INDEX one_active_workspace ON workspaces(organisation_id,user_id) WHERE deleted_at IS NULL;
 
-CREATE TABLE workspace_tickets (
-  token_hash TEXT PRIMARY KEY,
-  workspace_id TEXT NOT NULL REFERENCES workspaces(id),
-  session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
-  expires_at INTEGER NOT NULL,
-  launch_intent TEXT
-);
-
+-- One-time launch tickets (kind='ticket', 60s) and browser workspace
+-- sessions (kind='session', 8h) share this table: identical shape, and the
+-- kind discriminator keeps a ticket from ever being spent as a session.
 CREATE TABLE workspace_sessions (
   token_hash TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL REFERENCES workspaces(id),
   session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
   expires_at INTEGER NOT NULL,
-  launch_intent TEXT
+  launch_intent TEXT,
+  kind TEXT NOT NULL DEFAULT 'session' CHECK(kind IN ('ticket','session'))
 );
-CREATE INDEX workspace_tickets_expiry ON workspace_tickets(expires_at);
 CREATE INDEX workspace_sessions_expiry ON workspace_sessions(expires_at);
 
 -- organisation_id/user_id intentionally carry no FOREIGN KEY: organisations

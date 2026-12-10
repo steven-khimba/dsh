@@ -2,13 +2,15 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { membership, privateWorkspace } from './db.js';
-import { boundedBody, decodeJsonBytes } from './security.js';
+import { boundedBody, decodeJsonBytes, jsonPrivate } from './security.js';
 import { nativeError, nativeOwnerResponse } from './native-errors.js';
 import type { AppBindings } from './types.js';
 
 export const MOCK_CALENDAR_STORAGE_KEY = 'mock-calendar:v1';
 
 const sourceId = z.enum(['mock-google-primary', 'mock-outlook-team']);
+const eventCreationLimit = 20;
+const maximumSavedEvents = eventCreationLimit * sourceId.options.length;
 const eventId = z.uuid();
 const instant = z.iso.datetime({ offset: true });
 const optionalText = (maximum: number) => z.string().trim().max(maximum).optional();
@@ -172,7 +174,7 @@ function parseState(value: unknown): MockCalendarState {
       id: eventId, calendarId: sourceId, title: z.string(), start: instant, end: instant, allDay: z.boolean(),
       location: z.string().optional(), notes: z.string().optional(), revision,
       createdAt: instant, updatedAt: instant, mock: z.literal(true),
-    }).strict()).max(20),
+    }).strict()).max(maximumSavedEvents),
   }).strict().parse(value);
 }
 
@@ -218,9 +220,7 @@ async function readJson(request: Request): Promise<unknown> {
   catch { throw new CalendarRequestError(400, 'invalid_json', 'The calendar request body is not valid JSON.'); }
 }
 
-function reply(value: unknown, status = 200): Response {
-  return Response.json(value, { status, headers: { 'cache-control': 'private, no-store' } });
-}
+const reply = jsonPrivate;
 
 function failure(error: unknown): Response {
   if (error instanceof HTTPException && error.status === 413) {
@@ -300,8 +300,11 @@ export async function handleMockCalendarRequest(
       const times = checkedTimes(fields);
       const event = await storage.transaction(async transaction => {
         const state = await readState(transaction, sources);
-        if (state.events.length >= 20) {
-          throw new CalendarRequestError(409, 'calendar_full', 'This mock calendar is limited to 20 events. Delete an event before adding another.');
+        const readable = new Set(sources.map(source => source.id));
+        // Restoring access can take the visible count over the creation limit.
+        // Keep those events and wait for space before accepting another write.
+        if (state.events.length >= maximumSavedEvents || state.events.filter(item => readable.has(item.calendarId)).length >= eventCreationLimit) {
+          throw new CalendarRequestError(409, 'calendar_full', 'Delete visible events until fewer than 20 remain before adding another.');
         }
         const createdAt = new Date().toISOString();
         const location = cleanOptional(fields.location);
@@ -347,6 +350,10 @@ export async function handleMockCalendarRequest(
           notes: Object.hasOwn(update, 'notes') ? update.notes : current.notes,
         });
         writableSource(sources, fields.calendarId);
+        if (fields.calendarId !== current.calendarId
+          && state.events.filter(item => item.calendarId === fields.calendarId).length >= eventCreationLimit) {
+          throw new CalendarRequestError(409, 'calendar_full', 'The destination calendar is full. Delete or move an event before trying again.');
+        }
         const temporalChanged = fields.start !== current.start || fields.end !== current.end || fields.allDay !== current.allDay;
         const times = temporalChanged ? checkedTimes(fields) : { start: current.start, end: current.end };
         const location = cleanOptional(fields.location);

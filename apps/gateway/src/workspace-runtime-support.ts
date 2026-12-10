@@ -1,3 +1,4 @@
+import { modelSseFrames } from './model-sse.js';
 import { mergeProviderUsage, type TokenUsageSample } from './model-usage.js';
 import type { ModelStreamDiagnostic } from './model.js';
 import { boundedBody } from './security.js';
@@ -32,7 +33,6 @@ export class WorkspaceSaveIncompleteError extends Error {
 export class WorkspaceUnavailableError extends Error {}
 export class WorkspaceAccessRevokedError extends Error {}
 
-const MAX_ANTHROPIC_SSE_FRAME_CHARS = 4 * 1024 * 1024;
 export const WORKSPACE_INITIAL_READY_TIMEOUT_MS = 120_000;
 export type WorkspaceReadyFailure = 'native_exit' | 'missing_launch_token' | 'auth_exchange_failed' | 'timeout' | 'upstream_refused';
 type WorkspaceStartupMode = 'cold' | 'warm' | 'unknown';
@@ -124,13 +124,9 @@ export function observeAnthropicSse(
   onUsage?: (usage: TokenUsageSample) => void,
 ): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder();
-  let buffered = '';
+  let frames: ReturnType<typeof modelSseFrames> | undefined = modelSseFrames();
   let stopped = false;
-  let inspectable = true;
   let usage: TokenUsageSample | undefined;
-  let scanOffset = 0;
-  let previousLineEndStart: number | undefined;
-  let previousLineEndEnd: number | undefined;
   const emit = (diagnostic: Readonly<ModelStreamDiagnostic>) => {
     try { onDiagnostic(diagnostic); } catch { /* diagnostics cannot break model output */ }
   };
@@ -161,58 +157,13 @@ export function observeAnthropicSse(
       emit({ type: 'stream_completed' });
     }
   };
-  const drain = (final = false) => {
-    while (true) {
-      let boundaryStart: number | undefined;
-      let boundaryEnd: number | undefined;
-      while (scanOffset < buffered.length) {
-        const character = buffered[scanOffset];
-        if (character !== '\r' && character !== '\n') {
-          previousLineEndStart = undefined;
-          previousLineEndEnd = undefined;
-          scanOffset += 1;
-          continue;
-        }
-        if (character === '\r' && scanOffset + 1 === buffered.length && !final) break;
-        const lineEndStart = scanOffset;
-        const lineEndEnd = character === '\r' && buffered[scanOffset + 1] === '\n' ? scanOffset + 2 : scanOffset + 1;
-        if (previousLineEndEnd === lineEndStart) {
-          boundaryStart = previousLineEndStart;
-          boundaryEnd = lineEndEnd;
-          break;
-        }
-        previousLineEndStart = lineEndStart;
-        previousLineEndEnd = lineEndEnd;
-        scanOffset = lineEndEnd;
-      }
-      if (boundaryStart === undefined || boundaryEnd === undefined) break;
-      inspect(buffered.slice(0, boundaryStart));
-      buffered = buffered.slice(boundaryEnd);
-      scanOffset = 0;
-      previousLineEndStart = undefined;
-      previousLineEndEnd = undefined;
-    }
-    if (buffered.length > MAX_ANTHROPIC_SSE_FRAME_CHARS) {
-      buffered = '';
-      inspectable = false;
-      scanOffset = 0;
-      previousLineEndStart = undefined;
-      previousLineEndEnd = undefined;
-    }
-  };
   return source.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       controller.enqueue(chunk);
-      if (!inspectable) return;
-      buffered += decoder.decode(chunk, { stream: true });
-      drain();
+      if (frames && !frames(decoder.decode(chunk, { stream: true }), inspect)) frames = undefined;
     },
     flush() {
-      if (inspectable) {
-        buffered += decoder.decode();
-        drain(true);
-        if (buffered) inspect(buffered);
-      }
+      frames?.(decoder.decode(), inspect, true);
       if (!stopped) {
         if (usage) emit({ type: 'usage_observed', usage });
         emit({ type: 'stream_incomplete', hostedToolsStarted: 0 });

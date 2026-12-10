@@ -3,7 +3,7 @@ import { Container } from '@cloudflare/containers';
 import { z } from 'zod';
 import { deletedChatDraftResponse, savePrivateDraft, type PrivateDraftInput } from './drafts.js';
 import type { Env, WorkspaceRecord } from './types.js';
-import { WorkspaceStore, type PropertyResultReference } from './workspace-store.js';
+import { WorkspaceStore, type PropertyResultReference, type PropertySessionBinding } from './workspace-store.js';
 import { integerLimit, now, randomToken, hash, boundedJson } from './security.js';
 import { nextScheduleWakeAt, reconcileWorkspaceScheduleWake, todayScheduleItems } from './workspace-schedule.js';
 import { isLiveVoiceIdentity } from './live-voice-identity.js';
@@ -484,6 +484,15 @@ export abstract class WorkspaceRuntime extends Container<Env> {
     await this.ctx.storage.delete('epoch');
     await this.ctx.storage.delete('initialising');
   }
+  async activePropertySessionContext(claimedSessionId: string): Promise<PropertySessionBinding | null> {
+    await this.record();
+    const sessionId = z.string().min(1).max(256).parse(claimedSessionId);
+    return this.ctx.storage.transaction(async tx => {
+      const active = await tx.get<{ sessionId: string }>('run');
+      if (!active) throw new Error('There is no active workspace task');
+      return this.store.activeSessionBinding(active.sessionId, sessionId);
+    });
+  }
   async propertyResults(sessionId: string): Promise<Array<Omit<PropertyResultReference, 'artifactId'>>> {
     await this.record();
     return this.store.propertyResults(sessionId).filter(reference => this.ctx.storage.sql.exec(
@@ -743,7 +752,7 @@ export abstract class WorkspaceRuntime extends Container<Env> {
       JOIN workspaces w ON w.id=ws.workspace_id
       JOIN memberships m ON m.organisation_id=w.organisation_id AND m.user_id=w.user_id
       JOIN organisations o ON o.id=w.organisation_id
-      WHERE ws.token_hash=? AND ws.session_hash=? AND ws.workspace_id=? AND s.token_kind='browser'
+      WHERE ws.kind='session' AND ws.token_hash=? AND ws.session_hash=? AND ws.workspace_id=? AND s.token_kind='browser'
       AND ws.expires_at>? AND s.expires_at>? AND s.user_id=w.user_id AND s.organisation_id=w.organisation_id
       AND w.user_id=? AND w.organisation_id=? AND w.deleted_at IS NULL AND m.status='active' AND o.deleted_at IS NULL`)
       .bind(workspaceGrantHash, sessionHash, workspace.id, now(), now(), workspace.user_id, workspace.organisation_id).first();
