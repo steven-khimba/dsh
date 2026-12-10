@@ -36,6 +36,9 @@ describe('CI pins', () => {
 
   it('runs the CRM browser acceptance suite in CI', () => {
     expect(workflow).toContain('npm run test:frontend:crm');
+    expect(workflow).toMatch(/repository: steven-khimba\/crm\s+ref: [0-9a-f]{40}/u);
+    expect(workflow).toContain("github.event_name == 'push' && github.ref == 'refs/heads/main'");
+    expect(workflow).toContain('CRM_QUALIFICATION_SSH_KEY');
   });
 
   it('does not float on ubuntu-latest', () => {

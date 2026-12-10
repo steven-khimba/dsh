@@ -68,16 +68,24 @@ jobs:
         run: npm run test:browser-policy
       - if: matrix.shard == 1
         run: npm run test:frontend:workspace
-      # The CRM acceptance suite needs a sibling CRM checkout
-      # (CRM_REPO_ROOT); dsh-only CI cannot provide one, so it stays a
-      # manual local suite — see docs/OPERATIONS.md. Warn, never fail here.
-      - if: matrix.shard == 1
-        run: |
-          if [ -f "$GITHUB_WORKSPACE/../crm/scripts/local-worker.mjs" ]; then
-            npm run test:frontend:crm
-          else
-            echo "::warning::Sibling CRM checkout absent — skipping test:frontend:crm (manual local suite, see docs/OPERATIONS.md)."
-          fi
+      - name: Check out the CRM qualification revision
+        if: matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: steven-khimba/crm
+          ref: 5cff517cda0100a01f5b79b9843b22871499ec9b
+          path: .ci-crm
+          ssh-key: ${{ secrets.CRM_QUALIFICATION_SSH_KEY }}
+          persist-credentials: false
+      - name: Install CRM fixture dependencies
+        if: matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        working-directory: .ci-crm
+        run: npm ci
+      - name: Qualify the DSH frontend against CRM
+        if: matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          CRM_REPO_ROOT: ${{ github.workspace }}/.ci-crm
+        run: npm run test:frontend:crm
 
   # Keep one stable required-check name for branch protection and production
   # release verification while the suite runs across four isolated machines.
