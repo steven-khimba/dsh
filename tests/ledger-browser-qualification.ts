@@ -320,17 +320,6 @@ export async function qualifyLedgerMonthEnd(fixture: Fixture) {
       protectedDepositBalanceCents: 80_000, netRentDistributedCents: 0,
       distributableRentCents: 120_000, closingBalanceCents: 1_200_000 });
 
-    const paymentDate = "2026-12-05";
-    const distributionRows: StatementRowInput[] = [
-      { transactionDate: paymentDate, description: "External landlord payment", debitCents: 120_000, runningBalanceCents: 1_080_000 },
-      { transactionDate: paymentDate, description: "Returned external landlord payment", creditCents: 120_000, runningBalanceCents: 1_200_000 },
-      { transactionDate: paymentDate, description: "Returned tenant receipt", debitCents: 200_000, runningBalanceCents: 1_000_000 },
-    ];
-    const distributedStatement = await importReviewedStatement({ seedOperation, syntheticAgreement }, ledgerRevision, {
-      key: "browser-distributed-statement", accountId, periodStart: "2026-12-01", periodEnd: paymentDate,
-      openingBalanceCents: 1_200_000, closingBalanceCents: 1_000_000, rows: distributionRows,
-    });
-
     expect(await seedOperation("ledger.rent_distribution.options", {
       tenancyId: tenancy.id, expectedTenancyRevision: tenancy.revision,
     })).toMatchObject({ matters: [{ id: matterId }], bankAccounts: [{ id: accountId }] });
@@ -371,6 +360,19 @@ export async function qualifyLedgerMonthEnd(fixture: Fixture) {
     } finally {
       await reviewerContext.close();
     }
+
+    // CRM dates approval at execution time. Use the UTC date after approval
+    // for the synthetic bank movement and its statement evidence.
+    const paymentDate = new Date().toISOString().slice(0, 10);
+    const distributionRows: StatementRowInput[] = [
+      { transactionDate: paymentDate, description: "External landlord payment", debitCents: 120_000, runningBalanceCents: 1_080_000 },
+      { transactionDate: paymentDate, description: "Returned external landlord payment", creditCents: 120_000, runningBalanceCents: 1_200_000 },
+      { transactionDate: paymentDate, description: "Returned tenant receipt", debitCents: 200_000, runningBalanceCents: 1_000_000 },
+    ];
+    const distributedStatement = await importReviewedStatement({ seedOperation, syntheticAgreement }, ledgerRevision, {
+      key: "browser-distributed-statement", accountId, periodStart: "2026-12-01", periodEnd: paymentDate,
+      openingBalanceCents: 1_200_000, closingBalanceCents: 1_000_000, rows: distributionRows,
+    });
 
     await page.getByText("Approve and record a rent distribution", { exact: true }).click();
     await page.getByText("Approve and record a rent distribution", { exact: true }).click();
