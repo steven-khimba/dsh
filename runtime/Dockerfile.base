@@ -1,9 +1,8 @@
 FROM python:3.15.2-slim-trixie AS python-runtime
 # Refresh: 2026-12-08
 
-# koffi ships no prebuilt binary, so npm ci compiles a node-API addon with
-# CMake. Build the dependency tree in a throwaway stage so the toolchain and
-# its packages never reach the published base image.
+# Build dependencies in a throwaway stage so any native-compile fallback
+# toolchain and its packages stay out of the published base image.
 FROM node:26.14.0-trixie-slim AS node-dependencies
 WORKDIR /opt/office
 COPY .npmrc package.json package-lock.json ./
@@ -12,7 +11,7 @@ COPY packages/hosted-office/package.json packages/hosted-office/package.json
 COPY packages/estate-agents/package.json packages/estate-agents/package.json
 COPY packages/crm-tools/package.json packages/crm-tools/package.json
 COPY vendor/dsh-visualize-0.1.10-dsh-alpha.4.tgz vendor/dsh-visualize-0.1.10-dsh-alpha.4.tgz
-COPY scripts/patch-picomatch.mjs scripts/patch-picomatch.mjs
+COPY scripts/patch-picomatch.mjs scripts/guard-filesystem.mjs scripts/
 RUN apt-get update && apt-get install -y --no-install-recommends cmake make g++ && rm -rf /var/lib/apt/lists/*
 RUN npm ci --omit=dev --no-audit --no-fund && NODE_ENV=production node scripts/patch-picomatch.mjs --verify
 

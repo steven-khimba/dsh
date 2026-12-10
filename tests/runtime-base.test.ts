@@ -25,6 +25,8 @@ describe('runtime dependency base', () => {
     expect(base).toContain(`FROM python:${pythonVersion.trim()}-slim-trixie AS python-runtime\n`);
     expect(base).toContain(`\nFROM node:${nodeVersion.trim()}-trixie-slim\n`);
     expect(base).toContain('RUN npm ci --omit=dev');
+    expect(base).toContain('COPY scripts/patch-picomatch.mjs scripts/guard-filesystem.mjs scripts/');
+    expect(runtimeBaseFiles).toContain('scripts/guard-filesystem.mjs');
     expect(base).toContain('pip install --no-cache-dir');
     expect(base).toMatch(/^# Refresh: \d{4}-\d{2}-\d{2}$/mu);
     expect(application).toMatch(/^ARG DSH_RUNTIME_BASE_IMAGE=dsh-office-runtime-base:local\nFROM \$\{DSH_RUNTIME_BASE_IMAGE\}/u);

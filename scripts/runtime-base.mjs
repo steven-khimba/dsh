@@ -16,6 +16,7 @@ export const runtimeBaseFiles = [
   'vendor/dsh-visualize-0.1.10-dsh-alpha.4.tgz',
   'runtime/requirements.lock.txt',
   'scripts/patch-picomatch.mjs',
+  'scripts/guard-filesystem.mjs',
 ];
 
 /** @param {string} [root] */
