@@ -28,5 +28,7 @@ export interface WorkspaceShellManifest {
 
 export function parseWorkspaceBootGraph(html: string): WorkspaceBootGraph;
 export function rewriteWorkspaceShellResources(html: string, resources: ReadonlyMap<string, string>): string;
+export function referencedClientChunks(source: string): string[];
+export function registeredClientChunks(source: string): string[];
 export function validateWorkspaceShellDocument(html: string, graph: WorkspaceBootGraph, expectedVersion: string): string[];
 export function exportWorkspaceShell(options?: { root?: string }): Promise<WorkspaceShellManifest>;
