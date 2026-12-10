@@ -858,7 +858,10 @@ test.describe("Dublin local property deadlines", () => {
         .filter({ has: page.getByRole("heading", { name: "Offers" }) })
         .locator("li")
         .nth(index);
-      await offer.locator("summary").click();
+      await offer
+        .locator("summary")
+        .filter({ hasText: /^Manage offer$/u })
+        .click();
       const amendment = offer
         .getByRole("heading", { name: "Record amended terms" })
         .locator("..");

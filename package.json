@@ -74,6 +74,10 @@
     "react-router": "8.5.3",
     "zod": "4.6.7"
   },
+  "optionalDependencies": {
+    "node-addon-require-builtin-darwin-arm64": "0.1.10",
+    "node-addon-require-builtin-linux-x64-gnu": "0.1.10"
+  },
   "overrides": {
     "@deepseek-ai/cordis": "4.2.0-alpha.3",
     "@deepseek-ai/cordis-plugin-group": "1.2.0-alpha.3",

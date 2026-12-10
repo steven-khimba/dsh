@@ -40,6 +40,9 @@ async function installPageFixtures(page: Page): Promise<void> {
     if (operation === 'person.directory.list') {
       return fulfilScoped(route, { result: { records: [], nextCursor: null } });
     }
+    if (operation === 'managed_tenancy.cases.due') {
+      return fulfilScoped(route, { result: { cases: [], reminders: [] } });
+    }
     throw new Error(`Unexpected CRM operation in page-header proof: ${operation}`);
   });
   await page.route('**/connections', route => fulfilScoped(route, { connections: [] }));

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { GhostIconButton } from './GhostIconButton.js';
 import './dialog.css';
 
@@ -20,7 +20,24 @@ export interface DialogProps {
   readonly className?: string;
 }
 
-/** Native modal behaviour supplies focus trapping and Escape; React owns its contents. */
+const dialogFocusSelector = 'a[href], area[href], button, input, select, textarea, iframe, [tabindex], [contenteditable="true"]';
+
+function keepFocusInDialog(event: KeyboardEvent<HTMLDialogElement>) {
+  if (event.key !== 'Tab' || event.defaultPrevented) return;
+  const dialog = event.currentTarget;
+  const origin = event.target;
+  if (!(origin instanceof Element) || origin.closest('dialog') !== dialog) return;
+  const backwards = event.shiftKey;
+  window.setTimeout(() => {
+    if (!dialog.open || dialog.contains(document.activeElement)) return;
+    const targets = Array.from(dialog.querySelectorAll<HTMLElement>(dialogFocusSelector))
+      .filter(target => target.tabIndex >= 0 && !target.matches(':disabled') && !target.hidden && target.getClientRects().length > 0);
+    (backwards ? targets.at(-1) : targets[0])?.focus({ preventScroll: true });
+    if (!dialog.contains(document.activeElement)) dialog.focus({ preventScroll: true });
+  }, 0);
+}
+
+/** Native modal behaviour supplies Escape; the explicit focus loop also covers WebKit's nested-dialog gaps. */
 export function Dialog({ open, title, children, onClose, busy = false, role = 'dialog', closeLabel = `Close ${title}`, presentation = 'confirmation', className }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -41,6 +58,7 @@ export function Dialog({ open, title, children, onClose, busy = false, role = 'd
     if (open && active && ref.current?.open) titleRef.current?.focus({ preventScroll: true });
   }, [active, open, title]);
   return <dialog ref={ref} className={`office-dialog office-dialog--${presentation}${className ? ` ${className}` : ''}`} role={role} aria-labelledby={heading}
+    onKeyDown={keepFocusInDialog}
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <header className="dialog-heading"><h2 ref={titleRef} id={heading} tabIndex={-1}>{title}</h2>
       <GhostIconButton type="button" icon="close" label={closeLabel} disabled={busy} onClick={onClose} />

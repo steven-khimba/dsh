@@ -436,10 +436,11 @@ test('Today keeps a primary work queue and compact mobile rows', async ({ page }
   const office = page.frameLocator('#office-panel-proof');
   await expect(office.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
   const desktop = await office.locator('.today-grid').evaluate(element => {
-    const attention = element.querySelector<HTMLElement>('.today-section--attention')?.getBoundingClientRect();
-    const secondary = element.querySelector<HTMLElement>('.today-secondary')?.getBoundingClientRect();
-    if (!attention || !secondary) throw new Error('Today columns are missing');
-    return { attentionWidth: attention.width, secondaryWidth: secondary.width, secondaryDisplay: getComputedStyle(element.querySelector('.today-secondary')!).display };
+    const columns = element.querySelectorAll<HTMLElement>(':scope > .today-secondary');
+    const primary = columns.item(0);
+    const secondary = columns.item(1);
+    if (!primary || !secondary) throw new Error('Today columns are missing');
+    return { attentionWidth: primary.getBoundingClientRect().width, secondaryWidth: secondary.getBoundingClientRect().width, secondaryDisplay: getComputedStyle(secondary).display };
   });
   expect(desktop.attentionWidth).toBeGreaterThan(desktop.secondaryWidth);
   expect(desktop.secondaryDisplay).toBe('grid');
