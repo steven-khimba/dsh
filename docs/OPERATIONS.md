@@ -685,7 +685,10 @@ Run the local browser rehearsal with
 `PLAYWRIGHT_CHROMIUM_CHANNEL=chrome npm run test:frontend:crm`. It uses
 synthetic records, the local DSH gateway and CRM Worker, and independently
 verifies opening preparation and activation, allocation of a single bank
-receipt and the supporting reconciliation exports.
+receipt and the supporting reconciliation exports. This suite requires a
+sibling CRM checkout (`CRM_REPO_ROOT`) and is therefore manual/local only:
+the CI browser shard warns and skips it when the sibling checkout is absent
+rather than failing the required `browser` check.
 
 ## Managed lettings and buyer portal pilot
 
