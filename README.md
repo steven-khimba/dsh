@@ -4,6 +4,16 @@ An invited-customer office workspace built on DeepSeek Harness and Cloudflare. T
 
 The repository targets fresh installations. See [the operations guide](docs/OPERATIONS.md) for provisioning and [the validation record](docs/VALIDATION.md) for earlier hosted acceptance results.
 
+## Architecture
+
+[![DSH Office architecture. The gateway admits a staff member to their private workspace. A Durable Object controls the Harness container, persists its work and brokers access to models, office connectors and the CRM.](architecture.svg)](architecture.svg)
+
+Follow a staff member drafting a property report. The gateway checks their session and agency membership, then routes the request to their workspace. Harness runs the document tools there. When it needs property facts or a model response, it calls back to the workspace broker. The finished draft stays in the staff member’s private files until they explicitly share it.
+
+- **A workspace belongs to one person in one organisation.** Someone working for two agencies gets a separate conversation history, file namespace and runtime in each. The container can reach only the internal broker. The broker checks the calling container’s identity and the identifier issued for its current start, so a replaced runtime cannot keep making calls. Provider keys and OAuth grants stay on the Worker side of that boundary. [Workspace lifecycle](apps/gateway/src/workspace-runtime.ts) · [Broker](apps/gateway/src/workspace.ts) · [Grant vault](apps/gateway/src/vault.ts)
+- **Compute can stop while work persists.** The workspace Durable Object keeps ordered conversation events and file metadata in SQLite. Private R2 holds the file bytes. An idle container can shut down, at the cost of a cold start when work resumes. The runtime verifies restored files against their recorded digests before using them. [Workspace store](apps/gateway/src/workspace-store.ts) · [File persistence and restore](packages/hosted-office/src/files.ts)
+- **Property facts have one owner.** CRM owns property and people records. DSH owns marketing materials, campaign approvals and generated outputs. A campaign records the CRM property ID and source revision, so a changed property fact makes earlier campaign content stale. If CRM is unavailable, operations that need current facts stop. Agency brochure jobs run separately from staff workspaces, with their own retry and delivery lifecycle. [Data ownership](docs/DATA-OWNERSHIP.md) · [Brochure job lifecycle](docs/CRM-BROCHURE-JOBS.md)
+
 ## What is included
 
 - Pinned DeepSeek Harness `0.2.3-alpha.4`, native web UI and a curated office preset.

@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="728" viewBox="0 0 1040 728" role="img" aria-labelledby="title description">
+  <title id="title">DSH Office architecture</title>
+  <desc id="description">Web and iPhone clients reach a Cloudflare Worker that checks membership against D1 and routes to one workspace per person and organisation. Its SQLite Durable Object controls a network-restricted Harness container, saves file bytes in private R2, and brokers authorised calls to model providers, office connectors and the estate CRM.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto-start-reverse">
+      <path d="M1 1 5.5 3.5 1 6" fill="none" stroke="#435d67" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; fill: #162f39; }
+      .title { font-size: 36px; font-weight: 700; }
+      .caption { font-size: 18px; fill: #415b64; }
+      .scope { font-size: 14px; font-weight: 700; fill: #235d59; letter-spacing: 1.1px; }
+      .name { font-size: 22px; font-weight: 650; }
+      .detail { font-size: 17px; fill: #354f59; }
+      .edge { font-size: 15px; fill: #334e59; }
+      .card { fill: #fff; stroke: #9aaeb4; stroke-width: 1.4; }
+      .wire { fill: none; stroke: #435d67; stroke-width: 2; marker-end: url(#arrow); }
+      .bus { fill: none; stroke: #435d67; stroke-width: 2; }
+    </style>
+  </defs>
+  <rect width="1040" height="728" rx="16" fill="#fafaf6"/>
+  <g transform="translate(30 0)">
+    <text class="title" y="58">DSH Office architecture</text>
+    <text class="caption" y="92">How a private workspace runs a task, saves its work and reaches external services.</text>
+  </g>
+
+  <!-- Admission and account state -->
+  <rect class="card" x="30" y="130" width="252" height="92" rx="9"/>
+  <text class="name" x="50" y="167">Web and iPhone</text>
+  <text class="detail" x="50" y="196">Signed-in staff member</text>
+  <path class="wire" d="M282 176 H373"/>
+  <rect class="card" x="376" y="130" width="302" height="92" rx="9"/>
+  <text class="name" x="396" y="167">Gateway Worker</text>
+  <text class="detail" x="396" y="196">Session and membership checks</text>
+  <path class="wire" d="M678 176 H763"/>
+  <rect class="card" x="766" y="130" width="244" height="92" rx="9"/>
+  <text class="name" x="786" y="167">D1 database</text>
+  <text class="detail" x="786" y="196">Accounts and memberships</text>
+
+  <!-- The shaded area marks the workspace's isolation boundary. -->
+  <rect x="21" y="278" width="677" height="205" rx="13" fill="#eaf4ef" stroke="#85aba3" stroke-width="1.5"/>
+  <text class="scope" x="42" y="309">PRIVATE WORKSPACE</text>
+  <text class="detail" x="42" y="334">One per person, per organisation</text>
+  <path class="wire" d="M529 222 V347"/>
+  <text class="edge" x="543" y="254">Route by workspace ID</text>
+
+  <rect class="card" x="42" y="350" width="234" height="103" rx="8"/>
+  <text class="name" x="60" y="383">Harness container</text>
+  <text class="detail" x="60" y="411">Runs document tools</text>
+  <text class="detail" x="60" y="434">Restricted network access</text>
+  <path class="wire" d="M386 382 H279"/>
+  <text class="edge" x="332" y="371" text-anchor="middle">Run</text>
+  <path class="wire" d="M276 420 H383"/>
+  <text class="edge" x="332" y="443" text-anchor="middle">Call back</text>
+
+  <rect x="386" y="350" width="292" height="103" rx="8" fill="#16494a"/>
+  <g style="fill: #fff">
+    <text class="name" style="fill: inherit; font-size: 20px" x="405" y="383">Workspace Durable Object</text>
+    <text class="detail" style="fill: inherit" x="405" y="411">Controls the running container</text>
+    <text class="detail" style="fill: inherit" x="405" y="434">Events and file metadata in SQLite</text>
+  </g>
+  <path class="wire" d="M678 402 H763"/>
+  <rect class="card" x="766" y="350" width="244" height="103" rx="8"/>
+  <text class="name" x="786" y="383">Private R2 storage</text>
+  <text class="detail" x="786" y="411">Attachments and outputs</text>
+  <text class="detail" x="786" y="434">Scoped to the workspace</text>
+
+  <!-- Brokered calls from a workspace. Account routes and background jobs
+       can also reach the CRM through the gateway's service binding. -->
+  <path class="bus" d="M529 453 V551 M188 551 H854"/>
+  <text class="edge" x="543" y="518">Authorise each service call</text>
+  <path class="wire" d="M188 551 V574"/>
+  <path class="wire" d="M529 551 V574"/>
+  <path class="wire" d="M854 551 V574"/>
+  <rect class="card" x="30" y="577" width="316" height="119" rx="9"/>
+  <text class="name" x="50" y="615">Model providers</text>
+  <text class="detail" x="50" y="647">The broker holds the API key and</text>
+  <text class="detail" x="50" y="671">checks the organisation’s quota.</text>
+  <rect class="card" x="362" y="577" width="318" height="119" rx="9"/>
+  <text class="name" x="382" y="615">Google and Microsoft 365</text>
+  <text class="detail" x="382" y="647">Scoped office reads use encrypted</text>
+  <text class="detail" x="382" y="671">OAuth grants from the GrantVault.</text>
+  <rect class="card" x="696" y="577" width="314" height="119" rx="9"/>
+  <text class="name" x="716" y="615">Estate CRM</text>
+  <text class="detail" x="716" y="647">Private service binding to the</text>
+  <text class="detail" x="716" y="671">owner of property and people data.</text>
+</svg>
